@@ -2,12 +2,15 @@
 """Run one prepared guarded release under launchd, then continue its owning thread."""
 
 import argparse
+import datetime as dt
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
+import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -72,6 +75,96 @@ def runtime(config, root):
     return T3Runtime(ledger_path=root / 'continuation-ledger.json')
 
 
+def is_lane(thread, first_message):
+    return (thread.get('createdBy') == 'agent' and thread.get('creationSource') == 'server'
+            and ('otis-infrastructure' in (thread.get('tags') or [])
+                 or re.search(r'/wanda-lanes-\d{8}/LANE-[A-Z][A-Z0-9]*\.md\b', first_message) is not None))
+
+
+def capture_host(config, root):
+    check_stops(Path(config['stopDirectory']), config['automationId'])
+    rt = runtime(config, root)
+    rt._verify_environment()
+    with sqlite3.connect((rt.state_dir / 'statev2.sqlite').as_uri() + '?mode=ro', uri=True) as db:
+        db.execute('PRAGMA query_only=ON')
+        db.execute('BEGIN')
+        threads = {t['id']: t for (raw,) in db.execute('SELECT payload_json FROM orchestration_v2_projection_threads') for t in [json.loads(raw)]}
+        runs = [r for (raw,) in db.execute('SELECT payload_json FROM orchestration_v2_projection_runs') for r in [json.loads(raw)] if r.get('status') == 'running']
+        captured = []
+        for run in runs:
+            thread = threads[run['threadId']]
+            messages = [json.loads(row[0]) for row in db.execute("SELECT payload_json FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='user' ORDER BY created_at,message_id", (thread['id'],))]
+            first = messages[0].get('text', '') if messages else ''
+            captured.append(dict(threadId=thread['id'], projectId=thread['projectId'], runId=run['id'],
+                                 title=thread['title'], owner=dict(providerInstanceId=run.get('providerInstanceId'), createdBy=thread.get('createdBy'), creationSource=thread.get('creationSource')),
+                                 lane=is_lane(thread, first), userMessageIds=human_messages(dict(messages=messages))))
+    value = dict(releaseId=config['releaseId'], environmentId=(rt.state_dir / 'environment-id').read_text().strip(),
+                 capturedAt=dt.datetime.now(dt.timezone.utc).isoformat(), runs=captured)
+    write_once(root / 'host-running-before.json', value)
+    print(json.dumps(dict(capturedRuns=len(captured), lanes=sum(r['lane'] for r in captured))))
+
+
+def recover_running(config, captured, rt, root):
+    folder = root / 'lane-recovery'
+    folder.mkdir(mode=0o700, exist_ok=True)
+    results = []
+    for row in captured['runs']:
+        key = hashlib.sha256((row['threadId'] + ':' + row['runId']).encode()).hexdigest()[:24]
+        receipt_path = folder / (key + '.json')
+        if receipt_path.exists():
+            results.append(json.loads(receipt_path.read_text()))
+            continue
+        result = dict(threadId=row['threadId'], runId=row['runId'], title=row['title'], owner=row['owner'])
+        try:
+            if not row['lane']:
+                raise ReleaseHeld('Non-lane chat recorded and left alone')
+            if row['threadId'] == config['threadId']:
+                raise ReleaseHeld('Owning thread uses its existing stable continuation identity')
+            detail = rt._detail(row['threadId'])
+            source = next((r for r in detail['runs'] if r['id'] == row['runId']), None)
+            if source is None or source.get('status') not in {'cancelled', 'interrupted'} or not source.get('completedAt'):
+                raise ReleaseHeld('Source was not cancelled by this release')
+            cancelled = dt.datetime.fromisoformat(source['completedAt'].replace('Z', '+00:00'))
+            if cancelled < dt.datetime.fromisoformat(captured['capturedAt']):
+                raise ReleaseHeld('Source cancellation predates this release snapshot')
+            for message in detail.get('messages', []):
+                if message.get('role') == 'user' and message.get('createdBy') == 'user' and message['id'] not in row.get('userMessageIds', []):
+                    if not message.get('createdAt') or dt.datetime.fromisoformat(message['createdAt'].replace('Z', '+00:00')) >= cancelled:
+                        raise ReleaseHeld('Human message after cancellation; leave the thread alone')
+            first = next((m.get('text', '') for m in detail.get('messages', []) if m.get('role') == 'user'), '')
+            if not is_lane(detail['thread'], first):
+                raise ReleaseHeld('Lane ownership changed or is no longer verified')
+            lane_config = dict(config, threadId=row['threadId'], projectId=row['projectId'], sourceRunId=row['runId'],
+                               userMessageIds=human_messages(detail), releaseId=config['releaseId'] + ':' + row['threadId'] + ':' + row['runId'],
+                               continuationText='Continue from your checkpoint; you were cancelled by a T3 release, not by a decision. This is the same task with no new authority. Read your current checkpoint, receipts and holds first. Reconcile any uncertain action before continuing; never replay confirmed saves, sends or other writes. Preserve STOP controls and all existing client and security limits.')
+            command = continuation(lane_config, detail)
+            receipt = rt._dispatch_once(command, 'release-lane-' + lane_config['releaseId'])
+            result.update(status='acknowledged', receipt=receipt)
+        except Exception as error:
+            result.update(status='held', reason=str(error))
+        write_once(receipt_path, result)
+        results.append(result)
+    return results
+
+
+def recover_host(config, root):
+    check_stops(Path(config['stopDirectory']), config['automationId'])
+    captured = json.loads((root / 'host-running-before.json').read_text())
+    rt = runtime(config, root)
+    rt._verify_environment()
+    if ((rt.state_dir / 'environment-id').read_text().strip() != captured['environmentId']
+            or captured['releaseId'] != config['releaseId']
+            or rt._request('GET', '/api/auth/session').get('authenticated') is not True):
+        raise ReleaseHeld('Release host identity or authenticated health differs')
+    results = recover_running(config, captured, rt, root)
+    if rt.auth_cleanup_failed:
+        raise ReleaseHeld('Recovery scoped session cleanup is unverified')
+    target = root / 'host-recovery-result.json'
+    if not target.exists():
+        write_once(target, dict(environmentId=captured['environmentId'], runs=results))
+    print(json.dumps(dict(recorded=len(results), continued=sum(r['status'] == 'acknowledged' for r in results))))
+
+
 def launch(config_path):
     config = json.loads(config_path.read_text())
     root = config_path.parent
@@ -117,6 +210,7 @@ def execute(config_path):
                    if not k.startswith(('T3CODE_', 'T3_NIGHTLY_', 'VITE_'))
                    and k not in {'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS'}}
             env.update(config.get('releaseEnvironment', {}))
+            env.setdefault('T3CODE_RELEASE_RECOVERY_MANIFEST', str(config_path))
             with (root / 'release.log').open('xb') as log:
                 run = subprocess.run(config['releaseCommand'], cwd=config['sourceRoot'], env=env,
                                      stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
@@ -132,6 +226,11 @@ def execute(config_path):
         result = json.loads((root / 'release-result.json').read_text())
         if not result['liveHealthy']:
             raise ReleaseHeld('No verified healthy target or rollback; read existing result')
+        if not (root / 'host-recovery-command.json').exists():
+            command = config.get('laneRecoveryCommand', [sys.executable, str(Path(__file__).resolve()), 'recover-host', str(config_path)])
+            with (root / 'host-recovery.log').open('xb') as log:
+                recovered = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            write_once(root / 'host-recovery-command.json', dict(exit=recovered.returncode))
         if (root / 'continuation.json').exists():
             return
         check_stops(Path(config['stopDirectory']), config['automationId'])
@@ -148,11 +247,15 @@ def execute(config_path):
 if __name__ == '__main__':
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['launch', 'execute'])
+    parser.add_argument('action', choices=['launch', 'execute', 'capture-host', 'recover-host'])
     parser.add_argument('manifest', type=Path)
     args = parser.parse_args()
     try:
-        (launch if args.action == 'launch' else execute)(args.manifest.resolve())
+        path = args.manifest.resolve()
+        if args.action in {'capture-host', 'recover-host'}:
+            (capture_host if args.action == 'capture-host' else recover_host)(json.loads(path.read_text()), path.parent)
+        else:
+            (launch if args.action == 'launch' else execute)(path)
     except Exception as error:
         # API transport errors are already redacted; never log credentials or a raw subprocess environment.
         print(type(error).__name__ + ': ' + str(error), file=sys.stderr)

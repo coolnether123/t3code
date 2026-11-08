@@ -1477,6 +1477,18 @@ const requireExternalPreStopGuard = async (): Promise<void> => {
   if (guard) {
     await requireCommandSuccess("/usr/bin/python3", [guard, "--gate-only"], "overnight idle gate");
   }
+  const recovery = process.env.T3CODE_RELEASE_RECOVERY_MANIFEST;
+  if (recovery) {
+    await requireCommandSuccess(
+      "/usr/bin/python3",
+      [
+        NodeURL.fileURLToPath(new URL("./macos-release-supervisor.py", import.meta.url)),
+        "capture-host",
+        recovery,
+      ],
+      "release lane inventory",
+    );
+  }
 };
 
 export const stopOwnedBackend = async (input: {

@@ -221,6 +221,9 @@ listeners() { lsof -nP -t -iTCP:"$SERVER_PORT" -sTCP:LISTEN 2>/dev/null | sort -
 check_listeners() { local p; while read -r p; do [[ -z "$p" ]] || in_owned "$p" || fail "port $SERVER_PORT held by unrelated PID $p"; done < <(listeners); }
 stop_tree() {
   if [[ "${1:-}" != recovery && -n "${T3CODE_PRESTOP_GUARD:-}" ]]; then /usr/bin/python3 "$T3CODE_PRESTOP_GUARD" --gate-only || fail "overnight idle gate changed"; fi
+  if [[ "${1:-}" != recovery && "$DRY_RUN" -eq 0 && -n "${T3CODE_RELEASE_RECOVERY_MANIFEST:-}" ]]; then
+    /usr/bin/python3 "$SOURCE_ROOT/scripts/macos-release-supervisor.py" capture-host "$T3CODE_RELEASE_RECOVERY_MANIFEST" || fail "Release lane inventory could not be captured"
+  fi
   local p i live; [[ "${#OWNED_PIDS[@]}" -gt 0 ]] || return 0; plan "Stopping captured T3 PID ${OWNED_PIDS[0]} and its descendants."
   [[ "$DRY_RUN" -eq 1 ]] && return; kill -TERM "${OWNED_PIDS[0]}" 2>/dev/null || true
   for i in {1..10}; do live=0; for p in "${OWNED_PIDS[@]}"; do alive "$p" && live=1; done; [[ "$live" -eq 0 ]] && return; sleep 1; done
