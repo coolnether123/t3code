@@ -11,6 +11,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import { useState } from "react";
 import { act, render } from "../../test/render";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useProjects, useQuietThreadShells, useServerConfigs } from "../state/entities";
@@ -19,6 +20,7 @@ import { makeThreadFixture } from "../test-fixtures";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import Sidebar from "./Sidebar";
 import { SidebarProvider } from "./ui/sidebar";
+import { SidebarProjectSections } from "./sidebar/SidebarProjectSections";
 import "../index.css";
 
 vi.mock("../state/entities", { spy: true });
@@ -36,6 +38,104 @@ vi.mock("./sidebar/SidebarChrome", () => ({
 }));
 
 describe("sidebar project sections", () => {
+  it("shows source peers and one collapsed cross-project work group without changing saved identities", async () => {
+    const environmentId = EnvironmentId.make("source-environment");
+    const projectId = ProjectId.make("source-project");
+    const project: EnvironmentProject = {
+      id: projectId,
+      environmentId,
+      title: "Workroom",
+      workspaceRoot: "/workroom",
+      repositoryIdentity: null,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      sections: [
+        {
+          id: "client",
+          name: "Client",
+          collapsed: false,
+          nativeSource: {
+            providerInstanceId: ProviderInstanceId.make("codex-christine"),
+            workspaceRoot: "/workroom",
+            threads: [
+              {
+                nativeThreadId: "native",
+                threadId: ThreadId.make("peer"),
+                title: "Codex source title",
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const peer = makeThreadFixture({
+      environmentId,
+      projectId,
+      id: ThreadId.make("peer"),
+      title: "Existing handoff title",
+      sectionId: "client",
+    });
+    const business = makeThreadFixture({
+      environmentId,
+      projectId,
+      id: ThreadId.make("business"),
+      title: "Protected business",
+      sectionId: "client",
+    });
+    const lanes = [
+      makeThreadFixture({
+        environmentId,
+        projectId,
+        id: ThreadId.make("lane-a"),
+        title: "Lane A",
+        worktreePath: "/workroom",
+      }),
+      makeThreadFixture({
+        environmentId,
+        projectId: ProjectId.make("other-project"),
+        id: ThreadId.make("lane-b"),
+        title: "Lane B",
+        worktreePath: "/infrastructure",
+      }),
+    ];
+    const before = JSON.stringify([peer, business, ...lanes]);
+    const update = vi.fn(async () => true);
+    function Harness() {
+      const [sourceOnly, setSourceOnly] = useState(true);
+      return (
+        <SidebarProjectSections
+          projects={[project]}
+          threads={[peer, business]}
+          workThreads={lanes}
+          nativeSourceOnly={sourceOnly}
+          onNativeSourceOnlyChange={setSourceOnly}
+          canUpdate={() => true}
+          onUpdate={update}
+          onOpenSection={() => {}}
+          renderThread={(thread) => <li key={thread.id}>{thread.title}</li>}
+        />
+      );
+    }
+    // This isolated source/group control has no navigation.
+    await using screen = await render(
+      <ul>
+        <Harness />
+      </ul>,
+      { router: false },
+    );
+    await expect.element(screen.getByText("Codex source title")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Protected business");
+    expect(screen.container.textContent).not.toContain("Lane A");
+    await userEvent.click(screen.getByRole("button", { name: "Otis work (2)" }));
+    await expect.element(screen.getByText("Lane A")).toBeVisible();
+    await expect.element(screen.getByText("Lane B")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Show all T3 chats" }));
+    await expect.element(screen.getByText("Protected business")).toBeVisible();
+    expect(update).not.toHaveBeenCalled();
+    expect(JSON.stringify([peer, business, ...lanes])).toBe(before);
+  });
   it("reads saved child expansion, nests across filing sections, and opens descendants", async () => {
     using stack = new DisposableStack();
     const previousSettings = getClientSettings();

@@ -1,7 +1,8 @@
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   groupThreadsIntoSections,
+  isOtisWorkThread,
   projectSectionDropId,
   reorderProjectSection,
   resolveProjectSectionDrop,
@@ -13,6 +14,32 @@ const sections = [
 ];
 
 describe("project sections", () => {
+  it("groups tagged lanes and existing Otis section lanes across projects without reclassifying business chats", () => {
+    const projects = [
+      {
+        environmentId: "host",
+        id: "business-project",
+        sections: [{ id: "otis", name: "Otis work", collapsed: true }],
+      },
+    ];
+    const tagged = {
+      environmentId: "host",
+      projectId: "infrastructure-project",
+      source: { tags: ["otis-infrastructure"] },
+      worktreePath: "/infrastructure",
+    };
+    const legacy = {
+      environmentId: "host",
+      projectId: "business-project",
+      sectionId: "otis",
+      worktreePath: "/workroom",
+    };
+    expect(isOtisWorkThread(tagged, projects)).toBe(true);
+    expect(isOtisWorkThread(legacy, projects)).toBe(true);
+    expect(isOtisWorkThread({ ...legacy, sectionId: "client" }, projects)).toBe(false);
+    expect(tagged.worktreePath).toBe("/infrastructure");
+    expect(legacy.projectId).toBe("business-project");
+  });
   it("keeps the user's order and groups deleted or missing assignments into Unsorted last", () => {
     const threads = [
       { id: "one", sectionId: "a" },
@@ -54,6 +81,36 @@ describe("project sections", () => {
       "a",
       null,
     ]);
+  });
+
+  it("shows the exact Codex source peers without moving or renaming other business chats", () => {
+    const sourceSections = [
+      {
+        id: "a",
+        name: "Client",
+        collapsed: false,
+        nativeSource: {
+          providerInstanceId: ProviderInstanceId.make("codex-christine"),
+          workspaceRoot: "/workroom",
+          threads: [
+            {
+              nativeThreadId: "native",
+              threadId: ThreadId.make("peer"),
+              title: "11/6 Source title",
+            },
+          ],
+        },
+      },
+    ];
+    const threads = [
+      { id: "peer", sectionId: "a", title: "11/7 Handoff title" },
+      { id: "business", sectionId: "a", title: "Keep me" },
+    ];
+    const grouped = groupThreadsIntoSections(sourceSections, threads, false, true);
+    expect(grouped[0]?.threads).toEqual([{ ...threads[0], title: "11/6 Source title" }]);
+    expect(groupThreadsIntoSections(sourceSections, threads)[0]?.threads).toEqual(threads);
+    expect(threads[0]?.title).toBe("11/7 Handoff title");
+    expect(threads[1]).toEqual({ id: "business", sectionId: "a", title: "Keep me" });
   });
 
   it("accepts moves only within the same project and environment, including Unsorted", () => {

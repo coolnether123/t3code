@@ -28,12 +28,14 @@ class ContinuationTests(unittest.TestCase):
                 self.assertEqual(command['createdBy'], 'system')
                 self.assertNotIn('manualContinuationOfRunId', command)
                 self.assertEqual(command, supervisor.continuation(config, self.detail(status)))
-        for change in ('new-human', 'stop', 'settled', 'pending', 'new-run', 'background'):
+        for change in ('new-human', 'stop', 'paused', 'settled', 'pending', 'new-run', 'background'):
             detail = self.detail()
             if change == 'new-human':
                 detail['messages'].append(dict(id='new', role='user', createdBy='user'))
             elif change == 'stop':
                 detail['turnItems'].append(dict(type='run_interrupt_request', runId='source'))
+            elif change == 'paused':
+                detail['thread']['paused'] = True
             elif change == 'settled':
                 detail['thread']['settledOverride'] = 'settled'
             elif change == 'pending':

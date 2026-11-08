@@ -663,6 +663,29 @@ export function createEnvironmentThreadShellAtoms(input: {
     return next;
   }).pipe(Atom.withLabel("environment-quiet-thread-shell-list"));
 
+  let previousSectionThreadShells: ReadonlyArray<EnvironmentThreadShell> = [];
+  const sectionThreadShellsAtom = Atom.make((get) => {
+    const hidden = hiddenThreadKeys(
+      Array.from(enabledEnvironmentIds(get(input.catalogValueAtom)), (environmentId) => ({
+        environmentId,
+        threads: get(environmentThreadsAtom(environmentId)),
+        hiddenTags:
+          get(input.hiddenThreadTagsAtom(environmentId))?.filter(
+            (tag) => tag !== "otis-infrastructure",
+          ) ?? null,
+      })),
+    );
+    const next: EnvironmentThreadShell[] = [];
+    for (const ref of get(threadRefsAtom)) {
+      if (hidden.has(threadKey(ref))) continue;
+      const shell = get(quietThreadShellAtomFamily(threadKey(ref)));
+      if (shell !== null) next.push(shell);
+    }
+    if (arrayElementsEqual(previousSectionThreadShells, next)) return previousSectionThreadShells;
+    previousSectionThreadShells = next;
+    return next;
+  }).pipe(Atom.withLabel("environment-section-thread-shells"));
+
   let previousDelegatedUnderParent: ReadonlySet<string> = new Set();
   const delegatedUnderParentAtom = Atom.make((get) => {
     const environmentIds = new Set(enabledEnvironmentIds(get(input.catalogValueAtom)));
@@ -725,6 +748,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     hiddenThreadKeysAtom,
     anyEnvironmentHidingAtom,
     quietThreadShellsAtom,
+    sectionThreadShellsAtom,
     navigationThreadShellsAtom,
     delegatedUnderParentAtom,
     pendingSubagentRequestsAtom,

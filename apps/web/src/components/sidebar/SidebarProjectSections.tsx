@@ -30,6 +30,11 @@ import {
 export interface SidebarProjectSectionsProps {
   readonly projects: readonly EnvironmentProject[];
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly workThreads?: readonly EnvironmentThreadShell[];
+  readonly workExpanded?: boolean;
+  readonly onWorkExpandedChange?: (value: boolean) => void;
+  readonly nativeSourceOnly?: boolean;
+  readonly onNativeSourceOnlyChange?: (value: boolean) => void;
   readonly canUpdate: (project: ScopedProjectRef) => boolean;
   readonly onUpdate: (
     project: ScopedProjectRef,
@@ -170,6 +175,8 @@ export function SidebarProjectSections(props: SidebarProjectSectionsProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedSettled, setExpandedSettled] = useState<ReadonlySet<string>>(new Set());
+  const [localWorkExpanded, setLocalWorkExpanded] = useState(false);
+  const workExpanded = props.workExpanded ?? localWorkExpanded;
   const startEdit = (
     project: EnvironmentProject,
     section: ProjectSection | null,
@@ -232,6 +239,41 @@ export function SidebarProjectSections(props: SidebarProjectSectionsProps) {
   };
   return (
     <>
+      {(props.workThreads?.length ?? 0) > 0 ? (
+        <li className="pt-2" data-otis-work-group>
+          <Button
+            size="sm"
+            variant="ghost-muted"
+            aria-expanded={workExpanded}
+            onClick={() => {
+              setLocalWorkExpanded(!workExpanded);
+              props.onWorkExpandedChange?.(!workExpanded);
+            }}
+          >
+            Otis work ({props.workThreads!.length})
+          </Button>
+          {workExpanded ? (
+            <ul role="presentation">
+              {props.workThreads!.map((thread) =>
+                props.renderThread(thread, "otis-work-visual-group"),
+              )}
+            </ul>
+          ) : null}
+        </li>
+      ) : null}
+      {props.projects.some((project) =>
+        project.sections?.some((section) => section.nativeSource),
+      ) ? (
+        <li className="px-2 pt-2">
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            onClick={() => props.onNativeSourceOnlyChange?.(!props.nativeSourceOnly)}
+          >
+            {props.nativeSourceOnly ? "Show all T3 chats" : "Show Codex chats"}
+          </Button>
+        </li>
+      ) : null}
       {props.projects.map((project) => {
         const projectRef = scopeProjectRef(project.environmentId, project.id);
         const sections = project.sections ?? [];
@@ -242,9 +284,11 @@ export function SidebarProjectSections(props: SidebarProjectSectionsProps) {
               thread.environmentId === project.environmentId && thread.projectId === project.id,
           ),
           project.unsortedSectionCollapsed ?? false,
+          props.nativeSourceOnly ?? false,
         );
         const canUpdate = props.canUpdate(projectRef);
         const renderGroup = (group: (typeof groups)[number]): ReactNode => {
+          if (group.name === "Otis work") return null;
           const section =
             group.id === null ? null : sections.find((entry) => entry.id === group.id)!;
           const children = section
@@ -263,8 +307,11 @@ export function SidebarProjectSections(props: SidebarProjectSectionsProps) {
           const isSettled =
             props.isSettled ??
             ((thread: EnvironmentThreadShell) => thread.settledOverride === "settled");
-          const settled = group.threads.filter(isSettled);
-          const active = group.threads.filter((thread) => !isSettled(thread));
+          const sourceView = props.nativeSourceOnly && section?.nativeSource !== undefined;
+          const settled = sourceView ? [] : group.threads.filter(isSettled);
+          const active = sourceView
+            ? group.threads
+            : group.threads.filter((thread) => !isSettled(thread));
           const showSettled = expandedSettled.has(parent);
           return (
             <SectionGroup
@@ -287,7 +334,12 @@ export function SidebarProjectSections(props: SidebarProjectSectionsProps) {
                 if (section) props.onOpenSection(projectRef, section);
               }}
               onNewThread={
-                props.onNewThread ? () => props.onNewThread?.(projectRef, group.id) : undefined
+                props.onNewThread
+                  ? () => {
+                      props.onNativeSourceOnlyChange?.(false);
+                      props.onNewThread?.(projectRef, group.id);
+                    }
+                  : undefined
               }
               onCreateChild={
                 section && !section.parentSectionId && props.canNest?.(projectRef)

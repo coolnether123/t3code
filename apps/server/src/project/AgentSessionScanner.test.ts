@@ -1500,6 +1500,74 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
+    it.effect(
+      "selects an exact Codex instance and native ID before the cap, including rewound filenames",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+          yield* TestClock.setTime(nowMs);
+          const claudeHomePath = yield* makeTempDir("t3code-selected-claude-");
+          const codexHomePath = yield* makeTempDir("t3code-selected-codex-");
+          const workspace = yield* makeTempDir("t3code-selected-workspace-");
+          const wanted = "00000000-0000-4000-8000-000000000100";
+          for (let index = 0; index <= 100; index++) {
+            const id = `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+            yield* writeTranscript({
+              filePath: path.join(
+                codexHomePath,
+                "sessions",
+                "2026",
+                "08",
+                "24",
+                `rollout-${id}${index === 100 ? "_10000000-0000-4000-8000-000000000000" : ""}.jsonl`,
+              ),
+              contents: [
+                { type: "session_meta", payload: { id, cwd: workspace, source: "vscode" } },
+                {
+                  type: "event_msg",
+                  payload: { type: "user_message", message: "Synthetic source" },
+                },
+              ]
+                .map((record) => encodeTranscriptRecord(record))
+                .join("\n"),
+              mtimeMs: nowMs - index * 60_000,
+            });
+          }
+          yield* Effect.gen(function* () {
+            const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+            const selection = [
+              {
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                nativeThreadId: wanted,
+                sourceWorkspaceRoot: workspace,
+              },
+            ];
+            const outcomes = yield* Stream.runCollect(
+              scanner.recentThreads(workspace, [], selection),
+            );
+            expect(outcomes).toHaveLength(1);
+            const imported = outcomes[0];
+            expect(imported?._tag).toBe("Importable");
+            if (imported?._tag !== "Importable") return;
+            expect(imported.source.providerSessionId).toBe(wanted);
+            expect(yield* scanner.sourceUnchanged(imported.source)).toBe(true);
+            yield* fs.writeFileString(imported.source.filePath, "changed synthetic source");
+            expect(yield* scanner.sourceUnchanged(imported.source)).toBe(false);
+            expect(
+              yield* Stream.runCollect(
+                scanner.recentThreads(
+                  workspace,
+                  [],
+                  [{ ...selection[0]!, providerInstanceId: ProviderInstanceId.make("other") }],
+                ),
+              ),
+            ).toEqual([]);
+          }).pipe(Effect.provide(layerScannerTest({ claudeHomePath, codexHomePath })));
+        }),
+    );
+
     it.effect("suppresses duplicate session copies without reporting a skipped import", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;

@@ -158,6 +158,7 @@ import {
   useProjects,
   useServerConfigs,
   useQuietThreadShells,
+  useSectionThreadShells,
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
@@ -294,6 +295,7 @@ import { useRightPanelStore } from "../rightPanelStore";
 import {
   buildMoveToSectionMenuItem,
   groupThreadsIntoSections,
+  isOtisWorkThread,
   resolveProjectSectionDrop,
   type ProjectSection,
 } from "./sidebar/projectSections.logic";
@@ -1158,6 +1160,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [optimisticDrop, setOptimisticDrop] = useState<SidebarOptimisticDrop | null>(null);
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
+  const [nativeSourceOnly, setNativeSourceOnly] = useState(true);
+  const [otisWorkExpanded, setOtisWorkExpanded] = useState(false);
   const [sectionPanel, setSectionPanel] = useState<{
     project: ScopedProjectRef;
     sectionId: string;
@@ -1243,7 +1247,35 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ),
           ),
         );
-  const threads = useQuietThreadShells().filter(
+  const sectionShells = useSectionThreadShells();
+  const shellByKey = new Map(sectionShells.map((thread) => [threadShellKey(thread), thread]));
+  const workCandidates = sectionShells.filter((thread) => {
+    if (
+      thread.archivedAt ||
+      thread.deletedAt ||
+      (selectedEnvironmentId !== null && thread.environmentId !== selectedEnvironmentId)
+    )
+      return false;
+    const root = shellByKey.get(
+      threadShellKey({ environmentId: thread.environmentId, id: thread.lineage.rootThreadId }),
+    );
+    return (
+      isOtisWorkThread(thread, projects) ||
+      (thread.lineage.relationshipToParent !== "fork" &&
+        root !== undefined &&
+        isOtisWorkThread(root, projects))
+    );
+  });
+  const workKeys = new Set(workCandidates.map(threadShellKey));
+  const workRoots = buildSidebarThreadTree(workCandidates).roots;
+  const threads = [
+    ...new Map(
+      [...useQuietThreadShells(), ...workCandidates].map((thread) => [
+        threadShellKey(thread),
+        thread,
+      ]),
+    ).values(),
+  ].filter(
     (thread) =>
       thread.id !== OTIS_THREAD_ID &&
       (selectedEnvironmentId === null || thread.environmentId === selectedEnvironmentId),
@@ -1513,31 +1545,39 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const threadByKey = sectionLayoutEnabled
     ? new Map(
-        flattenSidebarThreadTree(searchableThreads, childrenByParentKey).map((thread) => [
-          threadShellKey(thread),
-          thread,
-        ]),
+        [
+          ...flattenSidebarThreadTree(searchableThreads, childrenByParentKey),
+          ...workCandidates,
+        ].map((thread) => [threadShellKey(thread), thread]),
       )
     : shelfThreadByKey;
   const orderedThreadKeys = sectionLayoutEnabled
-    ? sectionProjects.flatMap((project) =>
-        groupThreadsIntoSections(
-          project.sections ?? [],
-          searchableThreads.filter(
-            (thread) =>
-              thread.environmentId === project.environmentId && thread.projectId === project.id,
+    ? [
+        ...(otisWorkExpanded
+          ? flattenSidebarThreadTree(workRoots, childrenByParentKey).map(threadShellKey)
+          : []),
+        ...sectionProjects.flatMap((project) =>
+          groupThreadsIntoSections(
+            project.sections ?? [],
+            searchableThreads.filter(
+              (thread) =>
+                thread.environmentId === project.environmentId &&
+                thread.projectId === project.id &&
+                !workKeys.has(threadShellKey(thread)),
+            ),
+            project.unsortedSectionCollapsed ?? false,
+            nativeSourceOnly,
+          ).flatMap((group) =>
+            group.collapsed ||
+            ("parentSectionId" in group &&
+              project.sections?.some(
+                (section) => section.id === group.parentSectionId && section.collapsed,
+              ))
+              ? []
+              : flattenSidebarThreadTree(group.threads, childrenByParentKey).map(threadShellKey),
           ),
-          project.unsortedSectionCollapsed ?? false,
-        ).flatMap((group) =>
-          group.collapsed ||
-          ("parentSectionId" in group &&
-            project.sections?.some(
-              (section) => section.id === group.parentSectionId && section.collapsed,
-            ))
-            ? []
-            : flattenSidebarThreadTree(group.threads, childrenByParentKey).map(threadShellKey),
         ),
-      )
+      ]
     : shelfOrderedThreadKeys;
 
   // Ranked across environments as the palette ranks them, so one
@@ -3787,7 +3827,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           <SidebarProjectSections
                             key="project-sections"
                             projects={sectionProjects}
-                            threads={searchableThreads}
+                            threads={searchableThreads.filter(
+                              (thread) => !workKeys.has(threadShellKey(thread)),
+                            )}
+                            workThreads={workRoots}
+                            workExpanded={otisWorkExpanded}
+                            onWorkExpandedChange={setOtisWorkExpanded}
+                            nativeSourceOnly={nativeSourceOnly}
+                            onNativeSourceOnlyChange={setNativeSourceOnly}
                             isSettled={(thread) =>
                               sectionByThreadKey.get(threadShellKey(thread)) === "settled"
                             }

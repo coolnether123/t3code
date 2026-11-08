@@ -1,6 +1,8 @@
 import { expect, it } from "@effect/vitest";
 import {
   type AgentSessionSource,
+  type AgentSessionImportInput,
+  type ProjectSection,
   type ServerSettingsError,
   EventId,
   ProjectId,
@@ -176,6 +178,11 @@ const makeImporter = Effect.fn(function* (
     ServerSettings.ServerSettingsService,
     ServerSettingsError
   > = ServerSettings.layerTest(),
+  selection?: {
+    input: NonNullable<AgentSessionImportInput["selectedCodexThreads"]>;
+    sections: readonly ProjectSection[];
+    unchanged?: boolean;
+  },
 ) {
   const sql = yield* SqlClient.SqlClient;
   const events = yield* EventStore.EventStoreV2;
@@ -219,6 +226,7 @@ const makeImporter = Effect.fn(function* (
           ),
           Layer.mock(AgentSessionScanner.AgentSessionScanner)({
             recentThreads: () => Stream.fromIterable(candidates),
+            sourceUnchanged: () => Effect.succeed(selection?.unchanged !== false),
           }),
           Layer.mock(ProjectService.ProjectService)({
             getById: () =>
@@ -231,6 +239,7 @@ const makeImporter = Effect.fn(function* (
                 createdAt: timestamp,
                 updatedAt: timestamp,
                 deletedAt: null,
+                sections: selection?.sections ?? [],
               }),
           }),
           Layer.mock(Orchestrator.OrchestratorV2)({
@@ -248,8 +257,87 @@ const makeImporter = Effect.fn(function* (
     ),
   );
   const importer = Context.get(context, AgentSessionImporter.AgentSessionImporter);
-  return { run: importer.importRecentAgentThreads({ projectId }), published };
+  return {
+    run: importer.importRecentAgentThreads({
+      projectId,
+      expectedWorkspaceRoot: "/workspace/project",
+      ...(selection ? { selectedCodexThreads: selection.input } : {}),
+    }),
+    published,
+  };
 });
+
+it.effect(
+  "validates an entire selected source batch and handoff exclusions before any writes",
+  () =>
+    Effect.gen(function* () {
+      for (const mode of ["valid", "unlisted", "handoff", "changed", "missing", "extra"] as const) {
+        const selected = candidate(CODEX_MODEL_SELECTION, `selected-native-${mode}`);
+        const target = importId(selected);
+        const { run, published } = yield* makeImporter(
+          mode === "missing"
+            ? []
+            : mode === "extra"
+              ? [selected, candidate(CODEX_MODEL_SELECTION, "unrelated")]
+              : [selected],
+          Effect.void,
+          ServerSettings.layerTest(),
+          {
+            input: [
+              {
+                providerInstanceId: selected.source.providerInstanceId,
+                nativeThreadId: selected.source.providerSessionId,
+                sourceWorkspaceRoot: "/workspace/source",
+              },
+            ],
+            sections:
+              mode === "unlisted"
+                ? []
+                : [
+                    {
+                      id: "client",
+                      name: "Client",
+                      collapsed: false,
+                      nativeSource: {
+                        providerInstanceId: selected.source.providerInstanceId,
+                        workspaceRoot: "/workspace/source",
+                        threads: [
+                          {
+                            nativeThreadId: selected.source.providerSessionId,
+                            threadId:
+                              mode === "handoff" ? ThreadId.make("accepted-handoff") : target,
+                            title: "Exact source title",
+                          },
+                        ],
+                      },
+                    },
+                  ],
+            unchanged: mode !== "changed",
+          },
+        );
+        const result = yield* Effect.exit(run);
+        if (mode === "valid") {
+          expect(result._tag).toBe("Success");
+          const event = published
+            .flatMap((stored) => ("event" in stored ? [stored.event] : []))
+            .find((event) => event.type === "thread.created");
+          expect(event?.payload).toMatchObject({
+            id: target,
+            sectionId: "client",
+            worktreePath: "/workspace/source",
+            title: "Exact source title",
+            settledOverride: "active",
+          });
+          expect(
+            published.some((stored) => "event" in stored && stored.event.type === "run.updated"),
+          ).toBe(false);
+        } else {
+          expect(result._tag).toBe("Failure");
+          expect(published).toEqual([]);
+        }
+      }
+    }).pipe(Effect.provide(Layer.fresh(persistence))),
+);
 
 it.effect(
   "ignores owned sessions, including archived and deleted threads, but imports other instances and unowned sessions",

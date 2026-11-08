@@ -9,6 +9,32 @@ import type { ThreadActionMenuId } from "../threadActionMenu.logic";
 
 export type { ProjectSection } from "@t3tools/contracts";
 
+export function isOtisWorkThread(
+  thread: {
+    readonly environmentId: string;
+    readonly projectId: string;
+    readonly sectionId?: string | null;
+    readonly source?: { readonly tags?: readonly string[] | undefined };
+  },
+  projects: readonly {
+    readonly environmentId: string;
+    readonly id: string;
+    readonly sections?: readonly ProjectSection[] | undefined;
+  }[],
+) {
+  return (
+    thread.source?.tags?.includes("otis-infrastructure") === true ||
+    projects.some(
+      (project) =>
+        project.environmentId === thread.environmentId &&
+        project.id === thread.projectId &&
+        project.sections?.some(
+          (section) => section.id === thread.sectionId && section.name === "Otis work",
+        ),
+    )
+  );
+}
+
 function orderedProjectSections(sections: readonly ProjectSection[]) {
   const roots = sections.filter((section) => !section.parentSectionId);
   const ordered = roots.flatMap((section) => [
@@ -21,10 +47,13 @@ function orderedProjectSections(sections: readonly ProjectSection[]) {
   ];
 }
 
-export function groupThreadsIntoSections<T extends { readonly sectionId?: string | null }>(
+export function groupThreadsIntoSections<
+  T extends { readonly sectionId?: string | null; readonly id?: string; readonly title?: string },
+>(
   sections: readonly ProjectSection[],
   threads: readonly T[],
   unsortedCollapsed = false,
+  nativeSourceOnly = false,
 ) {
   const bySection = new Map(sections.map((section) => [section.id, [] as T[]]));
   const unsorted: T[] = [];
@@ -34,7 +63,15 @@ export function groupThreadsIntoSections<T extends { readonly sectionId?: string
   return [
     ...orderedProjectSections(sections).map((section) => ({
       ...section,
-      threads: bySection.get(section.id)!,
+      threads:
+        nativeSourceOnly && section.nativeSource
+          ? section.nativeSource.threads.flatMap((source) => {
+              const thread = bySection
+                .get(section.id)!
+                .find((candidate) => candidate.id === source.threadId);
+              return thread ? [{ ...thread, title: source.title }] : [];
+            })
+          : bySection.get(section.id)!,
     })),
     { id: null, name: "Unsorted", collapsed: unsortedCollapsed, threads: unsorted },
   ];

@@ -11,6 +11,7 @@ import {
   type AgentSessionProjectCandidate,
   type AgentSessionProjectGit,
   type AgentSessionScanResult,
+  type SelectedCodexThread,
   type ProviderInstanceConfig,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -208,7 +209,9 @@ export class AgentSessionScanner extends Context.Service<
     readonly recentThreads: (
       workspaceRoot: string,
       completedSources?: ReadonlyArray<AgentSessionImportSource>,
+      selectedCodexThreads?: ReadonlyArray<SelectedCodexThread>,
     ) => Stream.Stream<AgentSessionRecentThread, AgentSessionScanError>;
+    readonly sourceUnchanged: (source: AgentSessionImportSource) => Effect.Effect<boolean>;
   }
 >()("t3/project/AgentSessionScanner") {}
 
@@ -1661,6 +1664,7 @@ export const make = Effect.gen(function* () {
   const prepareRecentThreads = Effect.fn("AgentSessionScanner.prepareRecentThreads")(function* (
     workspaceRoot: string,
     completedSources: ReadonlyArray<AgentSessionImportSource>,
+    selectedCodexThreads?: ReadonlyArray<SelectedCodexThread>,
   ) {
     const root = path.resolve(expandHomePath(workspaceRoot, homeDir));
     const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
@@ -1683,6 +1687,16 @@ export const make = Effect.gen(function* () {
       if ((yield* directoryIdentity(resolved)) !== rootIdentity) continue;
 
       for (const transcript of candidate.transcripts) {
+        if (
+          selectedCodexThreads !== undefined &&
+          (candidate.source !== "codex" ||
+            !selectedCodexThreads.some(
+              (selected) =>
+                selected.providerInstanceId === candidate.providerInstanceId &&
+                path.basename(transcript.filePath).includes(selected.nativeThreadId),
+            ))
+        )
+          continue;
         if (
           transcript.mtimeMs === null ||
           transcript.mtimeMs < cutoffMs ||
@@ -1837,6 +1851,16 @@ export const make = Effect.gen(function* () {
           if (parsedThread === null) {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped" });
           }
+          if (
+            selectedCodexThreads !== undefined &&
+            !selectedCodexThreads.some(
+              (selected) =>
+                selected.providerInstanceId === parsedThread.providerInstanceId &&
+                selected.nativeThreadId === parsedThread.providerSessionId,
+            )
+          ) {
+            return Option.some<AgentSessionRecentThread>({ _tag: "Skipped" });
+          }
           let savedTitle: string | undefined;
           if (candidate.source === "codex") {
             const names =
@@ -1873,9 +1897,21 @@ export const make = Effect.gen(function* () {
   const recentThreads: AgentSessionScanner["Service"]["recentThreads"] = (
     workspaceRoot,
     completedSources = [],
-  ) => Stream.unwrap(prepareRecentThreads(workspaceRoot, completedSources));
+    selectedCodexThreads,
+  ) => Stream.unwrap(prepareRecentThreads(workspaceRoot, completedSources, selectedCodexThreads));
 
-  return AgentSessionScanner.of({ scan, recentThreads });
+  const sourceUnchanged = Effect.fn("AgentSessionScanner.sourceUnchanged")(function* (
+    source: AgentSessionImportSource,
+  ) {
+    const stats = yield* statOption(source.filePath);
+    return (
+      Option.isSome(stats) &&
+      stats.value.type === "File" &&
+      sameTranscriptIdentity(source, transcriptIdentity(source.filePath, stats.value))
+    );
+  });
+
+  return AgentSessionScanner.of({ scan, recentThreads, sourceUnchanged });
 });
 
 export const layer = Layer.effect(AgentSessionScanner, make).pipe(

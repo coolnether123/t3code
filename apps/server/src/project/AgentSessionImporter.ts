@@ -8,6 +8,7 @@ import {
   AgentSessionImportProjectNotFoundError,
   AgentSessionImportSource,
   AgentSessionScanError,
+  AgentSessionSelectionError,
   AgentSessionSource,
   EventId,
   MessageId,
@@ -231,7 +232,62 @@ const make = Effect.gen(function* () {
       }
       return payload.value.importedTranscripts ?? [];
     });
-    const outcomes = scanner.recentThreads(project.workspaceRoot, completedSources);
+    const selected = input.selectedCodexThreads;
+    const sourcePeers = (project.sections ?? []).flatMap((section) =>
+      section.nativeSource
+        ? section.nativeSource.threads.map((peer) => ({
+            ...peer,
+            sectionId: section.id,
+            providerInstanceId: section.nativeSource!.providerInstanceId,
+            workspaceRoot: section.nativeSource!.workspaceRoot,
+          }))
+        : [],
+    );
+    let outcomes = scanner.recentThreads(project.workspaceRoot, completedSources);
+    if (selected !== undefined) {
+      if (input.expectedWorkspaceRoot === undefined)
+        return yield* new AgentSessionSelectionError({ reason: "workspace-changed" });
+      const keys = new Set<string>();
+      for (const entry of selected) {
+        const key = `${entry.providerInstanceId}:${entry.nativeThreadId}`;
+        if (keys.has(key)) return yield* new AgentSessionSelectionError({ reason: "unlisted" });
+        keys.add(key);
+        const peer = sourcePeers.find(
+          (peer) =>
+            peer.providerInstanceId === entry.providerInstanceId &&
+            peer.nativeThreadId === entry.nativeThreadId,
+        );
+        if (!peer) return yield* new AgentSessionSelectionError({ reason: "unlisted" });
+        if (
+          normalizeProjectPathForComparison(peer.workspaceRoot) !==
+          normalizeProjectPathForComparison(entry.sourceWorkspaceRoot)
+        )
+          return yield* new AgentSessionSelectionError({ reason: "workspace-changed" });
+        const id = ThreadId.make(`import:${entry.providerInstanceId}:${entry.nativeThreadId}`);
+        if (peer.threadId !== id)
+          return yield* new AgentSessionSelectionError({ reason: "handoff-owned" });
+        if (Option.isSome(yield* Effect.option(orchestrator.getThreadRecords(id, []))))
+          return yield* new AgentSessionSelectionError({ reason: "already-owned" });
+      }
+      const scanned: AgentSessionScanner.AgentSessionRecentThread[] = [];
+      for (const [root, entries] of Map.groupBy(selected, (entry) => entry.sourceWorkspaceRoot)) {
+        scanned.push(...(yield* Stream.runCollect(scanner.recentThreads(root, [], entries))));
+      }
+      const found = new Set<string>();
+      for (const outcome of scanned) {
+        if (outcome._tag !== "Importable")
+          return yield* new AgentSessionSelectionError({ reason: "missing" });
+        const key = `${outcome.source.providerInstanceId}:${outcome.source.providerSessionId}`;
+        if (outcome.source.provider !== "codex" || !keys.has(key) || found.has(key))
+          return yield* new AgentSessionSelectionError({ reason: "unlisted" });
+        found.add(key);
+        if (!(yield* scanner.sourceUnchanged(outcome.source)))
+          return yield* new AgentSessionSelectionError({ reason: "source-changed" });
+      }
+      if (found.size !== selected.length)
+        return yield* new AgentSessionSelectionError({ reason: "missing" });
+      outcomes = Stream.fromIterable(scanned);
+    }
     const importedThreadIds = new Set<ThreadId>();
     let importedCount = 0;
     let skippedCount = 0;
@@ -243,6 +299,19 @@ const make = Effect.gen(function* () {
           return;
         }
         const source = outcome.source;
+        const selectedSource = selected?.find(
+          (entry) =>
+            entry.providerInstanceId === source.providerInstanceId &&
+            entry.nativeThreadId === source.providerSessionId,
+        );
+        const peer =
+          selectedSource === undefined
+            ? undefined
+            : sourcePeers.find(
+                (entry) =>
+                  entry.providerInstanceId === source.providerInstanceId &&
+                  entry.nativeThreadId === source.providerSessionId,
+              );
         const threadId = ThreadId.make(
           `import:${source.providerInstanceId}:${source.providerSessionId}`,
         );
@@ -286,7 +355,7 @@ const make = Effect.gen(function* () {
                 thread.source === "claudeAgent"
                   ? { threadId, resume: thread.providerSessionId }
                   : { threadId: nativeThreadId },
-              runtimePayload: { cwd: project.workspaceRoot },
+              runtimePayload: { cwd: selectedSource?.sourceWorkspaceRoot ?? project.workspaceRoot },
             },
             { onConflict: "ignore" },
           );
@@ -320,13 +389,19 @@ const make = Effect.gen(function* () {
             creationSource: "server",
             id: threadId,
             projectId: input.projectId,
-            title: thread.title.trim() === "" ? "Untitled thread" : thread.title,
+            title: peer?.title ?? (thread.title.trim() === "" ? "Untitled thread" : thread.title),
+            ...(peer ? { sectionId: peer.sectionId, sectionManualOverride: true } : {}),
             providerInstanceId: thread.providerInstanceId,
             modelSelection: { instanceId: thread.providerInstanceId, model },
             runtimeMode,
             interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
             branch: null,
-            worktreePath: null,
+            worktreePath:
+              selectedSource &&
+              normalizeProjectPathForComparison(selectedSource.sourceWorkspaceRoot) !==
+                normalizeProjectPathForComparison(project.workspaceRoot)
+                ? selectedSource.sourceWorkspaceRoot
+                : null,
             linkedPullRequest: null,
             branchPullRequest: null,
             activeProviderThreadId: providerThreadId,
@@ -340,8 +415,8 @@ const make = Effect.gen(function* () {
             createdAt,
             updatedAt,
             archivedAt: null,
-            settledOverride: "settled",
-            settledAt: updatedAt,
+            settledOverride: selectedSource ? "active" : "settled",
+            settledAt: selectedSource ? null : updatedAt,
             unsettledAt: null,
             snoozedUntil: null,
             snoozedAt: null,
@@ -374,6 +449,7 @@ const make = Effect.gen(function* () {
             updatedAt,
           };
 
+          if (selectedSource && !(yield* scanner.sourceUnchanged(source))) return false;
           const committed = yield* eventSink.write({
             unlessNativeThreadOwned: providerThread,
             events: [

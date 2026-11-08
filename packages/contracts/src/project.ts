@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { RepositoryIdentity, ThreadEnvMode } from "./environment.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 import {
   CommandId,
   ForwardCompatibleUnion,
@@ -67,6 +68,19 @@ export const ProjectSection = Schema.Struct({
   rules: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
   scope: Schema.optional(ProjectSectionScope),
+  nativeSource: Schema.optional(
+    Schema.Struct({
+      providerInstanceId: ProviderInstanceId,
+      workspaceRoot: TrimmedNonEmptyString,
+      threads: Schema.Array(
+        Schema.Struct({
+          nativeThreadId: TrimmedNonEmptyString,
+          threadId: ThreadId,
+          title: TrimmedNonEmptyString.check(Schema.isMaxLength(4000)),
+        }),
+      ).check(Schema.isMaxLength(1000)),
+    }),
+  ),
 });
 export type ProjectSection = typeof ProjectSection.Type;
 
@@ -96,6 +110,7 @@ export function validateProjectSections(sections: readonly ProjectSection[]): st
   if (sections.length > 500) return "Projects support at most 500 sections.";
   const ids = new Set<string>();
   const names = new Set<string>();
+  const nativeSources = new Set<string>();
   for (const section of sections) {
     const normalizedName = section.name
       .trim()
@@ -108,6 +123,11 @@ export function validateProjectSections(sections: readonly ProjectSection[]): st
     }
     ids.add(section.id);
     names.add(name);
+    for (const thread of section.nativeSource?.threads ?? []) {
+      const key = `${section.nativeSource!.providerInstanceId}:${thread.nativeThreadId}`;
+      if (nativeSources.has(key)) return "A native source chat can appear in only one section.";
+      nativeSources.add(key);
+    }
   }
   for (const section of sections) {
     if (section.parentSectionId === undefined) continue;

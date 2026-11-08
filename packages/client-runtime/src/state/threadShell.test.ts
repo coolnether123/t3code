@@ -22,7 +22,10 @@ const environmentId = EnvironmentId.make("environment-v2");
 const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
 const otherProjectId = ProjectId.make("other-project");
 
-function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environmentId]) {
+function makeHarness(
+  environmentIds: ReadonlyArray<EnvironmentId> = [environmentId],
+  hiddenTags: readonly string[] | null = null,
+) {
   const snapshotAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<OrchestrationV2ShellSnapshot | null>(v2ShellSnapshot),
   );
@@ -51,12 +54,37 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
     threads: createEnvironmentThreadShellAtoms({
       catalogValueAtom,
       snapshotAtom,
-      hiddenThreadTagsAtom: () => Atom.make(null),
+      hiddenThreadTagsAtom: () => Atom.make(hiddenTags),
     }),
   };
 }
 
 describe("v2 thread shell lists", () => {
+  it("exposes work lanes only to the section group while preserving every other tag filter", () => {
+    const harness = makeHarness([environmentId], ["otis-infrastructure", "private"]);
+    harness.registry.set(harness.snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        { ...v2ThreadShell, id: ThreadId.make("lane"), tags: ["otis-infrastructure"] },
+        {
+          ...v2ThreadShell,
+          id: ThreadId.make("private-lane"),
+          tags: ["otis-infrastructure", "private"],
+        },
+        { ...v2ThreadShell, id: ThreadId.make("business"), tags: [] },
+      ],
+    });
+    using stack = new DisposableStack();
+    stack.defer(() => harness.registry.dispose());
+    stack.defer(harness.registry.mount(harness.threads.sectionThreadShellsAtom));
+    stack.defer(harness.registry.mount(harness.threads.quietThreadShellsAtom));
+    expect(
+      harness.registry.get(harness.threads.quietThreadShellsAtom).map((thread) => thread.id),
+    ).toEqual(["business"]);
+    expect(
+      harness.registry.get(harness.threads.sectionThreadShellsAtom).map((thread) => thread.id),
+    ).toEqual(["lane", "business"]);
+  });
   it("preserves ordered reference arrays when a middle thread changes", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const snapshot = {

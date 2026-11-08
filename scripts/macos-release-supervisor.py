@@ -53,6 +53,7 @@ def continuation(config, detail):
             or human_messages(detail) != config['userMessageIds']
             or any(thread.get(k) for k in ('archivedAt', 'deletedAt', 'snoozedUntil'))
             or thread.get('settledOverride') == 'settled'
+            or thread.get('paused') is True
             or source is None or source['status'] not in {'completed', 'interrupted', 'cancelled'}
             or max(runs, key=lambda r: r.get('ordinal', 0))['id'] != source['id']
             or any(r.get('status') in ACTIVE for r in runs)
@@ -93,11 +94,13 @@ def capture_host(config, root):
         captured = []
         for run in runs:
             thread = threads[run['threadId']]
-            messages = [json.loads(row[0]) for row in db.execute("SELECT payload_json FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='user' ORDER BY created_at,message_id", (thread['id'],))]
-            first = messages[0].get('text', '') if messages else ''
+            launched = thread.get('createdBy') == 'agent' and thread.get('creationSource') == 'server'
+            first_row = db.execute("SELECT substr(json_extract(payload_json,'$.text'),1,100000) FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='user' ORDER BY created_at,message_id LIMIT 1", (thread['id'],)).fetchone() if launched else None
+            first = first_row[0] or '' if first_row else ''
+            human_ids = [row[0] for row in db.execute("SELECT message_id FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='user' AND json_extract(payload_json,'$.createdBy')='user' ORDER BY created_at,message_id", (thread['id'],))] if launched else []
             captured.append(dict(threadId=thread['id'], projectId=thread['projectId'], runId=run['id'],
                                  title=thread['title'], owner=dict(providerInstanceId=run.get('providerInstanceId'), createdBy=thread.get('createdBy'), creationSource=thread.get('creationSource')),
-                                 lane=is_lane(thread, first), userMessageIds=human_messages(dict(messages=messages))))
+                                 lane=is_lane(thread, first), userMessageIds=human_ids))
     value = dict(releaseId=config['releaseId'], environmentId=(rt.state_dir / 'environment-id').read_text().strip(),
                  capturedAt=dt.datetime.now(dt.timezone.utc).isoformat(), runs=captured)
     write_once(root / 'host-running-before.json', value)
