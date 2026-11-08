@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verified local retirement with one healthy archived rollback per host."""
+"""Verified local archives; permanent retention pruning is a separate operation."""
 import contextlib
 import fcntl
 import hashlib
@@ -313,9 +313,9 @@ def prune(root, host, *, apply=False, probe=closed, retained_marker=None):
 def archive(source, host, receipt, slot="rollback", archive_root=None):
     root = Path(archive_root) if archive_root is not None else Path.home() / ".local/share/t3-nightly/rollback-archive"
     with retention_lock(root):
-        target = _archive(source, host, receipt, slot, root)
-        _prune(root, host, True, closed)
-        return target
+        # A release's archive authority does not include permanently removing
+        # older receipts. Keep cleanup separate from the verified copy.
+        return _archive(source, host, receipt, slot, root)
 
 
 if __name__ == "__main__":
