@@ -491,7 +491,11 @@ launch_verify() {
       capture_tree "$root_pid"; check_listeners
       if environment_body="$(curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:$SERVER_PORT/.well-known/t3/environment" 2>>"$log")" && actual_environment_id="$(environment_id_from_json "$environment_body")"; then
         if [[ "$actual_environment_id" == "$EXPECTED_ENVIRONMENT_ID" ]] && session_body="$(curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:$SERVER_PORT/api/auth/session" 2>>"$log")" && [[ -n "$session_body" ]] && curl --fail --silent --max-time 5 "http://127.0.0.1:$SERVER_PORT/api/health" >/dev/null; then
-          check_listeners; printf 'health passed: PID %s, environment identity and auth/session APIs on 127.0.0.1:%s\n' "$root_pid" "$SERVER_PORT"; return 0
+          check_listeners; printf 'health passed: PID %s, environment identity and auth/session APIs on 127.0.0.1:%s\n' "$root_pid" "$SERVER_PORT"
+          if [[ -n "${T3CODE_RELEASE_RECOVERY_MANIFEST:-}" ]]; then
+            /usr/bin/python3 "$SOURCE_ROOT/scripts/macos-release-supervisor.py" mark-health "$T3CODE_RELEASE_RECOVERY_MANIFEST" || printf 'early recovery health signal held; final recovery remains pending\n' >&2
+          fi
+          return 0
         fi
       fi
     fi
@@ -512,7 +516,10 @@ launch_previous() {
     /usr/bin/python3 "$SOURCE_ROOT/scripts/macos-headless-backend.py" --executable "$exe" \
       --entry "$APP_PATH/Contents/Resources/app.asar/apps/server/dist/bin.mjs" \
       --home "$T3_HOME" --port "$SERVER_PORT" --environment-id "$EXPECTED_ENVIRONMENT_ID" \
-      --wait-seconds "$WAIT_SECONDS"
+      --wait-seconds "$WAIT_SECONDS" || return $?
+    if [[ -n "${T3CODE_RELEASE_RECOVERY_MANIFEST:-}" ]]; then
+      /usr/bin/python3 "$SOURCE_ROOT/scripts/macos-release-supervisor.py" mark-health "$T3CODE_RELEASE_RECOVERY_MANIFEST" || printf 'early recovery health signal held; final recovery remains pending\n' >&2
+    fi
   else
     launch_verify
   fi

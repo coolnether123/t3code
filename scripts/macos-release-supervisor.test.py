@@ -12,6 +12,58 @@ spec.loader.exec_module(supervisor)
 
 
 class ContinuationTests(unittest.TestCase):
+    def test_health_signal_is_release_bound_write_once_and_requires_fresh_authenticated_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = dict(releaseId='release', stopDirectory=directory, automationId='test')
+            supervisor.write_once(root / 'host-running-before.json', dict(releaseId='release', environmentId='env'))
+            supervisor.mark_health(config, root)
+            first = (root / 'health-ready.json').read_bytes()
+            supervisor.mark_health(config, root)
+            self.assertEqual(first, (root / 'health-ready.json').read_bytes())
+            (root / 'environment-id').write_text('env')
+            rt = Mock(state_dir=root, auth_cleanup_failed=False)
+            rt._request.return_value = dict(authenticated=True)
+            with unittest.mock.patch.object(supervisor, 'runtime', return_value=rt):
+                supervisor.wait_health(config, root)
+                rt._request.return_value = dict(authenticated=False)
+                with self.assertRaises(supervisor.ReleaseHeld):
+                    supervisor.wait_health(config, root)
+                rt._request.return_value = dict(authenticated=True)
+                with self.assertRaises(supervisor.ReleaseHeld):
+                    supervisor.wait_health(dict(config, releaseId='other'), root)
+            rt._dispatch_once.assert_not_called()
+
+    def test_health_continuation_does_not_wait_for_slow_archive_or_final_verification(self):
+        events = []
+        release = Mock()
+        release.poll.side_effect = [None, 0]
+        release.wait.return_value = 0
+        ready = Mock()
+        ready.poll.return_value = 0
+        ready.returncode = 0
+        ready.wait.return_value = 0
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = dict(sourceRoot=directory, releaseCommand=['release'],
+                          healthReadyCommand=['wait-health'])
+            def recover(*_):
+                events.append('continue')
+                self.assertFalse((root / 'release-result.json').exists())
+            def spawn(command, **_):
+                events.append(command[0])
+                if command == ['wait-health']:
+                    (root / 'early-health.log').write_text(json.dumps(dict(healthPassedAt=1000)))
+                return release if command == ['release'] else ready
+            with unittest.mock.patch.object(supervisor.subprocess, 'Popen', side_effect=spawn), \
+                    unittest.mock.patch.object(supervisor, 'recover_and_continue', side_effect=recover), \
+                    unittest.mock.patch.object(supervisor.time, 'sleep'), \
+                    unittest.mock.patch.object(supervisor.time, 'time', side_effect=[1001, 1002]):
+                self.assertEqual(supervisor.run_release(config, root, {}, root / 'manifest.json'), 0)
+            self.assertEqual(events, ['release', 'wait-health', 'continue'])
+            self.assertTrue(json.loads((root / 'early-recovery.json').read_text())['beforeReleaseReturned'])
+            self.assertTrue(json.loads((root / 'early-recovery.json').read_text())['withinTwoMinutes'])
+
     def detail(self, status='completed'):
         return dict(thread=dict(id='thread', projectId='project'),
                     messages=[dict(id='human', role='user', createdBy='user')],

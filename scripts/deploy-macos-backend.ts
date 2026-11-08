@@ -1439,6 +1439,7 @@ const rollbackDeployment = async (input: {
     await waitForHttp(input.options.port, input.environmentId, 30_000);
     if (old.exitCode !== null) fail("rollback old server exited before health completed.");
   }
+  await signalReleaseHealth();
   if (setAsideError !== undefined)
     fail(`could not set aside the failed first-start database: ${String(setAsideError)}`);
 };
@@ -1488,6 +1489,24 @@ const requireExternalPreStopGuard = async (captureRecovery = false): Promise<voi
       ],
       "release lane inventory",
     );
+  }
+};
+
+const signalReleaseHealth = async (): Promise<void> => {
+  const recovery = process.env.T3CODE_RELEASE_RECOVERY_MANIFEST;
+  if (!recovery) return;
+  try {
+    await requireCommandSuccess(
+      "/usr/bin/python3",
+      [
+        NodeURL.fileURLToPath(new URL("./macos-release-supervisor.py", import.meta.url)),
+        "mark-health",
+        recovery,
+      ],
+      "release health signal",
+    );
+  } catch {
+    console.error("early recovery health signal held; final recovery remains pending");
   }
 };
 
@@ -1723,6 +1742,7 @@ const deploy = async (options: BackendDeployOptions): Promise<void> => {
     await waitForHttp(options.port, environmentId, Math.max(1, liveSwitchDeadline - Date.now()));
     liveSwitchDeadline = 0;
     await assertInstalledBackendOwner(options, uid, destination);
+    await signalReleaseHealth();
     await verifyDatabaseBackup(NodePath.join(runDir, "state.sqlite"));
     if (!firstCurrentStart) await verifyDatabaseBackup(NodePath.join(runDir, "statev2.sqlite"));
     await assertInstalledBackendOwner(options, uid, destination);

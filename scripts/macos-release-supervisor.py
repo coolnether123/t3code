@@ -168,6 +168,85 @@ def recover_host(config, root):
     print(json.dumps(dict(recorded=len(results), continued=sum(r['status'] == 'acknowledged' for r in results))))
 
 
+def mark_health(config, root):
+    captured = json.loads((root / 'host-running-before.json').read_text())
+    if captured['releaseId'] != config['releaseId']:
+        raise ReleaseHeld('Health signal does not belong to this release')
+    path = root / 'health-ready.json'
+    if not path.exists():
+        write_once(path, dict(releaseId=config['releaseId'], environmentId=captured['environmentId'],
+                              healthPassedAt=time.time()))
+
+
+def wait_health(config, root):
+    # The switch emits this before rollback hashing; old pre-switch health cannot satisfy it.
+    while not (root / 'health-ready.json').exists():
+        check_stops(Path(config['stopDirectory']), config['automationId'])
+        time.sleep(0.25)
+    signal = json.loads((root / 'health-ready.json').read_text())
+    rt = runtime(config, root)
+    rt._verify_environment()
+    if (signal['releaseId'] != config['releaseId']
+            or signal['environmentId'] != (rt.state_dir / 'environment-id').read_text().strip()
+            or rt._request('GET', '/api/auth/session').get('authenticated') is not True
+            or rt.auth_cleanup_failed):
+        raise ReleaseHeld('Early recovery requires fresh authenticated host health')
+    print(json.dumps(signal), flush=True)
+
+
+def recover_and_continue(config, root):
+    check_stops(Path(config['stopDirectory']), config['automationId'])
+    if not (root / 'host-recovery-command.json').exists():
+        command = config.get('laneRecoveryCommand', [sys.executable, str(Path(__file__).resolve()), 'recover-host', str(root / 'manifest.json')])
+        with (root / 'host-recovery.log').open('xb') as log:
+            recovered = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        write_once(root / 'host-recovery-command.json', dict(exit=recovered.returncode))
+    if (root / 'continuation.json').exists() or (root / 'continuation-held.json').exists():
+        return
+    rt = runtime(config, root)
+    try:
+        command = continuation(config, rt._detail(config['threadId']))
+        receipt = rt._dispatch_once(command, 'release-continuation-' + config['releaseId'])
+        write_once(root / 'continuation.json', dict(dispatched=True, receipt=receipt))
+    except ReleaseHeld as error:
+        write_once(root / 'continuation-held.json', dict(dispatched=False, reason=str(error)))
+
+
+def run_release(config, root, env, config_path):
+    ready_command = config.get('healthReadyCommand', [sys.executable, str(Path(__file__).resolve()), 'wait-health', str(config_path)])
+    with (root / 'release.log').open('xb') as log, (root / 'early-health.log').open('xb') as health_log:
+        release = subprocess.Popen(config['releaseCommand'], cwd=config['sourceRoot'], env=env,
+                                   stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        ready = subprocess.Popen(ready_command, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=health_log, stderr=subprocess.STDOUT)
+        try:
+            while True:
+                released = release.poll()
+                if ready.poll() is not None and not (root / 'early-recovery.json').exists():
+                    if ready.returncode == 0:
+                        started = time.time()
+                        signal = json.loads((root / 'early-health.log').read_text().strip().splitlines()[-1])
+                        try:
+                            recover_and_continue(config, root)
+                            finished = time.time()
+                            write_once(root / 'early-recovery.json', dict(startedAt=started, finishedAt=finished,
+                                healthPassedAt=signal['healthPassedAt'], withinTwoMinutes=finished - signal['healthPassedAt'] <= 120,
+                                beforeReleaseReturned=released is None))
+                        except Exception as error:
+                            write_once(root / 'early-recovery.json', dict(held=True, reason=str(error)))
+                    else:
+                        write_once(root / 'early-recovery.json', dict(held=True, healthWaitExit=ready.returncode))
+                if released is not None:
+                    break
+                time.sleep(0.25)
+            return release.wait()
+        finally:
+            # This observer only reads health. Never terminate the release or a dispatch on timeout.
+            if ready.poll() is None:
+                ready.terminate()
+            ready.wait()
+
+
 def launch(config_path):
     config = json.loads(config_path.read_text())
     root = config_path.parent
@@ -205,7 +284,6 @@ def execute(config_path):
     with (root / 'supervisor.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         check_stops(Path(config['stopDirectory']), config['automationId'])
-        rt = runtime(config, root)
         if not (root / 'release-result.json').exists():
             write_once(root / 'release-intent.json', dict(at=time.time(), pid=os.getpid(), parentPid=os.getppid(),
                                                         command=config['releaseCommand']))
@@ -214,49 +292,33 @@ def execute(config_path):
                    and k not in {'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS'}}
             env.update(config.get('releaseEnvironment', {}))
             env.setdefault('T3CODE_RELEASE_RECOVERY_MANIFEST', str(config_path))
-            with (root / 'release.log').open('xb') as log:
-                run = subprocess.run(config['releaseCommand'], cwd=config['sourceRoot'], env=env,
-                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            release_exit = run_release(config, root, env, config_path)
             with (root / 'verify.log').open('xb') as log:
                 verified = subprocess.run(config['verifyCommand'], env=env, stdin=subprocess.DEVNULL,
                                           stdout=log, stderr=subprocess.STDOUT)
             readback = json.loads(Path(config['verifyReceipt']).read_text()) if verified.returncode == 0 else {}
             healthy = verified.returncode == 0 and readback.get('liveHealthy') is True
             target_installed = readback.get('installedCommit') == config['targetInstalledCommit']
-            write_once(root / 'release-result.json', dict(at=time.time(), releaseExit=run.returncode,
+            write_once(root / 'release-result.json', dict(at=time.time(), releaseExit=release_exit,
                                                          liveHealthy=healthy, targetInstalled=target_installed,
                                                          readback=readback))
         result = json.loads((root / 'release-result.json').read_text())
         if not result['liveHealthy']:
             raise ReleaseHeld('No verified healthy target or rollback; read existing result')
-        if not (root / 'host-recovery-command.json').exists():
-            command = config.get('laneRecoveryCommand', [sys.executable, str(Path(__file__).resolve()), 'recover-host', str(config_path)])
-            with (root / 'host-recovery.log').open('xb') as log:
-                recovered = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-            write_once(root / 'host-recovery-command.json', dict(exit=recovered.returncode))
-        if (root / 'continuation.json').exists():
-            return
-        check_stops(Path(config['stopDirectory']), config['automationId'])
-        try:
-            command = continuation(config, rt._detail(config['threadId']))
-            receipt = rt._dispatch_once(command, 'release-continuation-' + config['releaseId'])
-            write_once(root / 'continuation.json', dict(dispatched=True, receipt=receipt))
-        except ReleaseHeld as error:
-            if not (root / 'continuation-held.json').exists():
-                write_once(root / 'continuation-held.json', dict(dispatched=False, reason=str(error)))
-            raise
+        recover_and_continue(config, root)
 
 
 if __name__ == '__main__':
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['launch', 'execute', 'capture-host', 'recover-host'])
+    parser.add_argument('action', choices=['launch', 'execute', 'capture-host', 'recover-host', 'mark-health', 'wait-health'])
     parser.add_argument('manifest', type=Path)
     args = parser.parse_args()
     try:
         path = args.manifest.resolve()
-        if args.action in {'capture-host', 'recover-host'}:
-            (capture_host if args.action == 'capture-host' else recover_host)(json.loads(path.read_text()), path.parent)
+        actions = {'capture-host': capture_host, 'recover-host': recover_host, 'mark-health': mark_health, 'wait-health': wait_health}
+        if args.action in actions:
+            actions[args.action](json.loads(path.read_text()), path.parent)
         else:
             (launch if args.action == 'launch' else execute)(path)
     except Exception as error:
