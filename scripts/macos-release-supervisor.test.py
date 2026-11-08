@@ -12,6 +12,29 @@ spec.loader.exec_module(supervisor)
 
 
 class ContinuationTests(unittest.TestCase):
+    def test_quick_release_still_recovers_before_slow_final_verification(self):
+        release = Mock(returncode=0)
+        release.poll.return_value = 0
+        release.wait.return_value = 0
+        ready = Mock(returncode=0)
+        ready.poll.side_effect = [None, 0]
+        ready.wait.return_value = 0
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = dict(sourceRoot=directory, releaseCommand=['release'], healthReadyCommand=['wait-health'])
+            def spawn(command, **_):
+                if command == ['wait-health']:
+                    (root / 'early-health.log').write_text(json.dumps(dict(healthPassedAt=1000)))
+                    return ready
+                return release
+            with unittest.mock.patch.object(supervisor.subprocess, 'Popen', side_effect=spawn), \
+                    unittest.mock.patch.object(supervisor, 'recover_and_continue') as recover, \
+                    unittest.mock.patch.object(supervisor.time, 'time', side_effect=[1001, 1002]):
+                self.assertEqual(supervisor.run_release(config, root, {}, root / 'manifest.json'), 0)
+                recover.assert_called_once()
+            self.assertTrue(json.loads((root / 'early-recovery.json').read_text())['withinTwoMinutes'])
+            self.assertFalse((root / 'release-result.json').exists())
+
     def test_health_signal_is_release_bound_write_once_and_requires_fresh_authenticated_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

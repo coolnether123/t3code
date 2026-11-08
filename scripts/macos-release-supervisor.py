@@ -224,7 +224,14 @@ def run_release(config, root, env, config_path):
         try:
             while True:
                 released = release.poll()
-                if ready.poll() is not None and not (root / 'early-recovery.json').exists():
+                health_status = ready.poll()
+                if released is not None and health_status is None:
+                    try:
+                        ready.wait(timeout=90)
+                        health_status = ready.returncode
+                    except subprocess.TimeoutExpired:
+                        write_once(root / 'early-recovery.json', dict(held=True, healthWaitTimedOut=True))
+                if health_status is not None and not (root / 'early-recovery.json').exists():
                     if ready.returncode == 0:
                         started = time.time()
                         signal = json.loads((root / 'early-health.log').read_text().strip().splitlines()[-1])
