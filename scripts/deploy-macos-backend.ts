@@ -1472,13 +1472,13 @@ export const recoverFailedDeployment = async (input: {
   throw input.error;
 };
 
-const requireExternalPreStopGuard = async (): Promise<void> => {
+const requireExternalPreStopGuard = async (captureRecovery = false): Promise<void> => {
   const guard = process.env.T3CODE_PRESTOP_GUARD;
   if (guard) {
     await requireCommandSuccess("/usr/bin/python3", [guard, "--gate-only"], "overnight idle gate");
   }
   const recovery = process.env.T3CODE_RELEASE_RECOVERY_MANIFEST;
-  if (recovery) {
+  if (captureRecovery && recovery) {
     await requireCommandSuccess(
       "/usr/bin/python3",
       [
@@ -1696,7 +1696,7 @@ const deploy = async (options: BackendDeployOptions): Promise<void> => {
         port: options.port,
       },
       command: () => currentCommand(pid),
-      guard: requireExternalPreStopGuard,
+      guard: () => requireExternalPreStopGuard(true),
       stop: () => {
         process.kill(pid, "SIGTERM");
       },
