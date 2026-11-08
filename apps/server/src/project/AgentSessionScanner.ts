@@ -1404,7 +1404,9 @@ export const make = Effect.gen(function* () {
     }));
   });
 
-  const collectCandidates = Effect.fn("AgentSessionScanner.collectCandidates")(function* () {
+  const collectCandidates = Effect.fn("AgentSessionScanner.collectCandidates")(function* (
+    selectedCodexThreads?: ReadonlyArray<SelectedCodexThread>,
+  ) {
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError((cause) => new AgentSessionScanError({ operation: "read-settings", cause })),
     );
@@ -1413,18 +1415,27 @@ export const make = Effect.gen(function* () {
     let truncated = false;
 
     for (const source of ["claudeAgent", "codex", "pi"] as const) {
+      if (selectedCodexThreads !== undefined && source !== "codex") continue;
       const instances: Array<{
         readonly instanceId: ProviderInstanceId;
         readonly config: ProviderInstanceConfig;
       }> = Object.entries(settings.providerInstances)
         .filter(
-          ([, instance]) => instance.driver === source && resolveProviderInstanceEnabled(instance),
+          ([instanceId, instance]) =>
+            instance.driver === source &&
+            resolveProviderInstanceEnabled(instance) &&
+            (selectedCodexThreads === undefined ||
+              selectedCodexThreads.some((entry) => entry.providerInstanceId === instanceId)),
         )
         .map(([instanceId, config]) => ({
           instanceId: ProviderInstanceId.make(instanceId),
           config,
         }));
-      if (!Object.hasOwn(settings.providerInstances, source)) {
+      if (
+        !Object.hasOwn(settings.providerInstances, source) &&
+        (selectedCodexThreads === undefined ||
+          selectedCodexThreads.some((entry) => entry.providerInstanceId === source))
+      ) {
         const defaultInstance = {
           instanceId: ProviderInstanceId.make(source),
           config: { driver: ProviderDriverKind.make(source) },
@@ -1479,7 +1490,7 @@ export const make = Effect.gen(function* () {
           homePath = layout.sharedHomePath;
         }
 
-        const homeKey = `${source}\0${yield* directoryIdentity(homePath)}`;
+        const homeKey = `${source}\0${selectedCodexThreads === undefined ? "" : instanceId}\0${yield* directoryIdentity(homePath)}`;
         if (seenHomes.has(homeKey)) continue;
         seenHomes.add(homeKey);
         homes.push({ homePath, providerInstanceId: instanceId });
@@ -1514,7 +1525,17 @@ export const make = Effect.gen(function* () {
       if (transcriptCandidates.length > MAX_TRANSCRIPTS_PER_SOURCE) {
         truncated = true;
       }
-      const selectedTranscripts = selectMetadataTranscripts(transcriptCandidates);
+      const selectedTranscripts = selectMetadataTranscripts(
+        selectedCodexThreads === undefined
+          ? transcriptCandidates
+          : transcriptCandidates.filter((transcript) =>
+              selectedCodexThreads.some(
+                (entry) =>
+                  entry.providerInstanceId === transcript.providerInstanceId &&
+                  path.basename(transcript.filePath).includes(entry.nativeThreadId),
+              ),
+            ),
+      );
       const metadataBudget: MetadataReadBudget = {
         bytesRemaining: MAX_METADATA_BYTES_PER_SOURCE,
         operationsRemaining: MAX_METADATA_OPERATIONS_PER_SOURCE,
@@ -1673,8 +1694,11 @@ export const make = Effect.gen(function* () {
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const cutoffMs = nowMs - RECENT_THREAD_WINDOW_MS;
 
-    const candidates = cachedCandidates ?? (yield* collectCandidates()).candidates;
-    cachedCandidates = candidates;
+    const candidates =
+      selectedCodexThreads === undefined
+        ? (cachedCandidates ?? (yield* collectCandidates()).candidates)
+        : (yield* collectCandidates(selectedCodexThreads)).candidates;
+    if (selectedCodexThreads === undefined) cachedCandidates = candidates;
 
     const eligibleTranscripts: Array<{
       readonly candidate: RawCandidate;

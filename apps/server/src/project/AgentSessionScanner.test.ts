@@ -2026,7 +2026,14 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         const workspace = yield* makeTempDir("t3code-workspace-");
 
         yield* writeTranscript({
-          filePath: path.join(sharedHome, "sessions", "2026", "08", "24", "rollout-shared.jsonl"),
+          filePath: path.join(
+            sharedHome,
+            "sessions",
+            "2026",
+            "08",
+            "24",
+            "rollout-shared-session.jsonl",
+          ),
           contents: [
             encodeTranscriptRecord({
               type: "session_meta",
@@ -2040,7 +2047,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
           mtimeMs: nowMs,
         });
 
-        const threads = yield* runRecentThreads({
+        const input = {
           claudeHomePath,
           codexHomePath,
           workspaceRoot: workspace,
@@ -2054,9 +2061,32 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
               config: { homePath: sharedHome },
             },
           },
-        });
+        };
+        const threads = yield* runRecentThreads(input);
 
         expect(threads.map((thread) => thread.providerInstanceId)).toEqual(["codex-work"]);
+        yield* Effect.gen(function* () {
+          const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+          yield* scanner.scan;
+          const selected = yield* scanner
+            .recentThreads(
+              workspace,
+              [],
+              [
+                {
+                  providerInstanceId: ProviderInstanceId.make("codex-personal"),
+                  nativeThreadId: "shared-session",
+                  sourceWorkspaceRoot: workspace,
+                },
+              ],
+            )
+            .pipe(Stream.runCollect);
+          expect(
+            selected.map((outcome) =>
+              outcome._tag === "Importable" ? outcome.thread.providerInstanceId : outcome._tag,
+            ),
+          ).toEqual(["codex-personal"]);
+        }).pipe(Effect.provide(layerScannerTest(input)));
       }),
     );
   });
