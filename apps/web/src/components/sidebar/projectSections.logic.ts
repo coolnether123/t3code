@@ -9,6 +9,15 @@ import type { ThreadActionMenuId } from "../threadActionMenu.logic";
 
 export type { ProjectSection } from "@t3tools/contracts";
 
+export function withSidebarDisplayTitle<T extends { readonly title: string }>(
+  thread: T,
+  displayTitle: string | undefined,
+): T {
+  return displayTitle === undefined || displayTitle === thread.title
+    ? thread
+    : { ...thread, title: displayTitle };
+}
+
 export function isOtisWorkThread(
   thread: {
     readonly environmentId: string;

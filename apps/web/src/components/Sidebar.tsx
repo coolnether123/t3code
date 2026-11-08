@@ -1267,6 +1267,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     );
   });
   const workKeys = new Set(workCandidates.map(threadShellKey));
+  const nativeDisplayTitles = new Map(
+    projects.flatMap((project) =>
+      (project.sections ?? []).flatMap((section) =>
+        (section.nativeSource?.threads ?? []).map(
+          (peer) =>
+            [
+              threadShellKey({ environmentId: project.environmentId, id: peer.threadId }),
+              peer.title,
+            ] as const,
+        ),
+      ),
+    ),
+  );
   const workRoots = buildSidebarThreadTree(workCandidates).roots;
   const threads = [
     ...new Map(
@@ -3690,6 +3703,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   optimisticDrop !== null)
                             }
                             thread={thread}
+                            displayTitle={
+                              sectionLayoutEnabled && nativeSourceOnly
+                                ? nativeDisplayTitles.get(threadKey)
+                                : undefined
+                            }
                             childThread={nested}
                             childCount={children.length}
                             onToggleChildren={() => {

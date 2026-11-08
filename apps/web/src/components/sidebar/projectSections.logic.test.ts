@@ -6,6 +6,7 @@ import {
   projectSectionDropId,
   reorderProjectSection,
   resolveProjectSectionDrop,
+  withSidebarDisplayTitle,
 } from "./projectSections.logic";
 
 const sections = [
@@ -14,6 +15,20 @@ const sections = [
 ];
 
 describe("project sections", () => {
+  it("keeps exact source titles when a live row subscription replaces its quiet shell", () => {
+    const live = {
+      title: "11/7 Accepted handoff",
+      status: "running",
+      projectId: "original-project",
+      worktreePath: "/original-worktree",
+    };
+    expect(withSidebarDisplayTitle(live, "11/6 Native source title")).toEqual({
+      ...live,
+      title: "11/6 Native source title",
+    });
+    expect(withSidebarDisplayTitle(live, undefined)).toBe(live);
+    expect(live.title).toBe("11/7 Accepted handoff");
+  });
   it("groups tagged lanes and existing Otis section lanes across projects without reclassifying business chats", () => {
     const projects = [
       {
