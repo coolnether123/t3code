@@ -239,7 +239,7 @@ const make = Effect.gen(function* () {
             ...peer,
             sectionId: section.id,
             providerInstanceId: section.nativeSource!.providerInstanceId,
-            workspaceRoot: section.nativeSource!.workspaceRoot,
+            workspaceRoot: peer.workspaceRoot ?? section.nativeSource!.workspaceRoot,
           }))
         : [],
     );

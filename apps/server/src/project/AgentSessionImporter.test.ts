@@ -300,13 +300,14 @@ it.effect(
                       collapsed: false,
                       nativeSource: {
                         providerInstanceId: selected.source.providerInstanceId,
-                        workspaceRoot: "/workspace/source",
+                        workspaceRoot: "/workspace/section-default",
                         threads: [
                           {
                             nativeThreadId: selected.source.providerSessionId,
                             threadId:
                               mode === "handoff" ? ThreadId.make("accepted-handoff") : target,
                             title: "Exact source title",
+                            workspaceRoot: "/workspace/source",
                           },
                         ],
                       },

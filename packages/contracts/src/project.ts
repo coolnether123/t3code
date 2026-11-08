@@ -77,6 +77,7 @@ export const ProjectSection = Schema.Struct({
           nativeThreadId: TrimmedNonEmptyString,
           threadId: ThreadId,
           title: TrimmedNonEmptyString.check(Schema.isMaxLength(4000)),
+          workspaceRoot: Schema.optional(TrimmedNonEmptyString),
         }),
       ).check(Schema.isMaxLength(1000)),
     }),
