@@ -42,7 +42,7 @@ def check_stops(root, automation):
 
 def human_messages(detail):
     return [m['id'] for m in detail.get('messages', [])
-            if m.get('role') == 'user' and m.get('createdBy') == 'user']
+            if m.get('role') == 'user']
 
 
 def continuation(config, detail):
@@ -97,7 +97,7 @@ def capture_host(config, root):
             launched = thread.get('createdBy') == 'agent' and thread.get('creationSource') == 'server'
             first_row = db.execute("SELECT substr(json_extract(payload_json,'$.text'),1,100000) FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='user' ORDER BY created_at,message_id LIMIT 1", (thread['id'],)).fetchone() if launched else None
             first = first_row[0] or '' if first_row else ''
-            human_ids = [row[0] for row in db.execute("SELECT message_id FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='user' AND json_extract(payload_json,'$.createdBy')='user' ORDER BY created_at,message_id", (thread['id'],))] if launched else []
+            human_ids = [row[0] for row in db.execute("SELECT message_id FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='user' ORDER BY created_at,message_id", (thread['id'],))] if launched else []
             captured.append(dict(threadId=thread['id'], projectId=thread['projectId'], runId=run['id'],
                                  title=thread['title'], owner=dict(providerInstanceId=run.get('providerInstanceId'), createdBy=thread.get('createdBy'), creationSource=thread.get('creationSource')),
                                  lane=is_lane(thread, first), userMessageIds=human_ids))
@@ -131,7 +131,7 @@ def recover_running(config, captured, rt, root):
             if cancelled < dt.datetime.fromisoformat(captured['capturedAt']):
                 raise ReleaseHeld('Source cancellation predates this release snapshot')
             for message in detail.get('messages', []):
-                if message.get('role') == 'user' and message.get('createdBy') == 'user' and message['id'] not in row.get('userMessageIds', []):
+                if message.get('role') == 'user' and message['id'] not in row.get('userMessageIds', []):
                     if not message.get('createdAt') or dt.datetime.fromisoformat(message['createdAt'].replace('Z', '+00:00')) >= cancelled:
                         raise ReleaseHeld('Human message after cancellation; leave the thread alone')
             first = next((m.get('text', '') for m in detail.get('messages', []) if m.get('role') == 'user'), '')

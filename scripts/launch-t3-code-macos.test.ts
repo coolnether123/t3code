@@ -23,9 +23,9 @@ describe("launch-t3-code-macos", () => {
       assert.isString(stop);
       const program = [
         "set -euo pipefail",
-        "OWNED_PIDS=(100); DRY_RUN=0; stopped=0",
+        "OWNED_PIDS=(100); DRY_RUN=0; stopped=0; SECONDS=120; LIVE_HEALTH_DEADLINE=60",
         "plan() { :; }; sleep() { :; }; fail() { exit 5; }",
-        `kill() { if [[ "$1" == -KILL || '${mode}' == graceful ]]; then stopped=1; fi; return 0; }`,
+        `kill() { [[ "$LIVE_HEALTH_DEADLINE" -gt "$SECONDS" ]] || exit 7; if [[ "$1" == -KILL || '${mode}' == graceful ]]; then stopped=1; fi; return 0; }`,
         `alive() { [[ '${mode}' == stubborn || "$stopped" == 0 ]]; }`,
         stop,
         "stop_tree; printf stop-confirmed",

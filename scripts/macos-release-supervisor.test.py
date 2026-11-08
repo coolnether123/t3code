@@ -28,10 +28,12 @@ class ContinuationTests(unittest.TestCase):
                 self.assertEqual(command['createdBy'], 'system')
                 self.assertNotIn('manualContinuationOfRunId', command)
                 self.assertEqual(command, supervisor.continuation(config, self.detail(status)))
-        for change in ('new-human', 'stop', 'paused', 'settled', 'pending', 'new-run', 'background'):
+        for change in ('new-human', 'agent-attributed-message', 'stop', 'paused', 'settled', 'pending', 'new-run', 'background'):
             detail = self.detail()
             if change == 'new-human':
                 detail['messages'].append(dict(id='new', role='user', createdBy='user'))
+            elif change == 'agent-attributed-message':
+                detail['messages'].append(dict(id='new', role='user', createdBy='agent'))
             elif change == 'stop':
                 detail['turnItems'].append(dict(type='run_interrupt_request', runId='source'))
             elif change == 'paused':
@@ -63,7 +65,7 @@ class ContinuationTests(unittest.TestCase):
         config = dict(threadId='owner', releaseId='release', automationId='test')
         captured = dict(capturedAt='2026-11-08T12:00:00+00:00', runs=[])
         details = {}
-        for name in ('lane', 'human', 'new-run', 'new-human', 'stop', 'archive', 'settled', 'completed'):
+        for name in ('lane', 'human', 'new-run', 'new-human', 'agent-attributed-message', 'stop', 'archive', 'settled', 'completed'):
             detail = self.detail('cancelled')
             detail['thread'].update(id=name, createdBy='agent', creationSource='server', tags=['otis-infrastructure'])
             detail['runs'][0]['completedAt'] = '2026-11-08T12:01:00+00:00'
@@ -75,6 +77,8 @@ class ContinuationTests(unittest.TestCase):
                 detail['runs'].append(dict(id='newer', ordinal=2, status='completed'))
             elif name == 'new-human':
                 detail['messages'].append(dict(id='new', role='user', createdBy='user', createdAt='2026-11-08T12:02:00+00:00'))
+            elif name == 'agent-attributed-message':
+                detail['messages'].append(dict(id='new', role='user', createdBy='agent', createdAt='2026-11-08T12:02:00+00:00'))
             elif name == 'stop':
                 detail['turnItems'].append(dict(type='run_interrupt_request', runId='source'))
             elif name == 'archive':
@@ -116,12 +120,14 @@ class ContinuationTests(unittest.TestCase):
                     db.execute('INSERT INTO orchestration_v2_projection_threads VALUES (?)', (json.dumps(thread),))
                     db.execute('INSERT INTO orchestration_v2_projection_runs VALUES (?)', (json.dumps(dict(id=name + '-run', threadId=name, status='running', providerInstanceId='account')),))
                 db.execute('INSERT INTO orchestration_v2_projection_runs VALUES (?)', (json.dumps(dict(id='old-run', threadId='lane', status='completed')),))
+                db.execute('INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?)', ('lane', 'user', '2026-11-08', 'steering', json.dumps(dict(id='steering', role='user', createdBy='agent'))))
             rt = Mock(state_dir=root)
             with unittest.mock.patch.object(supervisor, 'runtime', return_value=rt):
                 supervisor.capture_host(dict(releaseId='release', stopDirectory=str(root), automationId='test'), root)
             captured = json.loads((root / 'host-running-before.json').read_text())
             self.assertEqual([(r['threadId'], r['runId'], r['title'], r['lane']) for r in captured['runs']], [('lane', 'lane-run', 'lane', True), ('human', 'human-run', 'human', False)])
             self.assertEqual(captured['runs'][0]['owner']['providerInstanceId'], 'account')
+            self.assertEqual(captured['runs'][0]['userMessageIds'], ['steering'])
 
 
 if __name__ == '__main__':

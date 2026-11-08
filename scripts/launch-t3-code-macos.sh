@@ -225,6 +225,8 @@ stop_tree() {
     /usr/bin/python3 "$SOURCE_ROOT/scripts/macos-release-supervisor.py" capture-host "$T3CODE_RELEASE_RECOVERY_MANIFEST" || fail "Release lane inventory could not be captured"
   fi
   local p i live; [[ "${#OWNED_PIDS[@]}" -gt 0 ]] || return 0; plan "Stopping captured T3 PID ${OWNED_PIDS[0]} and its descendants."
+  # Inventory and ownership checks run while the old app is still healthy.
+  [[ "${1:-}" == recovery ]] || LIVE_HEALTH_DEADLINE=$((SECONDS + 60))
   [[ "$DRY_RUN" -eq 1 ]] && return; kill -TERM "${OWNED_PIDS[0]}" 2>/dev/null || true
   for i in {1..10}; do live=0; for p in "${OWNED_PIDS[@]}"; do alive "$p" && live=1; done; [[ "$live" -eq 0 ]] && return; sleep 1; done
   for (( i=${#OWNED_PIDS[@]}-1; i>=0; i-- )); do p="${OWNED_PIDS[i]}"; alive "$p" && kill -KILL "$p" 2>/dev/null || true; done
@@ -565,7 +567,7 @@ deploy() {
   if [[ -n "${T3CODE_GUARD_MANIFEST:-}" ]]; then
     /usr/bin/python3 "$SOURCE_ROOT/scripts/macos-active-checkpoint.py" --prepare >>"$LOG_PATH" 2>&1 || fail "active checkpoint preparation failed"
   fi
-  LIVE_HEALTH_DEADLINE=$((SECONDS + 60)); RESTART_OLD_ON_FAILURE=1; stop_existing "$old"
+  RESTART_OLD_ON_FAILURE=1; stop_existing "$old"
   storage checkpoint "$T3_HOME/userdata/state.sqlite" >>"$LOG_PATH" 2>&1 || fail "quiescent SQLite checkpoint failed"
   if [[ -e "$T3_HOME/userdata/statev2.sqlite" ]]; then
     storage checkpoint "$T3_HOME/userdata/statev2.sqlite" >>"$LOG_PATH" 2>&1 || fail "current quiescent SQLite checkpoint failed"
