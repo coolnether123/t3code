@@ -174,8 +174,10 @@ def mark_health(config, root):
         raise ReleaseHeld('Health signal does not belong to this release')
     path = root / 'health-ready.json'
     if not path.exists():
-        write_once(path, dict(releaseId=config['releaseId'], environmentId=captured['environmentId'],
-                              healthPassedAt=time.time()))
+        prepared = root / 'health-ready-prepared.json'
+        write_once(prepared, dict(releaseId=config['releaseId'], environmentId=captured['environmentId'],
+                                 healthPassedAt=time.time()))
+        os.link(prepared, path)
 
 
 def wait_health(config, root):
