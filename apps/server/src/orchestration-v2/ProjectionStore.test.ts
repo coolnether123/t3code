@@ -1826,6 +1826,92 @@ const backgroundThreadUpdatesKeepTimestamp = Effect.gen(function* () {
     payload: { ...reordered.thread, pinnedAt: null, pinOrderKey: null },
   });
   yield* readActivity;
+
+  const stoppedAt = DateTime.add(createdAt, { hours: 2 });
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT INTO projection_projects (
+      project_id, title, workspace_root, scripts_json, created_at, updated_at, sections_json
+    ) VALUES (
+      ${thread.projectId}, 'Background updates', '/workspace', '[]',
+      ${DateTime.formatIso(createdAt)}, ${DateTime.formatIso(createdAt)},
+      '[{"id":"section:0","name":"First"},{"id":"section:1","name":"Second"}]'
+    )
+  `;
+  for (const [index, activityAt] of [
+    createdAt,
+    DateTime.add(createdAt, { minutes: 30 }),
+  ].entries()) {
+    const sessionThreadId = ThreadId.make(`thread:background-session:${index}`);
+    const sessionThread = {
+      ...thread,
+      id: sessionThreadId,
+      lineage: { ...thread.lineage, rootThreadId: sessionThreadId },
+      updatedAt: activityAt,
+      sectionId: `section:${index}`,
+      activeOrderKey: `order:${index}`,
+      pinnedAt: createdAt,
+      pinOrderKey: `pin:${index}`,
+    };
+    yield* store.apply({
+      id: EventId.make(`event:background-session:${index}:created`),
+      type: "thread.created",
+      threadId: sessionThreadId,
+      occurredAt: activityAt,
+      payload: sessionThread,
+    });
+    let projected = yield* store.getThreadProjection(sessionThreadId);
+    const originalThread = projected.thread;
+    assert.equal(originalThread.sectionId, sessionThread.sectionId);
+    const session = {
+      id: ProviderSessionId.make(`provider-session:background:${index}`),
+      driver,
+      providerInstanceId,
+      status: "running" as const,
+      cwd: "/workspace",
+      model: modelSelection.model,
+      capabilities: CodexProviderCapabilitiesV2,
+      extensionStatuses: [],
+      createdAt,
+      updatedAt: stoppedAt,
+      lastError: null,
+    };
+    for (const type of ["provider-session.attached", "provider-session.updated"] as const) {
+      const event = {
+        id: EventId.make(`event:background-session:${index}:${type}`),
+        type,
+        threadId: sessionThreadId,
+        driver,
+        occurredAt: stoppedAt,
+        payload: {
+          ...session,
+          status: type === "provider-session.updated" ? ("stopped" as const) : session.status,
+        },
+      };
+      yield* store.apply(event);
+      projected = ProjectionStore.applyToProjection(projected, event);
+      const stored = yield* store.getThreadProjection(sessionThreadId);
+      assert.deepEqual(stored.thread, originalThread);
+      assert.deepEqual(projected.thread, originalThread);
+      assert.deepEqual(stored.providerSessions, [event.payload]);
+      assert.deepEqual(projected.providerSessions, [event.payload]);
+      assert.deepEqual((yield* store.getThreadShell(sessionThreadId))?.updatedAt, activityAt);
+    }
+    const detached = {
+      id: EventId.make(`event:background-session:${index}:detached`),
+      type: "provider-session.detached" as const,
+      threadId: sessionThreadId,
+      occurredAt: stoppedAt,
+      payload: { providerSessionId: session.id, detachedAt: stoppedAt },
+    };
+    yield* store.apply(detached);
+    projected = ProjectionStore.applyToProjection(projected, detached);
+    assert.deepEqual(projected.thread, originalThread);
+    assert.deepEqual(projected.providerSessions, []);
+    const stored = yield* store.getThreadProjection(sessionThreadId);
+    assert.deepEqual(stored.thread, originalThread);
+    assert.deepEqual(stored.providerSessions, []);
+  }
 });
 
 it.effect("SQL projection keeps background thread updates out of updatedAt", () =>

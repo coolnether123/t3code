@@ -1160,7 +1160,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [optimisticDrop, setOptimisticDrop] = useState<SidebarOptimisticDrop | null>(null);
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
-  const [nativeSourceOnly, setNativeSourceOnly] = useState(true);
+  const [nativeSourceOnly, setNativeSourceOnly] = useState(false);
   const [otisWorkExpanded, setOtisWorkExpanded] = useState(false);
   const [sectionPanel, setSectionPanel] = useState<{
     project: ScopedProjectRef;
@@ -3704,9 +3704,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             }
                             thread={thread}
                             displayTitle={
-                              sectionLayoutEnabled && nativeSourceOnly
-                                ? nativeDisplayTitles.get(threadKey)
-                                : undefined
+                              sectionLayoutEnabled ? nativeDisplayTitles.get(threadKey) : undefined
                             }
                             childThread={nested}
                             childCount={children.length}
@@ -3853,9 +3851,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             onWorkExpandedChange={setOtisWorkExpanded}
                             nativeSourceOnly={nativeSourceOnly}
                             onNativeSourceOnlyChange={setNativeSourceOnly}
-                            isSettled={(thread) =>
-                              sectionByThreadKey.get(threadShellKey(thread)) === "settled"
-                            }
+                            isSettled={(thread) => thread.settledOverride === "settled"}
                             onNewThread={(project, sectionId) => {
                               if (isMobile) setOpenMobile(false);
                               void handleNewThread(project, {

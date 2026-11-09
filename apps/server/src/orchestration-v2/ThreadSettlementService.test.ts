@@ -201,6 +201,28 @@ describe("isAutoSettlementCandidate", () => {
 });
 
 describe("resolveAutoSettlementAt", () => {
+  it("never automatically settles named-section chats, even after inactivity or merge", () => {
+    const input = {
+      thread: shell({ sectionId: "client", latestUserMessageAt: at(-30 * DAY_MS) }),
+      pullRequest: null,
+      nowMs: NOW_MS,
+      autoSettleAfterDays: 1,
+      autoSettleOnMerge: true,
+    };
+    expect(ThreadSettlementService.resolveAutoSettlementAt(input)).toBeNull();
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        pullRequest: { state: "merged", mergedAt: "2026-06-01T00:00:00Z", closedAt: null },
+      }),
+    ).toBeNull();
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        thread: { ...input.thread, sectionId: null },
+      }),
+    ).not.toBeNull();
+  });
   it("keeps threads with a PR from inactivity settlement only when asked", () => {
     const input = {
       thread: shell({

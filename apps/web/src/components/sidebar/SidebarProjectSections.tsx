@@ -261,19 +261,6 @@ export function SidebarProjectSections(props: SidebarProjectSectionsProps) {
           ) : null}
         </li>
       ) : null}
-      {props.projects.some((project) =>
-        project.sections?.some((section) => section.nativeSource),
-      ) ? (
-        <li className="px-2 pt-2">
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            onClick={() => props.onNativeSourceOnlyChange?.(!props.nativeSourceOnly)}
-          >
-            {props.nativeSourceOnly ? "Show all T3 chats" : "Show Codex chats"}
-          </Button>
-        </li>
-      ) : null}
       {props.projects.map((project) => {
         const projectRef = scopeProjectRef(project.environmentId, project.id);
         const sections = project.sections ?? [];
@@ -307,11 +294,8 @@ export function SidebarProjectSections(props: SidebarProjectSectionsProps) {
           const isSettled =
             props.isSettled ??
             ((thread: EnvironmentThreadShell) => thread.settledOverride === "settled");
-          const sourceView = props.nativeSourceOnly && section?.nativeSource !== undefined;
-          const settled = sourceView ? [] : group.threads.filter(isSettled);
-          const active = sourceView
-            ? group.threads
-            : group.threads.filter((thread) => !isSettled(thread));
+          const settled = group.threads.filter(isSettled);
+          const active = group.threads.filter((thread) => !isSettled(thread));
           const showSettled = expandedSettled.has(parent);
           return (
             <SectionGroup
@@ -336,7 +320,6 @@ export function SidebarProjectSections(props: SidebarProjectSectionsProps) {
               onNewThread={
                 props.onNewThread
                   ? () => {
-                      props.onNativeSourceOnlyChange?.(false);
                       props.onNewThread?.(projectRef, group.id);
                     }
                   : undefined

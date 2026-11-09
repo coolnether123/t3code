@@ -64,6 +64,8 @@ export const ProjectSection = Schema.Struct({
   id: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
   collapsed: Schema.Boolean,
+  /** Persistent section positions. Runtime activity never changes this sequence. */
+  threadOrder: Schema.optional(Schema.Array(ThreadId).check(Schema.isMaxLength(10000))),
   parentSectionId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
   rules: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),

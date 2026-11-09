@@ -197,6 +197,7 @@ export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
   | "id"
   | "projectId"
+  | "sectionId"
   | "branch"
   | "worktreePath"
   | "pullRequests"
@@ -925,12 +926,12 @@ export function applyToProjection(
     case "provider-session.attached":
     case "provider-session.updated":
       return {
-        ...base,
+        ...projection,
         providerSessions: upsertById(base.providerSessions, event.payload),
       };
     case "provider-session.detached":
       return {
-        ...base,
+        ...projection,
         providerSessions: base.providerSessions.filter(
           (session) => session.id !== event.payload.providerSessionId,
         ),
@@ -2921,6 +2922,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             event.type !== "thread.interaction-mode-updated" &&
             event.type !== "thread.model-selection-updated" &&
             event.type !== "thread.provider-switched" &&
+            event.type !== "provider-session.attached" &&
+            event.type !== "provider-session.updated" &&
+            event.type !== "provider-session.detached" &&
             event.type !== "thread.guest-share-updated"
           ) {
             const updatedAt = yield* encodeThreadUpdatedAt(event.occurredAt);

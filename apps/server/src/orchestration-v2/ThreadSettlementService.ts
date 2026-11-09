@@ -201,6 +201,9 @@ export function resolveAutoSettlementAt(input: {
   readonly autoSettleKeepPullRequests?: boolean;
 }): DateTime.Utc | null {
   const { thread } = input;
+  // A named section is the user's fixed work list. Only an explicit settle
+  // action may remove a chat from it, regardless of server/project defaults.
+  if (thread.sectionId != null) return null;
   let pullRequest = input.pullRequest;
   const links = settlementPullRequestLinks(thread.pullRequests ?? []);
   if (links.some((link) => link.snapshot === null)) return null;

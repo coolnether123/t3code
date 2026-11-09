@@ -122,10 +122,46 @@ describe("project sections", () => {
       { id: "business", sectionId: "a", title: "Keep me" },
     ];
     const grouped = groupThreadsIntoSections(sourceSections, threads, false, true);
-    expect(grouped[0]?.threads).toEqual([{ ...threads[0], title: "11/6 Source title" }]);
-    expect(groupThreadsIntoSections(sourceSections, threads)[0]?.threads).toEqual(threads);
+    expect(grouped[0]?.threads).toEqual([
+      { ...threads[0], title: "11/6 Source title" },
+      threads[1],
+    ]);
+    expect(groupThreadsIntoSections(sourceSections, threads)[0]?.threads).toEqual(
+      grouped[0]?.threads,
+    );
     expect(threads[0]?.title).toBe("11/7 Handoff title");
     expect(threads[1]).toEqual({ id: "business", sectionId: "a", title: "Keep me" });
+  });
+
+  it("freezes saved section positions across completion, updates, continuation and reload", () => {
+    const section = {
+      id: "a",
+      name: "Client",
+      collapsed: false,
+      threadOrder: [ThreadId.make("third"), ThreadId.make("first"), ThreadId.make("second")],
+    };
+    const rows = ["first", "second", "third"].map((id, i) => ({
+      id,
+      sectionId: "a",
+      createdAt: `2026-11-08T00:00:0${i}Z`,
+      updatedAt: "before",
+      status: "running",
+    }));
+    const order = (items: typeof rows) =>
+      groupThreadsIntoSections([section], items)[0]!.threads.map((t) => t.id);
+    expect(order(rows)).toEqual(["third", "first", "second"]);
+    const after = rows
+      .toReversed()
+      .map((t) => ({ ...t, status: "completed", updatedAt: "bulk-shutdown" }));
+    expect(order(after)).toEqual(order(rows));
+    expect(
+      groupThreadsIntoSections(JSON.parse(JSON.stringify([section])), after)[0]!.threads.map(
+        (t) => t.id,
+      ),
+    ).toEqual(order(rows));
+    expect(
+      order([...after, { ...rows[0]!, id: "new", createdAt: "2026-11-09T00:00:00Z" }]),
+    ).toEqual(["third", "first", "second", "new"]);
   });
 
   it("accepts moves only within the same project and environment, including Unsorted", () => {

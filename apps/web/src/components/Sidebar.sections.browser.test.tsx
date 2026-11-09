@@ -126,13 +126,13 @@ describe("sidebar project sections", () => {
       { router: false },
     );
     await expect.element(screen.getByText("Codex source title")).toBeVisible();
-    expect(screen.container.textContent).not.toContain("Protected business");
+    await expect.element(screen.getByText("Protected business")).toBeVisible();
     expect(screen.container.textContent).not.toContain("Lane A");
     await userEvent.click(screen.getByRole("button", { name: "Otis work (2)" }));
     await expect.element(screen.getByText("Lane A")).toBeVisible();
     await expect.element(screen.getByText("Lane B")).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "Show all T3 chats" }));
-    await expect.element(screen.getByText("Protected business")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Show all T3 chats");
+    expect(screen.container.textContent).not.toContain("Show Codex chats");
     expect(update).not.toHaveBeenCalled();
     expect(JSON.stringify([peer, business, ...lanes])).toBe(before);
   });

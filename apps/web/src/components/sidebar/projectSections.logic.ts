@@ -57,12 +57,17 @@ function orderedProjectSections(sections: readonly ProjectSection[]) {
 }
 
 export function groupThreadsIntoSections<
-  T extends { readonly sectionId?: string | null; readonly id?: string; readonly title?: string },
+  T extends {
+    readonly sectionId?: string | null;
+    readonly id?: string;
+    readonly title?: string;
+    readonly createdAt?: string;
+  },
 >(
   sections: readonly ProjectSection[],
   threads: readonly T[],
   unsortedCollapsed = false,
-  nativeSourceOnly = false,
+  _nativeSourceOnly = false,
 ) {
   const bySection = new Map(sections.map((section) => [section.id, [] as T[]]));
   const unsorted: T[] = [];
@@ -70,18 +75,38 @@ export function groupThreadsIntoSections<
     (bySection.get(thread.sectionId ?? "") ?? unsorted).push(thread);
   }
   return [
-    ...orderedProjectSections(sections).map((section) => ({
-      ...section,
-      threads:
-        nativeSourceOnly && section.nativeSource
-          ? section.nativeSource.threads.flatMap((source) => {
-              const thread = bySection
-                .get(section.id)!
-                .find((candidate) => candidate.id === source.threadId);
-              return thread ? [{ ...thread, title: source.title }] : [];
-            })
-          : bySection.get(section.id)!,
-    })),
+    ...orderedProjectSections(sections).map((section) => {
+      const order =
+        section.threadOrder ?? section.nativeSource?.threads.map((source) => source.threadId) ?? [];
+      const positions = new Map<string, number>(order.map((id, index) => [id, index]));
+      const titles = new Map(
+        section.nativeSource?.threads.map((source) => [source.threadId as string, source.title]) ??
+          [],
+      );
+      const assigned = bySection.get(section.id)!;
+      return {
+        ...section,
+        threads: [...assigned]
+          .sort((a, b) => {
+            const aPosition = positions.get(a.id ?? "");
+            const bPosition = positions.get(b.id ?? "");
+            if (aPosition !== undefined || bPosition !== undefined) {
+              return (
+                (aPosition ?? Number.MAX_SAFE_INTEGER) - (bPosition ?? Number.MAX_SAFE_INTEGER)
+              );
+            }
+            // New chats append. Session/run/update timestamps are never order inputs.
+            return (
+              (a.createdAt ?? "").localeCompare(b.createdAt ?? "") ||
+              (a.id ?? "").localeCompare(b.id ?? "")
+            );
+          })
+          .map((thread) => {
+            const title = titles.get(thread.id ?? "");
+            return title === undefined ? thread : { ...thread, title };
+          }),
+      };
+    }),
     { id: null, name: "Unsorted", collapsed: unsortedCollapsed, threads: unsorted },
   ];
 }
