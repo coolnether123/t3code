@@ -1,7 +1,12 @@
 import type { ProviderInteractionMode } from "@t3tools/contracts";
 
+export const T3_CODE_MAPPED_WORK_BROWSER_INSTRUCTIONS = `## Mapped client work browsers
+
+For client work, follow the workspace's mapped work-browser instructions before any preview-first default. Use the client's already-signed-in work profile directly, without asking to switch browsers or profiles. A runtime browser preference or ambient preview is not a user browser choice. Preview's profile list describes only T3 Preview, not the host's Edge or Chrome work profiles. If a mapped work-profile name is absent there, use its existing work-browser tool instead of retrying it in Preview. Keep tabs and records with their owners and verify the actual client identity. The user's own profiles require their request in the current chat; bank sign-in remains theirs. A missing tool or busy owner calls for supported recovery or waiting, not a permission question. Only a genuinely unmapped business destination may need a question: one plain sentence about the work, with no profile, browser, lane or route words. Keep technical diagnoses out of the user-facing question.`;
+
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
+  T3_CODE_MAPPED_WORK_BROWSER_INSTRUCTIONS,
   `## T3 Code orchestration
 
 Ordinary coding tasks need no T3 tools.
@@ -33,7 +38,7 @@ export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
 ## T3 Code browser
 
-When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
+When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Mapped client work uses its workspace-selected work browser directly without asking. For other work, use another supported browser if these tools are absent, \`preview_open\` says unsupported, or two preview calls fail on one step. Preserve any browser the user explicitly selected.
 `;
 
 const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot", "device_close"];
