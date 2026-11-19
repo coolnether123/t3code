@@ -615,7 +615,7 @@ export async function runMacNightly(input, io = {}) {
     )
       history(
         ledger.retirementHolds.length || ledger.cleanupHeld
-          ? "T3's nightly update installed. Older rollback copies are retained because local archiving did not finish; GitHub publication is recorded separately."
+          ? "T3's nightly update installed. Rollback cleanup is still pending; GitHub publication is recorded separately."
           : ledger.originPublished
             ? "T3's nightly update repaired its merge conflicts, passed its checks and installed on both Macs."
             : "T3's nightly update installed on both Macs and was backed up. Publishing to GitHub still needs the repository owner's access.",
