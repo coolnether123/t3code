@@ -5,7 +5,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeTimersPromises from "node:timers/promises";
-import { ReleaseTransaction, readReleaseState } from "./t3-release-state.mjs";
+import { readReleaseState } from "./t3-release-state.mjs";
 
 export const supervisorPipe = (root, mode) =>
   `\\\\.\\pipe\\t3-supervisor-${NodeCrypto.createHash("sha256").update(NodePath.resolve(root).toLowerCase()).digest("hex")}-${mode}`;
@@ -32,42 +32,8 @@ export async function supervisorCommand(config, mode, command, release) {
 export const shouldRestartChild = (paused, child) =>
   !paused && (!child || child.exitCode !== null || child.signalCode !== null);
 
-export async function recoverStartup(config, recover, start, waitForLock = true) {
-  try {
-    await recover();
-  } catch (error) {
-    // An active restore owns the same lock; do not start against its partial snapshot.
-    for (;;) {
-      try {
-        await new ReleaseTransaction(config.releaseRoot, {}).exclusive(async () => {
-          const state = readReleaseState(config.releaseRoot);
-          const receipt = {
-            ok: false,
-            failure: String(error),
-            pending: state.pending,
-            current: state.current,
-            at: new Date().toISOString(),
-            fallback: "start-current",
-          };
-          try {
-            await start(state.current);
-          } catch (failure) {
-            receipt.fallbackFailure = String(failure);
-          }
-          NodeFS.writeFileSync(
-            NodePath.join(config.releaseRoot, "last-recovery.json"),
-            JSON.stringify(receipt, null, 2),
-          );
-        });
-        return true;
-      } catch (failure) {
-        if (failure.code !== "EADDRINUSE") throw failure;
-        if (!waitForLock) return false;
-        await NodeTimersPromises.setTimeout(1000);
-      }
-    }
-  }
-}
+export const startupRelease = (state) =>
+  !state.pending || state.pending.phase === "restarting" ? state.current : null;
 
 async function supervise(configFile, mode) {
   if (!["server", "web"].includes(mode)) throw new Error("Invalid supervisor mode");
@@ -200,6 +166,8 @@ async function supervise(configFile, mode) {
           if (request.command === "stop") await stop();
           else if (request.command === "start") {
             const state = readReleaseState(config.releaseRoot);
+            if (["rolling-back", "restarting"].includes(state.pending?.phase))
+              throw new Error("Scheduled recovery owns supervisor startup");
             const allowed = [
               state.current,
               ...state.good,
@@ -225,57 +193,8 @@ async function supervise(configFile, mode) {
   });
   await NodeEvents.once(server, "listening");
   const state = readReleaseState(config.releaseRoot);
-  if (state.pending && mode === "server") {
-    await recoverStartup(
-      config,
-      async () => {
-        const recovery = NodeChildProcess.spawn(
-          config.node,
-          [NodePath.join(import.meta.dirname, "t3-deploy.mjs"), "recover", configFile],
-          { windowsHide: true, stdio: "ignore" },
-        );
-        const [code] = await NodeEvents.once(recovery, "exit");
-        if (code !== 0) throw new Error(`Recovery failed with exit ${code}`);
-        if (!child || child.exitCode !== null)
-          await start(readReleaseState(config.releaseRoot).current);
-      },
-      start,
-    );
-  } else if (!state.pending) await start(state.current);
-  else {
-    // The web owner stays available to recovery commands while awaiting the server result.
-    const recoveryDeadline = Date.now() + 600000;
-    const timer = setInterval(() => {
-      serial = serial
-        .then(async () => {
-          const latest = readReleaseState(config.releaseRoot);
-          const file = NodePath.join(config.releaseRoot, "last-recovery.json");
-          const receipt = NodeFS.existsSync(file)
-            ? JSON.parse(NodeFS.readFileSync(file, "utf8"))
-            : null;
-          if (latest.pending && Date.now() >= recoveryDeadline) {
-            const recovered = await recoverStartup(
-              config,
-              async () => {
-                throw new Error("Server recovery owner did not finish within ten minutes");
-              },
-              start,
-              false,
-            );
-            if (recovered) clearInterval(timer);
-            return;
-          }
-          if (
-            !latest.pending ||
-            (receipt?.ok === false && receipt.pending?.id === latest.pending.id)
-          ) {
-            clearInterval(timer);
-            if (!child || child.exitCode !== null) await start(latest.current);
-          }
-        })
-        .catch(() => {});
-    }, 1000);
-  }
+  const selected = startupRelease(state);
+  if (selected !== null) await start(selected);
   process.send?.("ready");
   setInterval(() => {
     serial = serial

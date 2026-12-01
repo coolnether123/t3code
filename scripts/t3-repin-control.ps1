@@ -51,6 +51,13 @@ function Test-T3Owners {
     & $settings.node (Join-Path $PSScriptRoot 't3-deploy.mjs') owners $Config
     if ($LASTEXITCODE -ne 0) { throw 'New supervisor owner proof failed' }
 }
+function Register-T3Recovery {
+    & (Join-Path $PSScriptRoot 't3-recovery-task.ps1') -Operation Register -Config $Config -Control (Split-Path $settings.supervisorScript)
+}
+function Install-T3CliForwarder([string]$Backup) {
+    & $settings.node (Join-Path $PSScriptRoot 't3-cli-forward.mjs') $Config 'A:/Dev/Worktrees/t3code-deploy/apps/server/dist/bin.mjs' $Backup
+    if ($LASTEXITCODE -ne 0) { throw 'Fixed relay CLI forwarding installation failed' }
+}
 function Invoke-Repin {
     $statePath = Join-Path $settings.releaseRoot 'state.json'
     $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
@@ -59,7 +66,7 @@ function Invoke-Repin {
     foreach ($name in $tasks) { [void](Get-ScheduledTask -TaskName $name) }
     if (Invoke-GitText $repository @('status','--porcelain')) { throw 'Re-pin requires a clean committed checkout' }
     Test-T3Idle
-    if ($DryRun) { Write-Output 'Would back up config and both task XMLs, pin controls, restart tasks, verify both ports and restore on failure.'; return }
+    if ($DryRun) { Write-Output 'Would back up config and both task XMLs, pin controls, restart tasks, verify both ports, update the CLI forwarder and register recovery.'; return }
     $backup = Join-Path $settings.artifactRoot ('repin-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $backup | Out-Null
     Copy-Item -LiteralPath $Config -Destination (Join-Path $backup 'deploy-config.json')
@@ -78,8 +85,8 @@ function Invoke-Repin {
         Write-AtomicConfig ($settings | ConvertTo-Json -Depth 12)
         Restart-T3Tasks
         Test-T3Owners
-        & $settings.node (Join-Path $PSScriptRoot 't3-cli-forward.mjs') $Config 'A:/Dev/Worktrees/t3code-deploy/apps/server/dist/bin.mjs' $backup
-        if ($LASTEXITCODE -ne 0) { throw 'Fixed relay CLI forwarding installation failed' }
+        Install-T3CliForwarder $backup
+        Register-T3Recovery
         Write-Output "Re-pin verified. Backup: $backup"
     } catch {
         $failure = $_

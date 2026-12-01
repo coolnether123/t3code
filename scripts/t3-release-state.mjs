@@ -28,7 +28,7 @@ export function initializeReleaseState(root, release) {
 }
 
 // The adapter owns service shutdown, offline data snapshots, and runtime proof.
-// Keeping the journal separate permits the supervisor to recover without a CLI.
+// The recovery task can reopen the journal after the deploy process exits.
 export class ReleaseTransaction {
   constructor(root, adapter) {
     this.root = NodeFS.realpathSync(root);
@@ -112,8 +112,15 @@ export class ReleaseTransaction {
         state.pending ??= { ...receipt, phase: "rolling-back", backup: backupForRollback };
         state.good = previousGood;
         receipt.failure = String(error);
-        receipt.rollback = await this.rollback(state);
-        receipt.result = receipt.rollback.ok ? "rolled-back" : "rollback-failed";
+        if (this.adapter.scheduledRecovery) {
+          state.pending.phase = "rolling-back";
+          state.pending.failure = receipt.failure;
+          this.save(state);
+          receipt.result = "rollback-pending";
+        } else {
+          receipt.rollback = await this.rollback(state);
+          receipt.result = receipt.rollback.ok ? "rolled-back" : "rollback-failed";
+        }
         receipt.finishedAt = new Date().toISOString();
         this.receipt(receipt);
       }
@@ -124,19 +131,23 @@ export class ReleaseTransaction {
   async rollback(state) {
     const pending = state.pending;
     try {
-      // Persist before touching data. A repeated recovery restores the same snapshot.
-      pending.phase = "rolling-back";
-      this.save(state);
-      await this.adapter.stop();
-      if (pending.backup !== null) await this.adapter.restore(pending.backup);
-      state.current = pending.previous;
-      this.save(state);
-      await this.adapter.start(state.current);
+      if (pending.phase !== "restarting") {
+        pending.phase = "rolling-back";
+        this.save(state);
+        if (this.adapter.scheduledRecovery) await this.adapter.stopForRollback();
+        else await this.adapter.stop();
+        if (pending.backup !== null) pending.restore = await this.adapter.restore(pending.backup);
+        state.current = pending.previous;
+        pending.phase = "restarting";
+        this.save(state);
+      }
+      if (this.adapter.scheduledRecovery) await this.adapter.startAfterRollback();
+      else await this.adapter.start(state.current);
       const checks = await this.adapter.health(state.current);
       if (checks.ok !== true) throw new Error("Previous release health failed");
       state.pending = null;
       this.save(state);
-      return { ok: true, checks };
+      return { ok: true, checks, ...(pending.restore && { restore: pending.restore }) };
     } catch (error) {
       return { ok: false, failure: String(error) };
     }
@@ -146,8 +157,15 @@ export class ReleaseTransaction {
     return this.exclusive(async () => {
       const state = readReleaseState(this.root);
       if (!state.pending) return { recovered: false };
+      const { id } = state.pending;
       const result = await this.rollback(state);
-      const receipt = { recovered: true, ...result, at: new Date().toISOString() };
+      const receipt = {
+        id,
+        recovered: true,
+        current: state.current,
+        ...result,
+        at: new Date().toISOString(),
+      };
       writeJson(NodePath.join(this.root, "last-recovery.json"), receipt);
       return receipt;
     });

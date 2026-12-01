@@ -8,7 +8,7 @@ import { supervisorCommand } from "./t3-supervisor.mjs";
 import { restoreOfflineUserdata } from "./t3-restore-userdata.mjs";
 import { idleEvidence } from "./t3-deploy-idle.mjs";
 
-function run(exe, args, input) {
+function run(exe, args, input, reportOutput = false) {
   return new Promise((resolve, reject) => {
     const child = NodeChildProcess.spawn(exe, args, {
       windowsHide: true,
@@ -19,8 +19,14 @@ function run(exe, args, input) {
       output += chunk;
     });
     child.on("error", reject);
-    child.on("exit", (code) =>
-      code === 0 ? resolve(output) : reject(new Error(`Command failed with exit ${code}`)),
+    child.on("close", (code) =>
+      code === 0
+        ? resolve(output)
+        : reject(
+            new Error(
+              `Command failed with exit ${code}${reportOutput ? `: ${output.trim()}` : ""}`,
+            ),
+          ),
     );
     child.stdin.end(input);
   });
@@ -121,6 +127,27 @@ export function retainSnapshots(config) {
   return targets.map((target) => NodePath.basename(target));
 }
 export function productionAdapter(config, io = {}) {
+  const tasks =
+    io.tasks ??
+    ((operation) =>
+      run(
+        "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+        [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          NodePath.join(import.meta.dirname, "t3-recovery-task.ps1"),
+          "-Operation",
+          operation,
+          "-Config",
+          io.configFile,
+        ],
+        undefined,
+        true,
+      ));
   let oldRuntime;
   let switchAt;
   let idle;
@@ -174,7 +201,19 @@ export function productionAdapter(config, io = {}) {
   };
   const liveUserdata = () => NodeFS.realpathSync(NodePath.join(config.baseDir, "userdata"));
   return {
+    scheduledRecovery: Boolean(io.configFile || io.tasks),
+    async stopForRollback() {
+      await tasks("Stop");
+      await until(
+        async () => (await tasks("Offline")).trim() === "offline",
+        config.supervisorReadyTimeoutSeconds ?? 120,
+      );
+    },
+    async startAfterRollback() {
+      await tasks("Start");
+    },
     async validate(candidate) {
+      if (io.configFile || io.tasks) await tasks("Check");
       if (io.expectedCurrent) {
         const state = readReleaseState(config.releaseRoot);
         if (NodePath.basename(state.current) !== io.expectedCurrent)
@@ -283,7 +322,14 @@ export function productionAdapter(config, io = {}) {
         NodePath.dirname(NodePath.resolve(root)) !== NodePath.resolve(config.backupRoot)
       )
         throw new Error("Offline snapshot identity mismatch");
-      restoreOfflineUserdata(NodePath.join(root, "userdata"), liveUserdata(), io.renameUserdata);
+      return restoreOfflineUserdata(
+        NodePath.join(root, "userdata"),
+        NodePath.join(config.baseDir, "userdata"),
+        {
+          rename: io.renameUserdata,
+          freeBytes: io.freeBytes,
+        },
+      );
     },
     async start(release) {
       await owners("start", release);
@@ -398,11 +444,12 @@ async function main() {
       config,
       nightly
         ? {
+            configFile,
             expectedCurrent: proofModel,
             checkIdleOnce: true,
             passiveHealth: true,
           }
-        : {},
+        : { configFile, passiveHealth: operation === "recover" },
     ),
   );
   const result =
@@ -428,7 +475,12 @@ async function main() {
               }),
             )
           : operation === "recover"
-            ? await transaction.recover()
+            ? readReleaseState(config.releaseRoot).pending
+              ? await transaction.recover().catch((error) => {
+                  if (error.code === "EADDRINUSE") return { recovered: false, busy: true };
+                  throw error;
+                })
+              : { recovered: false }
             : operation === "deploy" || nightly
               ? await transaction.switchTo(candidate)
               : operation === "status"

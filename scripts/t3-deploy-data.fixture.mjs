@@ -5,6 +5,11 @@ import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeSqlite from "node:sqlite";
 import { productionAdapter } from "./t3-deploy.mjs";
+import {
+  initializeReleaseState,
+  readReleaseState,
+  ReleaseTransaction,
+} from "./t3-release-state.mjs";
 
 NodeTest.test(
   "offline rollback restores a real SQLite schema and retains the failed candidate data",
@@ -64,5 +69,62 @@ NodeTest.test(
     });
     NodeAssert.equal(retained.prepare("PRAGMA user_version").get().user_version, 2);
     retained.close();
+  },
+);
+
+NodeTest.test(
+  "recovery waits for scheduled shutdown before restoring and restarts before health",
+  async (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-scheduled-recovery-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const baseDir = NodePath.join(root, "home");
+    const userdata = NodePath.join(baseDir, "userdata");
+    const data = NodePath.join(userdata, "store");
+    NodeFS.mkdirSync(userdata, { recursive: true });
+    NodeFS.writeFileSync(data, "old-schema");
+    initializeReleaseState(root, "old");
+    const calls = [];
+    let stopped = false;
+    const adapter = productionAdapter(
+      { baseDir, releaseRoot: root, backupRoot: NodePath.join(root, "backups") },
+      {
+        owners: async () => NodeAssert.fail("Recovery tried to contact the supervisor pipe"),
+        async tasks(operation) {
+          calls.push(operation);
+          if (operation === "Offline") {
+            NodeAssert.equal(NodeFS.readFileSync(data, "utf8"), "candidate-schema");
+            if (stopped) return "offline";
+            stopped = true;
+            return "";
+          }
+          if (operation === "Start") {
+            NodeAssert.equal(NodeFS.readFileSync(data, "utf8"), "old-schema");
+            NodeAssert.equal(readReleaseState(root).current, "old");
+          }
+        },
+        async observe(operation) {
+          NodeAssert.equal(await operation(), false);
+          return operation();
+        },
+      },
+    );
+    const backup = await adapter.backup("interrupted");
+    NodeFS.writeFileSync(data, "candidate-schema");
+    const transaction = new ReleaseTransaction(root, {
+      ...adapter,
+      async health(release) {
+        calls.push(`Health:${release}`);
+        return { ok: true };
+      },
+    });
+    transaction.save({
+      version: 1,
+      current: "candidate",
+      good: ["old"],
+      pending: { id: "interrupted", previous: "old", phase: "switching", backup },
+    });
+    NodeAssert.equal((await transaction.recover()).ok, true);
+    NodeAssert.equal(readReleaseState(root).pending, null);
+    NodeAssert.deepEqual(calls, ["Stop", "Offline", "Offline", "Start", "Health:old"]);
   },
 );

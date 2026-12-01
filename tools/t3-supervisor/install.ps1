@@ -36,6 +36,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $ReleaseRoot 'state.json'))) {
     $existingState = Get-Content -LiteralPath (Join-Path $ReleaseRoot 'state.json') -Raw | ConvertFrom-Json
     if ($existingState.current -ne $InitialRelease -or $existingState.pending) { throw 'Existing release state requires an explicit migration' }
 }
+$configWritten = $false
 try {
     foreach ($name in $tasks) { Disable-ScheduledTask -TaskName $name | Out-Null }
     Copy-Item -LiteralPath $Binary -Destination $installed -Force
@@ -45,11 +46,14 @@ try {
         Set-ScheduledTask -TaskName $tasks[$index] -Action $action | Out-Null
     }
     [IO.File]::WriteAllText($configPath, ($settings | ConvertTo-Json -Depth 8))
+    $configWritten = $true
+    & (Join-Path $repo 'scripts/t3-recovery-task.ps1') -Operation Register -Config $configPath -Control $control
 } catch {
     Copy-Item -LiteralPath (Join-Path $backup 'T3CodeSupervisor.exe') -Destination $installed -Force
     foreach ($name in $tasks) {
         Register-ScheduledTask -TaskName $name -Xml ([IO.File]::ReadAllText((Join-Path $backup ($name + '.xml')))) -Force | Out-Null
     }
+    if ($configWritten) { [IO.File]::Delete($configPath) }
     throw
 }
 Write-Output "Installed with both tasks disabled. Backups: $backup. Parent enables and starts both tasks, then proves deployment."

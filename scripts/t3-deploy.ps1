@@ -4,8 +4,11 @@ $ErrorActionPreference = 'Stop'
 $node = 'A:/Dev/Tooling/t3-node-v24.19.0/node.exe'
 $settings = Get-Content -LiteralPath $Config -Raw | ConvertFrom-Json
 if ($Status -or $Recover) {
-    $operation = if ($Status) { 'status' } else { 'recover' }
-    & $node (Join-Path $PSScriptRoot 't3-deploy.mjs') $operation $Config
+    if ($Recover) {
+        & (Join-Path $PSScriptRoot 't3-recovery-task.ps1') -Operation Request -Config $Config
+        return
+    }
+    & $node (Join-Path $PSScriptRoot 't3-deploy.mjs') status $Config
     exit $LASTEXITCODE
 }
 $sha = & git -C (Split-Path $PSScriptRoot) rev-parse --verify "$Commit^{commit}"

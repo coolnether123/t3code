@@ -28,12 +28,12 @@ function fixture(t) {
     },
     async stop() {
       calls.push("stop");
-      if (child) {
+      if (child?.pid && child.exitCode === null && child.signalCode === null) {
         const exited = NodeEvents.once(child, "exit");
         child.kill();
         await exited;
-        child = undefined;
       }
+      child = undefined;
     },
     async backup(id) {
       const file = NodePath.join(root, `${id}.backup`);
@@ -45,12 +45,23 @@ function fixture(t) {
     },
     async start(candidate) {
       calls.push(`start:${candidate}`);
+      if (child?.pid && child.exitCode === null && child.signalCode === null) return;
       child = NodeChildProcess.spawn(
         process.execPath,
-        ["-e", 'process.send("ready"); process.on("message",()=>{});'],
+        [
+          "-e",
+          'process.on("message", () => {}); process.once("disconnect", () => process.exit()); process.send("ready");',
+        ],
         { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true },
       );
-      await NodeEvents.once(child, "message");
+      await Promise.race([
+        NodeEvents.once(child, "message", { signal: AbortSignal.timeout(15000) }),
+        NodeEvents.once(child, "exit").then(([code, signal]) => {
+          throw new Error(
+            `Synthetic release ${candidate} exited before readiness (${code ?? signal})`,
+          );
+        }),
+      ]);
       if (candidate !== "old") NodeFS.writeFileSync(data, "candidate-schema");
     },
     async health(candidate) {
@@ -134,7 +145,7 @@ NodeTest.test(
       if (owner.exitCode === null) owner.kill();
     });
     await Promise.race([
-      NodeEvents.once(owner, "message"),
+      NodeEvents.once(owner, "message", { signal: AbortSignal.timeout(15000) }),
       NodeEvents.once(owner, "exit").then(([code]) => {
         throw new Error(`Switch fixture exited before reaching its interruption point: ${code}`);
       }),
@@ -142,9 +153,39 @@ NodeTest.test(
     const exited = NodeEvents.once(owner, "exit");
     owner.kill();
     await exited;
-    NodeAssert.equal((await f.transaction.recover()).ok, true);
+    const calls = [];
+    const taskAdapter = {
+      ...f.adapter,
+      scheduledRecovery: true,
+      stop: async () => NodeAssert.fail("Recovery cannot use the supervisor pipes for shutdown"),
+      stopForRollback: async () => calls.push("disabled and stopped both tasks"),
+      restore: async (backup) => {
+        NodeAssert.deepEqual(calls, ["disabled and stopped both tasks"]);
+        await f.adapter.restore(backup);
+      },
+      startAfterRollback: async () => {
+        throw new Error("synthetic interruption before start");
+      },
+    };
+    const first = await new ReleaseTransaction(f.root, taskAdapter).recover();
+    NodeAssert.equal(first.ok, false);
+    NodeAssert.equal(readReleaseState(f.root).pending.phase, "restarting");
     NodeAssert.equal(NodeFS.readFileSync(f.data, "utf8"), "old-schema");
-    NodeAssert.equal(readReleaseState(f.root).current, "old");
+    const second = await new ReleaseTransaction(f.root, {
+      ...taskAdapter,
+      restore: async () => NodeAssert.fail("Restoration was already completed"),
+      startAfterRollback: async () => {
+        NodeAssert.equal(readReleaseState(f.root).current, "old");
+        calls.push("enabled and started both tasks");
+      },
+    }).recover();
+    NodeAssert.equal(second.ok, true);
+    NodeAssert.equal(second.id, first.id);
+    NodeAssert.equal(readReleaseState(f.root).pending, null);
+    NodeAssert.deepEqual(calls, [
+      "disabled and stopped both tasks",
+      "enabled and started both tasks",
+    ]);
   },
 );
 
@@ -153,7 +194,7 @@ NodeTest.test("failed rollback remains pending so a later supervisor can retry",
   const original = f.adapter.health;
   f.adapter.health = async () => ({ ok: false });
   NodeAssert.equal((await f.transaction.switchTo("broken")).result, "rollback-failed");
-  NodeAssert.equal(readReleaseState(f.root).pending.phase, "rolling-back");
+  NodeAssert.equal(readReleaseState(f.root).pending.phase, "restarting");
   f.adapter.health = original;
   NodeAssert.equal((await f.transaction.recover()).ok, true);
 });
@@ -189,4 +230,14 @@ NodeTest.test("a concurrent owner is refused without changing its lock or state"
     await NodeAssert.rejects(f.transaction.switchTo("one"), /EADDRINUSE/);
   });
   NodeAssert.equal(readReleaseState(f.root).current, "old");
+});
+
+NodeTest.test("a failed deploy leaves a journal for the scheduled task", async (t) => {
+  const f = fixture(t);
+  const deploy = new ReleaseTransaction(f.root, { ...f.adapter, scheduledRecovery: true });
+  const receipt = await deploy.switchTo("broken");
+  NodeAssert.equal(receipt.result, "rollback-pending");
+  NodeAssert.equal(readReleaseState(f.root).pending.phase, "rolling-back");
+  NodeAssert.equal(NodeFS.readFileSync(f.data, "utf8"), "candidate-schema");
+  NodeAssert.deepEqual(f.calls, ["idle", "stop", "start:broken"]);
 });

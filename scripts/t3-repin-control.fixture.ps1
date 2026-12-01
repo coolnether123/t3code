@@ -8,6 +8,11 @@ try {
     [IO.File]::WriteAllText($config,$original)
     [IO.File]::WriteAllText((Join-Path $root 'state.json'),(@{current='synthetic-current';pending=$null} | ConvertTo-Json))
     . (Join-Path $Repository 'scripts/t3-repin-control.ps1') -Config $config
+    function Install-T3CliForwarder([string]$Backup) { $script:forwarderInstalled=$true }
+    function Register-T3Recovery {
+        if (-not $ownersChecked -or -not $forwarderInstalled) { throw 'Recovery registered before re-pin was verified' }
+        $script:recoveryRegistered=$true
+    }
     function Invoke-GitText { return '' }
     function Get-ScheduledTask { return @{State='Running'} }
     function Export-ScheduledTask { return '<Task>synthetic</Task>' }
@@ -35,12 +40,12 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $backups[0].FullName $name))) { throw "Missing backup $name" }
     }
     Invoke-Repin
-    if (-not $ownersChecked -or $settings.supervisorScript -eq 'old') { throw 'Successful re-pin was not verified' }
+    if (-not $ownersChecked -or -not $recoveryRegistered -or $settings.supervisorScript -eq 'old') { throw 'Successful re-pin was not verified' }
     [IO.File]::WriteAllText((Join-Path $root 'state.json'),'{"current":"synthetic-current","pending":{"id":"test"}}')
     try { Invoke-Repin; throw 'Expected pending refusal' } catch {
         if ($_.Exception.Message -notlike '*Resolve pending deployment*') { throw }
     }
-    Write-Output 'PASS: dry run, idle check, backups, failed-start restore, both restarts, pending refusal'
+    Write-Output 'PASS: dry run, idle check, backups, failed-start restore, both restarts, recovery registration, pending refusal'
 } finally {
     $resolved = [IO.Path]::GetFullPath($root)
     if (-not $resolved.StartsWith([IO.Path]::GetTempPath()) -or (Split-Path $resolved -Leaf) -notlike 't3-repin-synthetic-*') { throw 'Unsafe fixture cleanup path' }

@@ -83,6 +83,7 @@ for (let boundary = 1; boundary <= 5; boundary++) {
       const journal = JSON.parse(
         NodeFS.readFileSync(NodePath.join(backup, "restore-state.json"), "utf8"),
       );
+      NodeAssert.equal(NodeFS.existsSync(journal.staged), false);
       NodeAssert.equal(journal.data, NodeFS.realpathSync(data));
       await productionAdapter(config).restore(backup);
       NodeAssert.equal(
@@ -114,3 +115,86 @@ for (let boundary = 1; boundary <= 5; boundary++) {
     },
   );
 }
+
+for (const interrupted of [false, true]) {
+  NodeTest.test(`low SSD space restores next to the backup (interrupted: ${interrupted})`, (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-restore-space-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const runtime = NodePath.join(root, "runtime");
+    const data = NodePath.join(runtime, "userdata");
+    const target = NodePath.join(root, "userdata");
+    const backups = NodePath.join(root, "backups");
+    const source = NodePath.join(backups, "snapshot", "userdata");
+    NodeFS.mkdirSync(data, { recursive: true });
+    NodeFS.mkdirSync(source, { recursive: true });
+    NodeFS.symlinkSync(data, target, "junction");
+    NodeFS.writeFileSync(NodePath.join(data, "candidate"), "preserve");
+    NodeFS.writeFileSync(NodePath.join(source, "statev2.sqlite"), "snapshot");
+    const freeBytes = (directory) => (directory === runtime ? 0n : 1000000n);
+    if (interrupted) {
+      NodeAssert.throws(
+        () =>
+          restoreOfflineUserdata(source, target, {
+            freeBytes,
+            rename(from, to) {
+              NodeFS.renameSync(from, to);
+              throw new Error("interrupted after preserving the old junction");
+            },
+          }),
+        /interrupted after preserving/,
+      );
+      NodeAssert.equal(NodeFS.existsSync(target), false);
+      NodeAssert.deepEqual(NodeFS.readdirSync(backups), ["snapshot"]);
+    }
+    const result = restoreOfflineUserdata(source, target, { freeBytes });
+    const live = NodeFS.realpathSync(target);
+    NodeAssert.equal(NodePath.dirname(live), backups);
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(live, "statev2.sqlite"), "utf8"),
+      "snapshot",
+    );
+    NodeAssert.equal(NodeFS.realpathSync(result.preserved), data);
+    NodeAssert.equal(NodeFS.readFileSync(NodePath.join(data, "candidate"), "utf8"), "preserve");
+    NodeAssert.equal(
+      restoreOfflineUserdata(source, target, { freeBytes }).preserved,
+      result.preserved,
+    );
+  });
+}
+
+NodeTest.test(
+  "a blocked rename cleans its staging copy and leaves the backup and live data",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-restore-locked-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const target = NodePath.join(root, "userdata");
+    const source = NodePath.join(root, "snapshot", "userdata");
+    NodeFS.mkdirSync(target);
+    NodeFS.mkdirSync(source, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(target, "providers"), "locked candidate");
+    NodeFS.writeFileSync(NodePath.join(source, "providers"), "backup");
+    NodeAssert.throws(
+      () => restoreOfflineUserdata(source, target, { freeBytes: () => 0n }),
+      /Restore needs .* bytes/,
+    );
+    NodeAssert.throws(
+      () =>
+        restoreOfflineUserdata(source, target, {
+          rename() {
+            throw Object.assign(new Error("providers is locked"), { code: "EPERM" });
+          },
+        }),
+      { code: "EPERM" },
+    );
+    NodeAssert.equal(
+      NodeFS.readdirSync(root).some((name) => name.startsWith("userdata.restore-")),
+      false,
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(target, "providers"), "utf8"),
+      "locked candidate",
+    );
+    restoreOfflineUserdata(source, target);
+    NodeAssert.equal(NodeFS.readFileSync(NodePath.join(target, "providers"), "utf8"), "backup");
+  },
+);

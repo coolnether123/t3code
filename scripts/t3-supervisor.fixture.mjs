@@ -75,7 +75,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "failed recovery starts both owners and watchdog restarts current with pending",
+  "both restarted owners start the restored release while health is pending",
   async (t) => {
     const root = NodeFS.mkdtempSync(
       NodePath.join(NodeOS.tmpdir(), "t3-recovery-process-synthetic-"),
@@ -106,7 +106,7 @@ NodeTest.test(
     initializeReleaseState(root, root);
     const stateFile = NodePath.join(root, "state.json");
     const state = JSON.parse(NodeFS.readFileSync(stateFile));
-    state.pending = { id: "synthetic-pending", previous: root, backup: null };
+    state.pending = { id: "synthetic-pending", previous: root, backup: null, phase: "restarting" };
     NodeFS.writeFileSync(stateFile, JSON.stringify(state));
     const file = NodePath.join(root, "config.json");
     NodeFS.writeFileSync(file, JSON.stringify(config));
@@ -143,9 +143,6 @@ NodeTest.test(
       NodeAssert.notEqual(after.pid, before.pid);
       NodeAssert.equal(after.release, root);
     }
-    const receipt = JSON.parse(NodeFS.readFileSync(NodePath.join(root, "last-recovery.json")));
-    NodeAssert.equal(receipt.ok, false);
-    NodeAssert.equal(receipt.pending.id, state.pending.id);
     NodeAssert.ok(JSON.parse(NodeFS.readFileSync(stateFile)).pending);
   },
 );
