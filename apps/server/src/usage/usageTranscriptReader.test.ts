@@ -1,8 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { afterEach, assert, beforeEach, describe, expect, it } from "@effect/vitest";
 
@@ -765,13 +767,27 @@ describe("readPhysicalSourceId", () => {
   afterEach(async () => {
     await NodeFSP.rm(dir, { recursive: true, force: true });
   });
+
+  it.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "skips named pipes when listing transcripts",
+    async () => {
+      const regular = NodePath.join(dir, "ordinary.jsonl");
+      await NodeFSP.writeFile(regular, "{}");
+      NodeChildProcess.execFileSync("mkfifo", [NodePath.join(dir, "session.jsonl")]);
+      const listed = await listTranscriptFiles(dir, 0, "claude");
+      assert.deepStrictEqual(
+        listed.map((file) => file.path),
+        [regular],
+      );
+    },
+  );
   const scope = "0123456789abcdef0123456789abcdef";
   const windowsPath = "C:\\Users\\User\\.claude\\projects";
 
   // One NTFS directory the Windows server reads natively and the WSL server
   // through drvfs. The temp dir stands in for the drive's mount point.
   async function drvfsFixture(extraMounts: (escapedMountPoint: string) => string = () => "") {
-    const mountPoint = NodePath.join(dir, "drive c");
+    const mountPoint = NodePath.join(dir, "drive c").split(NodePath.sep).join("/");
     await NodeFSP.mkdir(NodePath.join(mountPoint, "Users", "User", ".claude", "projects"), {
       recursive: true,
     });

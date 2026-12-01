@@ -34,13 +34,13 @@ describe("bounded inventory ownership", () => {
           }
           return [{ name: "rollout.jsonl", isDirectory: () => false }];
         }) as unknown as typeof NodeFSP.readdir);
-        vi.mocked(NodeFSP.stat).mockImplementation((async () => {
+        vi.mocked(NodeFSP.stat).mockImplementation((async (filePath: string) => {
           metadataReads += 1;
           if (blockedOperation === "stat" && metadataReads === 1) {
             entered.resolve();
             await release.promise;
           }
-          return { size: 3, mtimeMs: 10 };
+          return { size: 3, mtimeMs: 10, isFile: () => filePath === rollout };
         }) as unknown as typeof NodeFSP.stat);
         const admission = yield* Semaphore.make(1);
         let abandoned!: ReturnType<typeof listTranscriptFilesBounded>;

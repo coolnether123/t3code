@@ -169,6 +169,7 @@ async function refreshKnownInventory(
       batch.map(async (path) => {
         try {
           const stats = await NodeFSP.stat(path);
+          if (!stats.isFile()) return { path, size: -1, mtimeMs: -1 };
           return { path, size: stats.size, mtimeMs: stats.mtimeMs, ctimeMs: stats.ctimeMs };
         } catch {
           return { path, size: -1, mtimeMs: -1 };
@@ -348,6 +349,7 @@ export async function listTranscriptFilesBounded(
           paths.map(async (child) => {
             try {
               const stats = await NodeFSP.stat(child);
+              if (!stats.isFile()) return null;
               return {
                 path: child,
                 size: stats.size,
@@ -516,7 +518,9 @@ async function* readFileChunks(filePath: string, start: number, end?: number) {
   const file = await NodeFSP.open(filePath, "r");
   try {
     const buffer = Buffer.allocUnsafe(256 * 1024);
-    for (let position = start; end === undefined || position <= end;) {
+    let position = start;
+    while (true) {
+      if (end !== undefined && position > end) return;
       const length =
         end === undefined ? buffer.length : Math.min(buffer.length, end - position + 1);
       const { bytesRead } = await file.read(buffer, 0, length, position);
