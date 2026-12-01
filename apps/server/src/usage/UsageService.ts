@@ -51,6 +51,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { ServerConfig } from "../config.ts";
 import * as CodexUsageHistory from "./CodexUsageHistory.ts";
 import * as UsageProjection from "./UsageProjection.ts";
+import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { resolveClaudeHomePath } from "../provider/Drivers/ClaudeHome.ts";
 import {
@@ -3222,7 +3223,7 @@ export const make = Effect.gen(function* () {
 export const layer = Layer.effect(
   UsageService,
   Effect.tap(make, ({ refreshHistory }) =>
-    Effect.forkScoped(
+    forkParked(
       Effect.forever(
         refreshHistory().pipe(
           Effect.catchCause(() => Effect.logWarning("Usage history refresh failed")),

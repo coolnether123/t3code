@@ -14,6 +14,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import { ServerConfig } from "../config.ts";
 import { withCodexAppServerClient } from "../provider/CodexProvider.ts";
+import { forkParked } from "../serverActivation.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import {
   appendCodexQuotaSampleFile,
@@ -127,7 +128,7 @@ export const make = Effect.gen(function* () {
       yield* sample(true);
       yield* Effect.sleep("5 minutes");
     }
-  }).pipe(Effect.forkScoped);
+  }).pipe(forkParked);
   return { sampleNow: sample(false) };
 });
 
