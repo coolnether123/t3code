@@ -16,6 +16,7 @@ vi.mock("../../state/environments", async (original) => ({
   ...(await original<typeof import("../../state/environments")>()),
   useEnvironments: () => ({ environments: [] }),
   usePullRequestsSupported: () => false,
+  useIssuesSupported: () => false,
 }));
 vi.mock("../ui/sidebar", () => ({
   SidebarFooter: "footer",
@@ -26,8 +27,8 @@ vi.mock("../ui/sidebar", () => ({
   SidebarTrigger: "button",
   useSidebarMobile: () => ({ isMobile: true, setOpenMobile: state.setOpenMobile }),
 }));
-vi.mock("../ui/tooltip", async (original) => ({
-  ...(await original<typeof import("../ui/tooltip")>()),
+vi.mock("../ui/tooltip", () => ({
+  useTooltipScrollTracker: () => null,
   Tooltip: "div",
   TooltipPopup: "span",
   TooltipTrigger: ({ render }: { render: ReactElement }) => render,
@@ -36,6 +37,7 @@ vi.mock("./SidebarUpdatePill", () => ({
   SidebarUpdatePill: () => null,
   SidebarUpdateArchitectureWarning: () => null,
 }));
+vi.mock("./SidebarHostPressureWarning", () => ({ SidebarHostPressureWarning: () => null }));
 vi.mock("./SidebarProviderUpdatePill", () => ({ SidebarProviderUpdatePill: () => null }));
 vi.mock("./SidebarThreadUndoNotice", () => ({ SidebarThreadUndoNotice: () => null }));
 
