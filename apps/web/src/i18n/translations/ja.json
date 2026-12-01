@@ -13434,5 +13434,7 @@
   "b3aed5abcf156f71": "Copy run ID",
   "5d2b276d90f652d0": "Stop…",
   "8afc255009e3f76b": "Stop these worker runs? This interrupts their current work and keeps their chat history.\n\n{names}",
-  "dfd222c4d58e39f5": "Could not complete the sidebar action"
+  "dfd222c4d58e39f5": "Could not complete the sidebar action",
+  "987dc6b9898eff50": "ワークフローの実行",
+  "cc33fdbe7deb587e": "先に実行を選択してください"
 }

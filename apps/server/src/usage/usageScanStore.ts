@@ -142,6 +142,7 @@ function sqliteBackend(filePath: string): Backend {
         .all()
         .map((column) => column.name),
     );
+    if (!columns.has("file_id")) db.exec("ALTER TABLE files ADD COLUMN file_id TEXT");
     if (!columns.has("codex_parser_current"))
       db.exec("ALTER TABLE files ADD COLUMN codex_parser_current INTEGER NOT NULL DEFAULT 0");
     if (!columns.has("malformed_records"))
@@ -172,7 +173,7 @@ function sqliteBackend(filePath: string): Backend {
     `SELECT path, provider, size, mtime_ms, scan_cursor, scan_skipped_lines,
       scan_discarding_line, prefix_fingerprint, repeated_input_version,
       has_codex_state, has_repeated_input, record_count, latest_ms, chunk_count,
-      last_record, codex_parser_current, malformed_records FROM files`,
+      last_record, codex_parser_current, malformed_records, file_id FROM files`,
   );
   const selectHead = db.prepare("SELECT head FROM files WHERE path = ?");
   const selectChunks = db.prepare("SELECT records FROM chunks WHERE path = ? ORDER BY seq");
@@ -180,8 +181,8 @@ function sqliteBackend(filePath: string): Backend {
     `INSERT OR REPLACE INTO files (path, provider, size, mtime_ms, scan_cursor,
       scan_skipped_lines, scan_discarding_line, prefix_fingerprint,
       repeated_input_version, has_codex_state, has_repeated_input, record_count,
-      latest_ms, chunk_count, last_record, head, codex_parser_current, malformed_records)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      latest_ms, chunk_count, last_record, head, codex_parser_current, malformed_records, file_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertChunk = db.prepare(
     "INSERT OR REPLACE INTO chunks (path, seq, records) VALUES (?, ?, ?)",
@@ -242,6 +243,7 @@ function sqliteBackend(filePath: string): Backend {
               size,
               mtimeMs,
               provider: provider as UsageProviderKind,
+              ...(typeof row.file_id === "string" ? { fileId: row.file_id } : {}),
               ...(scanCursor === undefined ? {} : { scanCursor }),
               ...(scanSkippedLines === undefined ? {} : { scanSkippedLines }),
               ...(row.scan_discarding_line === 1 ? { scanDiscardingLine: true } : {}),
@@ -295,6 +297,7 @@ function sqliteBackend(filePath: string): Backend {
             head,
             meta.codexParserCurrent ? CODEX_SCAN_PARSER_REVISION : 0,
             meta.malformedRecords ?? 0,
+            meta.fileId ?? null,
           );
           if (replaceChunks) deleteChunks.run(path);
           chunks.forEach((records, index) => insertChunk.run(path, firstChunkSeq + index, records));

@@ -412,6 +412,25 @@ describe("incremental transcript reads", () => {
     }
   });
 
+  it("rejects a replaced transcript opened after inventory", async () => {
+    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-usage-replaced-"));
+    const path = NodePath.join(directory, "rollout.jsonl");
+    try {
+      await NodeFSP.writeFile(path, "{}\n");
+      const [first] = await listTranscriptFiles(directory, 0, "codex");
+      const fileId = first?.fileId;
+      if (fileId === undefined) {
+        throw new Error("Expected a file identity for the discovered transcript");
+      }
+      await NodeFSP.writeFile(`${path}.tmp`, "{}\n{}\n");
+      await NodeFSP.rename(`${path}.tmp`, path);
+      expect(await readTranscriptRecords(path, "codex", { fileId, startByte: 3 })).toBeNull();
+      expect(await readTranscriptRecords(path, "codex")).not.toBeNull();
+    } finally {
+      await NodeFSP.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("resumes a growing Codex JSONL file without rereading its prefix", async () => {
     const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-usage-append-"));
     const path = NodePath.join(directory, "rollout.jsonl");

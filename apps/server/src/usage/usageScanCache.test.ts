@@ -70,6 +70,7 @@ describe("scan cache round trip", () => {
           size: 100,
           mtimeMs: 100,
           provider: "codex" as const,
+          fileId: "2049:131",
           prefixFingerprint: "prefix-a",
           scanCursor: 64,
           records: [],

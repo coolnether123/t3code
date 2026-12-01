@@ -1390,11 +1390,20 @@ describe("incremental scan integration", () => {
   it.effect("uses validated append cursors for both the scan budget and actual reads", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
+      const listed = [
+        ...files.map((file) => ({ ...file, fileId: file.path })),
+        { path: "/fixture/replaced.jsonl", size: 300, mtimeMs: files[0]!.mtimeMs, fileId: "new" },
+      ];
+      vi.mocked(listTranscriptFilesBounded).mockImplementation(async (root) => ({
+        files: /[\\/]sessions$/.test(root) && !/[\\/]codex-home[\\/]/.test(root) ? listed : [],
+        complete: true,
+      }));
       const cache = encodeScanCache(
         new Map(
-          files.map((file, index) => [
+          listed.map((file, index) => [
             file.path,
             {
+              fileId: file.path,
               size: file.size - (index === 0 ? 40 : 60),
               mtimeMs: file.mtimeMs - 1,
               provider: "codex" as const,
@@ -1433,7 +1442,12 @@ describe("incremental scan integration", () => {
         refresh: true,
       });
       expect(result.sources.every((source) => source.status === "ok")).toBe(true);
-      expect(readTranscriptRecords).toHaveBeenCalledTimes(2);
+      expect(readTranscriptRecords).toHaveBeenCalledTimes(3);
+      expect(readTranscriptRecords).toHaveBeenCalledWith(
+        listed[2]!.path,
+        "codex",
+        expect.objectContaining({ startByte: 0, fileId: "new" }),
+      );
       expect(readTranscriptRecords).toHaveBeenCalledWith(
         files[0]!.path,
         "codex",

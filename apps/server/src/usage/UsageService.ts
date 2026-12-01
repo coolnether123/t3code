@@ -1190,13 +1190,12 @@ export const make = Effect.gen(function* () {
 
   /** Parses one transcript, reusing the cached result when it is unchanged. */
   const readFileRecords = Effect.fn("UsageService.readFileRecords")(function* (
-    filePath: string,
-    size: number,
-    mtimeMs: number,
+    file: TranscriptFile,
     provider: UsageProviderKind,
     requestedStartByte: number,
     knownArchiveFingerprint: string | null,
   ): Effect.fn.Return<{ readonly records: readonly UsageRecord[]; readonly complete: boolean }> {
+    const { path: filePath, size, mtimeMs, fileId } = file;
     const archive = filePath.endsWith(".jsonl.zst");
     const archiveFingerprint =
       archive && knownArchiveFingerprint === null
@@ -1210,6 +1209,7 @@ export const make = Effect.gen(function* () {
       meta.size === size &&
       meta.mtimeMs === mtimeMs &&
       meta.provider === provider &&
+      (meta.fileId === undefined || meta.fileId === fileId) &&
       meta.scanCursor === undefined &&
       meta.scanSkippedLines === undefined &&
       meta.scanDiscardingLine !== true &&
@@ -1240,6 +1240,7 @@ export const make = Effect.gen(function* () {
     const parsed = yield* Effect.promise(() =>
       readTranscriptRecords(filePath, provider, {
         startByte,
+        ...(fileId === undefined ? {} : { fileId }),
         ...(!archive
           ? {
               endByte: Math.min(size - 1, startByte + MAX_TRANSCRIPT_READ_BYTES_PER_FILE - 1),
@@ -1286,6 +1287,7 @@ export const make = Effect.gen(function* () {
       {
         size,
         mtimeMs,
+        ...(fileId === undefined ? {} : { fileId }),
         provider,
         records,
         ...(archiveFingerprint === null ? {} : { prefixFingerprint: archiveFingerprint }),
@@ -1787,6 +1789,7 @@ export const make = Effect.gen(function* () {
           path: filePath,
           size: entry.size,
           mtimeMs: entry.mtimeMs,
+          ...(entry.fileId === undefined ? {} : { fileId: entry.fileId }),
         });
       }
       for (const file of discoveredFiles) filesByPath.set(file.path, file);
@@ -1837,6 +1840,7 @@ export const make = Effect.gen(function* () {
             cached.size === file.size &&
             cached.mtimeMs === file.mtimeMs &&
             cached.provider === provider &&
+            (cached.fileId === undefined || cached.fileId === file.fileId) &&
             cached.scanCursor === undefined &&
             cached.scanSkippedLines === undefined &&
             cached.scanDiscardingLine !== true &&
@@ -1853,6 +1857,7 @@ export const make = Effect.gen(function* () {
           const resumeByte = resumePartial ? cached!.scanCursor! : cached?.size;
           const cursorIsUsable =
             !warm &&
+            cached?.fileId === file.fileId &&
             resumeByte !== undefined &&
             resumeByte > 0 &&
             ((archive && resumePartial) ||
@@ -1884,6 +1889,7 @@ export const make = Effect.gen(function* () {
             cached !== undefined &&
             cached.provider === provider &&
             cached.hasRepeatedInput &&
+            cached.fileId === file.fileId &&
             file.size > cached.size &&
             cached.prefixFingerprint !== undefined &&
             (yield* Effect.promise(() =>
@@ -1984,9 +1990,7 @@ export const make = Effect.gen(function* () {
         if (background && file.warm && scanStore.meta(original) === undefined) continue;
         if (!file.warm) transcriptIndexes.delete(file.path);
         const read = yield* readFileRecords(
-          file.path,
-          file.size,
-          file.mtimeMs,
+          file,
           provider,
           file.startByte,
           file.archiveFingerprint,
@@ -2022,14 +2026,7 @@ export const make = Effect.gen(function* () {
             unavailableFiles += 1;
           } else if (!file.warm && !readRecords.has(file.path)) {
             transcriptIndexes.delete(file.path);
-            yield* readFileRecords(
-              file.path,
-              file.size,
-              file.mtimeMs,
-              provider,
-              file.startByte,
-              file.archiveFingerprint,
-            );
+            yield* readFileRecords(file, provider, file.startByte, file.archiveFingerprint);
           }
           continue;
         }
@@ -2068,6 +2065,7 @@ export const make = Effect.gen(function* () {
         if (
           !repeatedInputEnabled &&
           stored !== undefined &&
+          (stored.fileId === undefined || stored.fileId === file.fileId) &&
           stored.size === file.size &&
           stored.mtimeMs === file.mtimeMs &&
           stored.provider === provider &&
@@ -2096,14 +2094,7 @@ export const make = Effect.gen(function* () {
           }
           const fileRead =
             readRecords.get(file.path) ??
-            (yield* readFileRecords(
-              file.path,
-              file.size,
-              file.mtimeMs,
-              provider,
-              file.startByte,
-              file.archiveFingerprint,
-            ));
+            (yield* readFileRecords(file, provider, file.startByte, file.archiveFingerprint));
           if (!fileRead.complete) incompleteFiles += 1;
           readRecords.set(file.path, fileRead);
           indexed.push({
@@ -2124,14 +2115,7 @@ export const make = Effect.gen(function* () {
         const cachedBefore = repeatedInputEnabled ? scanStore.load(file.path) : undefined;
         const fileRead =
           readRecords.get(file.path) ??
-          (yield* readFileRecords(
-            file.path,
-            file.size,
-            file.mtimeMs,
-            provider,
-            file.startByte,
-            file.archiveFingerprint,
-          ));
+          (yield* readFileRecords(file, provider, file.startByte, file.archiveFingerprint));
         const { records } = fileRead;
         if (!fileRead.complete) incompleteFiles += 1;
         if (repeatedInputEnabled && provider === "codex") {
@@ -2279,6 +2263,7 @@ export const make = Effect.gen(function* () {
             cached.size === file.size &&
             cached.mtimeMs === file.mtimeMs &&
             cached.provider === provider &&
+            (cached.fileId === undefined || cached.fileId === file.fileId) &&
             cached.scanCursor === undefined &&
             cached.scanSkippedLines === undefined &&
             cached.scanDiscardingLine === undefined &&

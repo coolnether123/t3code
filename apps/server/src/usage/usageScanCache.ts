@@ -27,6 +27,7 @@ const decodeCodexScanState = Schema.decodeUnknownOption(CodexUsage.CodexScanStat
 export interface CachedFile {
   readonly size: number;
   readonly mtimeMs: number;
+  readonly fileId?: string;
   readonly provider: UsageProviderKind;
   readonly records: readonly UsageRecord[];
   readonly malformedRecords?: number;
@@ -156,6 +157,7 @@ type SerializedRepeatedInputActiveSource = readonly [
 interface SerializedFile {
   readonly s: number;
   readonly m: number;
+  readonly fi?: string;
   readonly p: UsageProviderKind;
   readonly r: readonly SerializedRecord[];
   readonly mr?: number;
@@ -215,6 +217,7 @@ export function encodeScanCache(
     files[path] = {
       s: entry.size,
       m: entry.mtimeMs,
+      ...(entry.fileId === undefined ? {} : { fi: entry.fileId }),
       p: entry.provider,
       ...(entry.malformedRecords === undefined ? {} : { mr: entry.malformedRecords }),
       ...(entry.prefixFingerprint === undefined ? {} : { h: entry.prefixFingerprint }),
@@ -784,6 +787,7 @@ function decodeSerializedFile(
   return {
     size: entry.s,
     mtimeMs: entry.m,
+    ...(typeof entry.fi === "string" ? { fileId: entry.fi } : {}),
     provider,
     records,
     ...(typeof entry.mr === "number" && Number.isSafeInteger(entry.mr) && entry.mr >= 0
@@ -829,6 +833,7 @@ export function decodeCachedFile(text: string, filePath?: string): CachedFile | 
 export interface CachedFileMeta {
   readonly size: number;
   readonly mtimeMs: number;
+  readonly fileId?: string;
   readonly provider: UsageProviderKind;
   readonly scanCursor?: number;
   readonly scanSkippedLines?: number;
@@ -853,6 +858,7 @@ export function cachedFileMeta(entry: CachedFile): CachedFileMeta {
   return {
     size: entry.size,
     mtimeMs: entry.mtimeMs,
+    ...(entry.fileId === undefined ? {} : { fileId: entry.fileId }),
     provider: entry.provider,
     ...(entry.scanCursor === undefined ? {} : { scanCursor: entry.scanCursor }),
     ...(entry.scanSkippedLines === undefined ? {} : { scanSkippedLines: entry.scanSkippedLines }),

@@ -39,6 +39,7 @@ export interface TranscriptFile {
   readonly size: number;
   readonly mtimeMs: number;
   readonly ctimeMs?: number;
+  readonly fileId?: string;
 }
 
 export interface TranscriptFileListing {
@@ -73,6 +74,22 @@ const FULL_INVENTORY_SWEEP_MS = 5 * 60_000;
 /** Transcripts written within this span are re-stat'd on every refresh. */
 const ACTIVE_TRANSCRIPT_MS = 48 * 60 * 60_000;
 const METADATA_BATCH = 128;
+
+// Preserve the fractional milliseconds used by existing cached Node Stats.
+const millisecondsFromNs = (ns: bigint): number =>
+  Number(ns / 1_000_000_000n) * 1000 + Number(ns % 1_000_000_000n) / 1e6;
+
+async function statTranscript(path: string): Promise<TranscriptFile | null> {
+  const stats = await NodeFSP.stat(path, { bigint: true });
+  if (!stats.isFile()) return null;
+  return {
+    path,
+    size: Number(stats.size),
+    mtimeMs: millisecondsFromNs(stats.mtimeNs),
+    ctimeMs: millisecondsFromNs(stats.ctimeNs),
+    fileId: `${stats.dev}:${stats.ino}`,
+  };
+}
 
 const statMtime = async (path: string): Promise<number | null> => {
   try {
@@ -168,9 +185,7 @@ async function refreshKnownInventory(
     const stats = await Promise.all(
       batch.map(async (path) => {
         try {
-          const stats = await NodeFSP.stat(path);
-          if (!stats.isFile()) return { path, size: -1, mtimeMs: -1 };
-          return { path, size: stats.size, mtimeMs: stats.mtimeMs, ctimeMs: stats.ctimeMs };
+          return (await statTranscript(path)) ?? { path, size: -1, mtimeMs: -1 };
         } catch {
           return { path, size: -1, mtimeMs: -1 };
         }
@@ -348,14 +363,7 @@ export async function listTranscriptFilesBounded(
         const batch = await Promise.all(
           paths.map(async (child) => {
             try {
-              const stats = await NodeFSP.stat(child);
-              if (!stats.isFile()) return null;
-              return {
-                path: child,
-                size: stats.size,
-                mtimeMs: stats.mtimeMs,
-                ctimeMs: stats.ctimeMs,
-              };
+              return await statTranscript(child);
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== "ENOENT") inventory.incomplete = true;
               return null;
@@ -461,6 +469,7 @@ export async function readDirectoryVolumeId(path: string): Promise<string> {
 // Cache empty transcripts, but never memoise a transient read failure as an empty result.
 // Model-only turn_context records still feed Codex attribution.
 export interface TranscriptReadOptions {
+  readonly fileId?: string;
   readonly startByte?: number;
   readonly endByte?: number;
   /** Source length when `endByte` is a bounded chunk rather than EOF. */
@@ -514,9 +523,14 @@ async function* readArchiveChunks(
 }
 
 // Each chunk is valid only until the next read; callers must copy retained bytes.
-async function* readFileChunks(filePath: string, start: number, end?: number) {
+async function* readFileChunks(filePath: string, start: number, end?: number, fileId?: string) {
   const file = await NodeFSP.open(filePath, "r");
   try {
+    if (fileId !== undefined) {
+      const stats = await file.stat({ bigint: true });
+      if (fileId !== `${stats.dev}:${stats.ino}`)
+        throw new Error("Transcript replaced before read");
+    }
     const buffer = Buffer.allocUnsafe(256 * 1024);
     let position = start;
     while (true) {
@@ -596,7 +610,7 @@ export interface OversizedLineRelevance {
 }
 
 /**
- * Codex writes `{"timestamp":…,"type":…,"payload":{"type":…` with the event
+ * Codex writes `{"timestamp":ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦,"type":ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦,"payload":{"type":ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦` with the event
  * type first, so a tool output that merely quotes "token_count" does not match.
  */
 const PREFIX_MARKER_BYTES = 4 * 1024;
@@ -621,7 +635,7 @@ async function readCompleteJsonlLines(
   filePath: string,
   options: Pick<
     TranscriptReadOptions,
-    "startByte" | "endByte" | "sourceSize" | "discardPartialLine"
+    "startByte" | "endByte" | "sourceSize" | "discardPartialLine" | "fileId"
   >,
   visit: (line: string) => void,
   relevance: OversizedLineRelevance,
@@ -676,7 +690,7 @@ async function readCompleteJsonlLines(
   };
   const input =
     archive === undefined
-      ? readFileChunks(filePath, start, end)
+      ? readFileChunks(filePath, start, end, options.fileId)
       : readArchiveChunks(filePath, start, end, archive);
   for await (const chunk of input) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -711,7 +725,7 @@ async function readCompleteJsonlLines(
     if (sourceEnd === undefined || sourceEnd > end) {
       const rest =
         archive === undefined
-          ? readFileChunks(filePath, end + 1, sourceEnd)
+          ? readFileChunks(filePath, end + 1, sourceEnd, options.fileId)
           : readArchiveChunks(filePath, end + 1);
       for await (const chunk of rest) {
         discardUntilLineEnd(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));

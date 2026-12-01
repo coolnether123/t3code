@@ -63,6 +63,7 @@ describe("UsageScanStore", () => {
     const saved = entry([record(1_786_000_000_500), record(1_786_000_000_900)], {
       scanCursor: 600,
       prefixFingerprint: "abc",
+      fileId: "2049:131",
     });
     first.store.set("/sessions/a.jsonl", saved);
     first.store.setCoverage({
@@ -82,6 +83,7 @@ describe("UsageScanStore", () => {
       provider: "codex",
       scanCursor: 600,
       prefixFingerprint: "abc",
+      fileId: "2049:131",
       hasCodexState: true,
       codexParserCurrent: true,
       malformedRecords: 0,
@@ -179,6 +181,7 @@ describe("UsageScanStore", () => {
     const db = new NodeSqlite.DatabaseSync(file);
     db.exec("ALTER TABLE files DROP COLUMN codex_parser_current");
     db.exec("ALTER TABLE files DROP COLUMN malformed_records");
+    db.exec("ALTER TABLE files DROP COLUMN file_id");
     db.close();
     const reopened = UsageScanStore.open(file);
     expect(reopened.persistent).toBe(true);
