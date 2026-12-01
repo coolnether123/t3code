@@ -156,7 +156,7 @@ interface AntigravityFlavorServices {
 export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterV2Options & AntigravityFlavorServices,
 ): AcpAdapterV2Flavor {
-  const { profileDirectory } = options;
+  const { profileDirectory, quotaResetAt } = options;
   const antigravityClientFileRoots = (cwd: string | null) =>
     cwd === null ? [options.host.paths.attachmentsDir] : [cwd, options.host.paths.attachmentsDir];
   const makeRuntime = Effect.fn("AntigravityAdapterV2.makeRuntime")(
@@ -327,25 +327,11 @@ export function makeAntigravityAcpAdapterFlavor(
       ? {}
       : {
           watchPromptOutcome: (sessionId, turnStart, model) =>
-            watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart).pipe(
-              Effect.map(
-                (check) => (result) =>
-                  Effect.gen(function* () {
-                    const outcome = yield* check(result);
-                    if (
-                      outcome === "completed" ||
-                      outcome?.failure.class !== "usage_limit" ||
-                      outcome.failure.resetAt !== null ||
-                      options.quotaResetAt === undefined
-                    ) {
-                      return outcome;
-                    }
-                    const resetAt = yield* options.quotaResetAt(model);
-                    return resetAt === undefined
-                      ? outcome
-                      : { ...outcome, failure: { ...outcome.failure, resetAt } };
-                  }),
-              ),
+            watchAntigravityPromptOutcome(
+              profileDirectory,
+              sessionId,
+              turnStart,
+              quotaResetAt && (() => quotaResetAt(model)),
             ),
           subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds }) =>
             readAntigravityChildrenAtWork({

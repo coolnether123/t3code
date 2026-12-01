@@ -15667,7 +15667,16 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               reason,
             ],
             ["pnpm install\ncwd /w/app\nnetwork https example.com", reason],
-            [[...manyFiles.map((file) => `add ${file.path}`), "write /w"].join("\n"), reason],
+            [
+              [
+                "write /w",
+                "21 proposed file changes:",
+                ...manyFiles.map((file) => `ADD ${file.path}`),
+                ...manyFiles.flatMap((file, index) => ["", `Change ${index + 1} diff:`, file.diff]),
+                "",
+              ].join("\n"),
+              reason,
+            ],
             ["pnpm run build\ncwd /w/app", reason],
           ],
         );

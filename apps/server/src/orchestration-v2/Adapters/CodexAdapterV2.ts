@@ -249,7 +249,12 @@ function codexMultiFilePatch(
 function codexFileChangeApprovalPrompt(input: {
   readonly grantRoot?: string | null;
   readonly fileChanges?: CodexFileChangeKinds;
+  readonly preview?: string | undefined;
 }): string | undefined {
+  const grantRoot = input.grantRoot?.trim();
+  if (input.preview !== undefined) {
+    return grantRoot ? `write ${grantRoot}\n${input.preview}` : input.preview;
+  }
   const entries = Object.entries(input.fileChanges ?? {}).toSorted(([left], [right]) =>
     left.localeCompare(right),
   );
@@ -258,7 +263,6 @@ function codexFileChangeApprovalPrompt(input: {
     const movePath = change.type === "update" ? change.move_path : undefined;
     return movePath ? `${change.type} ${path} -> ${movePath}` : `${change.type} ${path}`;
   });
-  const grantRoot = input.grantRoot?.trim();
   return [...described, ...(grantRoot ? [`write ${grantRoot}`] : [])].join("\n") || undefined;
 }
 
@@ -6775,16 +6779,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               nativeRequestId: payload.itemId,
               requestKind: "file-change",
               prompt:
-                fileChangeApprovalContext.take({
-                  threadId: payload.threadId,
-                  turnId: payload.turnId,
-                  itemId: payload.itemId,
-                }) ??
                 codexFileChangeApprovalPrompt({
                   ...payload,
+                  preview: fileChangeApprovalContext.take({
+                    threadId: payload.threadId,
+                    turnId: payload.turnId,
+                    itemId: payload.itemId,
+                  }),
                   fileChanges: context.fileChangeKindsByItem.get(payload.itemId) ?? {},
-                }) ??
-                null,
+                }) ?? null,
               reason: payload.reason,
             });
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
