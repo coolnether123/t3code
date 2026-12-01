@@ -44,6 +44,7 @@ NodeTest.test(
     NodeFS.writeFileSync(marker, JSON.stringify({ ...manifest, offline: false }));
     await NodeAssert.rejects(adapter.restore(backup), /identity mismatch/);
     NodeFS.writeFileSync(marker, JSON.stringify(manifest));
+    await NodeAssert.rejects(adapter.restore(backup, "different-transaction"), /identity mismatch/);
     await adapter.restore(backup);
     const restored = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
     NodeAssert.equal(restored.prepare("PRAGMA user_version").get().user_version, 1);
@@ -71,6 +72,35 @@ NodeTest.test(
     retained.close();
   },
 );
+
+NodeTest.test("space admission leaves live data and existing backups intact", async (t) => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-snapshot-space-"));
+  t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+  const baseDir = NodePath.join(root, "home");
+  const backupRoot = NodePath.join(root, "backups");
+  const data = NodePath.join(baseDir, "userdata", "store");
+  NodeFS.mkdirSync(NodePath.dirname(data), { recursive: true });
+  NodeFS.mkdirSync(backupRoot);
+  NodeFS.writeFileSync(data, "live");
+  NodeFS.writeFileSync(NodePath.join(backupRoot, "old-backup"), "preserved");
+  const config = { baseDir, backupRoot };
+  const id = "12345678-1234-1234-1234-123456789012";
+  await NodeAssert.rejects(
+    productionAdapter(config, { freeBytes: () => 0n }).backup(id),
+    /Snapshot needs/,
+  );
+  const adapter = productionAdapter(config, {
+    freeBytes: (path) => (path === baseDir ? 0n : 1000000n),
+  });
+  await NodeAssert.rejects(adapter.backup(id), /Restore needs/);
+  NodeAssert.deepEqual(NodeFS.readdirSync(backupRoot), ["old-backup"]);
+  const abandoned = NodePath.join(backupRoot, `.snapshot-${id}`);
+  NodeFS.mkdirSync(abandoned);
+  NodeFS.writeFileSync(NodePath.join(abandoned, "partial"), "interrupted");
+  adapter.discardInterruptedBackup(id);
+  NodeAssert.deepEqual(NodeFS.readdirSync(backupRoot), ["old-backup"]);
+  NodeAssert.equal(NodeFS.readFileSync(data, "utf8"), "live");
+});
 
 NodeTest.test(
   "recovery waits for scheduled shutdown before restoring and restarts before health",

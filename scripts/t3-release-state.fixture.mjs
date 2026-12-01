@@ -150,6 +150,7 @@ NodeTest.test(
         throw new Error(`Switch fixture exited before reaching its interruption point: ${code}`);
       }),
     ]);
+    await NodeAssert.rejects(f.transaction.recover(), { code: "EADDRINUSE" });
     const exited = NodeEvents.once(owner, "exit");
     owner.kill();
     await exited;

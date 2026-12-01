@@ -2,10 +2,16 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeNet from "node:net";
 import * as NodeTimersPromises from "node:timers/promises";
 import { ReleaseTransaction, readReleaseState } from "./t3-release-state.mjs";
-import { supervisorCommand } from "./t3-supervisor.mjs";
-import { restoreOfflineUserdata } from "./t3-restore-userdata.mjs";
+import { supervisorCommand, supervisorPipe } from "./t3-supervisor.mjs";
+import {
+  copyFootprint,
+  freeSpace,
+  needsRestoreRedirect,
+  restoreOfflineUserdata,
+} from "./t3-restore-userdata.mjs";
 import { idleEvidence } from "./t3-deploy-idle.mjs";
 
 function run(exe, args, input, reportOutput = false) {
@@ -36,12 +42,16 @@ const writeJson = (file, value) => {
   const tmp = `${file}.${NodeCrypto.randomUUID()}.tmp`;
   const fd = NodeFS.openSync(tmp, "wx");
   try {
-    NodeFS.writeFileSync(fd, JSON.stringify(value, null, 2));
-    NodeFS.fsyncSync(fd);
+    try {
+      NodeFS.writeFileSync(fd, JSON.stringify(value, null, 2));
+      NodeFS.fsyncSync(fd);
+    } finally {
+      NodeFS.closeSync(fd);
+    }
+    NodeFS.renameSync(tmp, file);
   } finally {
-    NodeFS.closeSync(fd);
+    NodeFS.rmSync(tmp, { force: true });
   }
-  NodeFS.renameSync(tmp, file);
 };
 export function retainReleases(root) {
   const state = readReleaseState(root);
@@ -173,6 +183,15 @@ export function productionAdapter(config, io = {}) {
         ["server", "web"].map((mode) => supervisorCommand(config, mode, command, release)),
       ));
   const http = io.fetch ?? fetch;
+  const supervisorAbsent = (mode) =>
+    new Promise((resolve, reject) => {
+      const socket = NodeNet.connect(supervisorPipe(config.releaseRoot, mode));
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve(false);
+      });
+      socket.once("error", (error) => (error.code === "ENOENT" ? resolve(true) : reject(error)));
+    });
   const until =
     io.observe ??
     (async (operation, seconds = 180) => {
@@ -200,12 +219,21 @@ export function productionAdapter(config, io = {}) {
     return pages;
   };
   const liveUserdata = () => NodeFS.realpathSync(NodePath.join(config.baseDir, "userdata"));
+  const partialBackup = (id) => NodePath.join(config.backupRoot, `.snapshot-${id}`);
+  const discardPartialBackup = (path) => {
+    const stats = NodeFS.lstatSync(path, { throwIfNoEntry: false });
+    if (!stats) return;
+    if (!stats.isDirectory()) throw new Error(`Invalid partial snapshot: ${path}`);
+    NodeFS.rmSync(path, { recursive: true });
+  };
   return {
     scheduledRecovery: Boolean(io.configFile || io.tasks),
     async stopForRollback() {
       await tasks("Stop");
       await until(
-        async () => (await tasks("Offline")).trim() === "offline",
+        async () =>
+          (await tasks("Offline")).trim() === "offline" &&
+          (await Promise.all([supervisorAbsent("server"), supervisorAbsent("web")])).every(Boolean),
         config.supervisorReadyTimeoutSeconds ?? 120,
       );
     },
@@ -214,14 +242,18 @@ export function productionAdapter(config, io = {}) {
     },
     async validate(candidate) {
       if (io.configFile || io.tasks) await tasks("Check");
-      if (io.expectedCurrent) {
+      if (io.configFile || io.expectedCurrent) {
         const state = readReleaseState(config.releaseRoot);
-        if (NodePath.basename(state.current) !== io.expectedCurrent)
+        if (io.expectedCurrent && NodePath.basename(state.current) !== io.expectedCurrent)
           throw new Error("The live Windows release advanced during nightly preparation");
         const statuses = await owners("status");
         if (
           statuses.some(
-            (status) => !status.pid || status.paused || status.release !== state.current,
+            (status) =>
+              !status.pid ||
+              status.paused ||
+              status.release !== state.current ||
+              NodePath.relative(config.supervisorScript, status.script ?? "") !== "",
           )
         )
           throw new Error("Windows supervisors do not agree with the live release");
@@ -293,32 +325,70 @@ export function productionAdapter(config, io = {}) {
     },
     async backup(id) {
       const root = NodePath.join(config.backupRoot, id);
-      NodeFS.mkdirSync(root, { recursive: true });
-      // The live userdata may itself be a junction to another volume; only nested links are refused.
-      NodeFS.cpSync(liveUserdata(), NodePath.join(root, "userdata"), {
-        recursive: true,
-        dereference: false,
-        errorOnExist: true,
-        filter: (source) => {
-          if (NodeFS.lstatSync(source).isSymbolicLink())
-            throw new Error("Offline snapshot cannot contain junctions or symlinks");
-          return true;
-        },
-      });
-      // WAL and SHM are copied together with every database while both owners are stopped.
-      writeJson(NodePath.join(root, "snapshot.json"), {
-        id,
-        source: config.baseDir,
-        offline: true,
-      });
+      const stage = partialBackup(id);
+      const source = liveUserdata();
+      NodeFS.mkdirSync(config.backupRoot, { recursive: true });
+      const backupRoot = NodeFS.realpathSync(config.backupRoot);
+      const relative = NodePath.relative(source, backupRoot);
+      if (
+        !relative ||
+        (relative !== ".." &&
+          !relative.startsWith(`..${NodePath.sep}`) &&
+          !NodePath.isAbsolute(relative))
+      )
+        throw new Error("Snapshot root overlaps live userdata");
+      const needed = copyFootprint(source, backupRoot);
+      const available = (io.freeBytes ?? freeSpace)(backupRoot);
+      if (available < needed)
+        throw new Error(`Snapshot needs ${needed} bytes on ${backupRoot} (${available} available)`);
+      if (NodeFS.existsSync(root)) throw new Error("Offline snapshot already exists");
+      NodeFS.mkdirSync(stage);
+      try {
+        NodeFS.cpSync(source, NodePath.join(stage, "userdata"), {
+          recursive: true,
+          dereference: false,
+          filter: (entry) => {
+            if (NodeFS.lstatSync(entry).isSymbolicLink())
+              throw new Error("Offline snapshot cannot contain junctions or symlinks");
+            return true;
+          },
+        });
+        needsRestoreRedirect(
+          NodePath.join(stage, "userdata"),
+          NodePath.join(config.baseDir, "userdata"),
+          source,
+          backupRoot,
+          io.freeBytes,
+        );
+        writeJson(NodePath.join(stage, "snapshot.json"), {
+          id,
+          source: config.baseDir,
+          offline: true,
+        });
+        NodeFS.renameSync(stage, root);
+      } catch (error) {
+        discardPartialBackup(stage);
+        throw error;
+      }
       return root;
     },
-    async restore(root) {
+    discardInterruptedBackup(id) {
+      if (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))
+        discardPartialBackup(partialBackup(id));
+    },
+    async restore(root, transactionId) {
+      const expectedRoot = NodeFS.realpathSync(config.backupRoot);
+      if (
+        !NodeFS.lstatSync(root).isDirectory() ||
+        NodePath.relative(expectedRoot, NodePath.dirname(NodeFS.realpathSync(root))) !== ""
+      )
+        throw new Error("Offline snapshot identity mismatch");
       const manifest = readJson(NodePath.join(root, "snapshot.json"));
       if (
         manifest.source !== config.baseDir ||
         manifest.offline !== true ||
         manifest.id !== NodePath.basename(root) ||
+        (transactionId !== undefined && manifest.id !== transactionId) ||
         NodePath.dirname(NodePath.resolve(root)) !== NodePath.resolve(config.backupRoot)
       )
         throw new Error("Offline snapshot identity mismatch");
@@ -502,10 +572,19 @@ async function main() {
                     throw new Error("Unknown operation");
                   })();
   if (result.result === "healthy") {
-    result.deletedReleases = retainReleases(config.releaseRoot);
-    result.deletedSnapshots = retainSnapshots(config);
+    await transaction
+      .exclusive(() => {
+        const state = readReleaseState(config.releaseRoot);
+        if (state.pending || state.current !== result.candidate) return;
+        result.deletedReleases = retainReleases(config.releaseRoot);
+        result.deletedSnapshots = retainSnapshots(config);
+      })
+      .catch((error) => {
+        if (error.code !== "EADDRINUSE") throw error;
+      });
   }
   console.log(JSON.stringify(result));
-  if (result.ok === false || (result.result && result.result !== "healthy")) process.exitCode = 1;
+  if (result.busy || result.ok === false || (result.result && result.result !== "healthy"))
+    process.exitCode = 1;
 }
 if (process.argv[1] === import.meta.filename) await main();

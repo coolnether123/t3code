@@ -47,9 +47,19 @@ NodeTest.test(
       const stopped = await supervisorCommand(config, mode, "stop");
       NodeAssert.equal(stopped.pid, null);
       NodeAssert.equal(stopped.paused, true);
+      const stateFile = NodePath.join(root, "state.json");
+      const state = JSON.parse(NodeFS.readFileSync(stateFile));
+      NodeFS.writeFileSync(stateFile, JSON.stringify({ ...state, pending: { phase: "stopping" } }));
+      await NodeAssert.rejects(supervisorCommand(config, mode, "start", root));
+      NodeAssert.equal((await supervisorCommand(config, mode, "status")).pid, null);
+      NodeFS.writeFileSync(
+        stateFile,
+        JSON.stringify({ ...state, pending: { phase: "switching" } }),
+      );
       const after = await supervisorCommand(config, mode, "start", root);
       NodeAssert.ok(after.pid);
       NodeAssert.notEqual(after.pid, before.pid);
+      NodeFS.writeFileSync(stateFile, JSON.stringify(state));
     }
   },
 );

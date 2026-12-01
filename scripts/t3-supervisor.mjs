@@ -166,18 +166,11 @@ async function supervise(configFile, mode) {
           if (request.command === "stop") await stop();
           else if (request.command === "start") {
             const state = readReleaseState(config.releaseRoot);
-            if (["rolling-back", "restarting"].includes(state.pending?.phase))
-              throw new Error("Scheduled recovery owns supervisor startup");
-            const allowed = [
-              state.current,
-              ...state.good,
-              state.pending?.candidate,
-              state.pending?.previous,
-            ].filter(Boolean);
             if (
-              !allowed.some((path) => NodePath.resolve(path) === NodePath.resolve(request.release))
+              (state.pending && state.pending.phase !== "switching") ||
+              NodePath.relative(state.current, request.release) !== ""
             )
-              throw new Error("Release is absent from the deployment journal");
+              throw new Error("The deployment journal does not allow this startup");
             await start(request.release);
           } else if (request.command !== "status") throw new Error("Unknown supervisor command");
           socket.end(JSON.stringify(status()));
@@ -201,7 +194,12 @@ async function supervise(configFile, mode) {
       .then(async () => {
         const state = readReleaseState(config.releaseRoot);
         // Offline snapshots and rollback deliberately keep both owners paused.
-        if (paused) return;
+        if (
+          paused ||
+          (state.pending && !["switching", "restarting"].includes(state.pending.phase)) ||
+          NodePath.relative(state.current, release) !== ""
+        )
+          return;
         if (shouldRestartChild(paused, child)) {
           await start(state.current);
           return;

@@ -8,12 +8,16 @@ function writeJson(file, value) {
   const temporary = `${file}.${NodeCrypto.randomUUID()}.tmp`;
   const fd = NodeFS.openSync(temporary, "wx");
   try {
-    NodeFS.writeFileSync(fd, JSON.stringify(value, null, 2));
-    NodeFS.fsyncSync(fd);
+    try {
+      NodeFS.writeFileSync(fd, JSON.stringify(value, null, 2));
+      NodeFS.fsyncSync(fd);
+    } finally {
+      NodeFS.closeSync(fd);
+    }
+    NodeFS.renameSync(temporary, file);
   } finally {
-    NodeFS.closeSync(fd);
+    NodeFS.rmSync(temporary, { force: true });
   }
-  NodeFS.renameSync(temporary, file);
 }
 
 export function readReleaseState(root) {
@@ -136,7 +140,9 @@ export class ReleaseTransaction {
         this.save(state);
         if (this.adapter.scheduledRecovery) await this.adapter.stopForRollback();
         else await this.adapter.stop();
-        if (pending.backup !== null) pending.restore = await this.adapter.restore(pending.backup);
+        if (pending.backup !== null)
+          pending.restore = await this.adapter.restore(pending.backup, pending.id);
+        else this.adapter.discardInterruptedBackup?.(pending.id);
         state.current = pending.previous;
         pending.phase = "restarting";
         this.save(state);
