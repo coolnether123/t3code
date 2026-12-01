@@ -19,6 +19,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import { ServerConfig } from "../config.ts";
 import { readClaudeSubscriptionWindows } from "../provider/ClaudeProvider.ts";
+import { forkParked } from "../serverActivation.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import {
   appendClaudeQuotaReadings,
@@ -135,7 +136,7 @@ export const make = Effect.gen(function* () {
       yield* Effect.sleep(Duration.toMillis(wait) <= 0 ? Duration.seconds(60) : wait);
     }
   });
-  yield* Effect.forkScoped(loop);
+  yield* forkParked(loop);
 
   return {
     sampleNow: sampleNow.pipe(Effect.asVoid, Effect.ignoreCause({ log: true })),
