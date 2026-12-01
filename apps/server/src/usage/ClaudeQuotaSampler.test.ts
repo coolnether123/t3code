@@ -6,7 +6,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
-import * as TestClock from "effect/testing/TestClock";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import { vi } from "vite-plus/test";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -25,15 +26,16 @@ import {
 vi.mock("../provider/ClaudeProvider.ts", () => ({ readClaudeSubscriptionWindows: vi.fn() }));
 
 describe("ClaudeQuotaSampler", () => {
-  it.effect("refreshes persisted cycles without a connected client", () =>
+  it.live("refreshes persisted cycles without a connected client", () =>
     Effect.gen(function* () {
       const now = Date.parse("2026-11-08T09:00:00.000Z");
-      yield* TestClock.adjust(now);
+      const clock = yield* Clock.Clock;
       const config = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const historyPath = path.join(config.stateDir, CLAUDE_QUOTA_HISTORY_FILE);
-      const written = yield* Queue.unbounded<void>();
+      const sleeps = yield* Queue.unbounded<number>();
+      const tick = yield* Queue.unbounded<void>();
       const window = {
         id: "seven_day",
         label: "Weekly",
@@ -48,10 +50,17 @@ describe("ClaudeQuotaSampler", () => {
       );
       yield* fs.writeFileString(historyPath, JSON.stringify(old));
       const read = vi.mocked(readClaudeSubscriptionWindows).mockReset();
-      read.mockReturnValueOnce(Effect.succeed({ _tag: "Windows", windows: [window] }));
       read.mockReturnValueOnce(
         Effect.succeed({
           _tag: "Windows",
+          windows: [window],
+          checkedAt: DateTime.formatIso(DateTime.makeUnsafe(now + 45000)),
+        }),
+      );
+      read.mockReturnValueOnce(
+        Effect.succeed({
+          _tag: "Windows",
+          checkedAt: DateTime.formatIso(DateTime.makeUnsafe(now + 105000)),
           windows: [{ ...window, usedPercent: 0, resetsAt: "2026-11-15T09:01:00.000Z" }],
         }),
       );
@@ -76,34 +85,33 @@ describe("ClaudeQuotaSampler", () => {
           updatedAt: DateTime.makeUnsafe(now),
         }),
       });
-      yield* ClaudeQuotaSampler.make.pipe(
-        Effect.provide(policy),
-        Effect.provideService(FileSystem.FileSystem, {
-          ...fs,
-          rename: (from, to) =>
-            fs
-              .rename(from, to)
-              .pipe(
-                Effect.tap(() =>
-                  to === historyPath ? Queue.offer(written, undefined) : Effect.void,
-                ),
-              ),
-        }),
-      );
-      expect(read).not.toHaveBeenCalled();
-      yield* TestClock.adjust("45 seconds");
-      yield* Queue.take(written);
-      const first = decodeClaudeQuotaHistory(JSON.parse(yield* fs.readFileString(historyPath)));
-      expect(claudeQuotaHistories(first)[0]?.samples.at(-1)?.resetsAt).toBe(window.resetsAt);
-      yield* TestClock.adjust("1 minute");
-      yield* Queue.take(written);
-      const second = decodeClaudeQuotaHistory(JSON.parse(yield* fs.readFileString(historyPath)));
-      expect(claudeQuotaHistories(second)[0]?.samples.map((sample) => sample.resetsAt)).toEqual([
-        "2026-10-22T08:00:00.000Z",
-        window.resetsAt,
-        "2026-11-15T09:01:00.000Z",
-      ]);
-      expect(read).toHaveBeenCalledTimes(2);
+      const testClock = Object.assign(Object.create(clock) as Clock.Clock, {
+        sleep: (duration: Duration.Duration) =>
+          Queue.offer(sleeps, Duration.toMillis(duration)).pipe(Effect.andThen(Queue.take(tick))),
+      });
+      const nextSleep = (stage: string) =>
+        Queue.take(sleeps).pipe(
+          Effect.timeout("5 seconds"),
+          Effect.mapError(() => new Error(`Sampler did not schedule ${stage}`)),
+        );
+      yield* Effect.gen(function* () {
+        yield* ClaudeQuotaSampler.make.pipe(Effect.provideService(Clock.Clock, testClock));
+        expect(yield* nextSleep("initial delay")).toBe(45_000);
+        expect(read).not.toHaveBeenCalled();
+        yield* Queue.offer(tick, undefined);
+        expect(yield* nextSleep("second reading")).toBe(60_000);
+        const first = decodeClaudeQuotaHistory(JSON.parse(yield* fs.readFileString(historyPath)));
+        expect(claudeQuotaHistories(first)[0]?.samples.at(-1)?.resetsAt).toBe(window.resetsAt);
+        yield* Queue.offer(tick, undefined);
+        expect(yield* nextSleep("third reading")).toBe(60_000);
+        const second = decodeClaudeQuotaHistory(JSON.parse(yield* fs.readFileString(historyPath)));
+        expect(claudeQuotaHistories(second)[0]?.samples.map((sample) => sample.resetsAt)).toEqual([
+          "2026-10-22T08:00:00.000Z",
+          window.resetsAt,
+          "2026-11-15T09:01:00.000Z",
+        ]);
+        expect(read).toHaveBeenCalledTimes(2);
+      }).pipe(Effect.provide(policy));
     }).pipe(
       Effect.provide(
         ServerSettings.layerTest({ backgroundActivity: { profile: "performance" } }).pipe(

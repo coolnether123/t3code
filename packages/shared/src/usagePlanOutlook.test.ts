@@ -1,5 +1,5 @@
 // @effect-diagnostics globalDate:off -- Fixture timestamps are fixed.
-import type { UsageQuotaSample } from "@t3tools/contracts";
+import type { ServerProviderUsageLimits, UsageQuotaSample, UsageSummary } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 import {
   moveWorkCallout,
@@ -8,6 +8,7 @@ import {
   planOutlook,
   planRunOutTime,
   planUsageDays,
+  weeklyPlanOutlook,
 } from "./usagePlanOutlook.ts";
 
 const now = Date.parse("2026-11-25T09:35:00Z");
@@ -81,3 +82,76 @@ it("omits a lane with any partial day and preserves the unallocated share", () =
     untilDay: "2026-11-24",
   });
 });
+
+it("displays the latest Gemini reading even when short-term smoothing changes its forecast", () => {
+  const reset = iso(now + day);
+  const history = [
+    { observedAt: iso(now - day), remainingPercent: 85, resetsAt: reset },
+    { observedAt: iso(now - 5 * 60_000), remainingPercent: 50, resetsAt: reset },
+    { observedAt: iso(now), remainingPercent: 20, resetsAt: reset },
+  ];
+  expect(planOutlook(history, now, "gemini")).toMatchObject({ remaining: 20, perDay: 50 });
+});
+
+const weeklySummary = {
+  providerQuotaHistories: [
+    {
+      provider: "antigravity",
+      windowId: "antigravity/gemini-weekly",
+      kind: "weekly",
+      label: "Weekly",
+      status: "ready",
+      message: null,
+      samples: gemini,
+    },
+  ],
+} satisfies Pick<UsageSummary, "providerQuotaHistories">;
+
+it("keeps a recent legacy Gemini weekly out of Plans when a probe only reports Neon", () => {
+  const live = {
+    checkedAt: iso(now),
+    windows: [
+      {
+        id: "model:neon:weekly",
+        kind: "weekly",
+        label: "Neon",
+        usedPercent: 0,
+        resetsAt: iso(now + day),
+      },
+    ],
+  } satisfies ServerProviderUsageLimits;
+  expect(weeklyPlanOutlook(weeklySummary, PLANS[2], live, now)).toMatchObject({
+    status: "stale",
+    reason: "unconfirmed",
+    observed: now,
+  });
+});
+
+it.each(PLANS)(
+  "uses the $short weekly observation and expires it independently of other probes",
+  (plan) => {
+    const window = {
+      id: plan.liveWeekly,
+      kind: "weekly" as const,
+      label: "Weekly",
+      usedPercent: 8,
+      resetsAt: iso(now + day),
+    };
+    const live = { checkedAt: iso(now), windows: [window] };
+    expect(weeklyPlanOutlook(null, plan, live, now)).toMatchObject({
+      status: "noPace",
+      remaining: 92,
+    });
+    expect(
+      weeklyPlanOutlook(
+        null,
+        plan,
+        { ...live, windows: [{ ...window, reportedAt: iso(now - 3600_000) }] },
+        now,
+      ),
+    ).toMatchObject({ status: "stale", reason: "age" });
+    expect(
+      weeklyPlanOutlook(null, plan, { ...live, windows: [{ ...window, resetsAt: iso(now) }] }, now),
+    ).toMatchObject({ status: "stale", reason: "reset" });
+  },
+);

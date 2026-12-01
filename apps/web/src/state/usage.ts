@@ -11,17 +11,22 @@ import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import { usageQueryInput } from "@t3tools/client-runtime/usageRefresh";
 import {
+  AuthProvidersManageScope,
   AuthDiagnosticsReadScope,
   USAGE_CONTRACT_VERSION,
   type EnvironmentId,
   type UsageBucket,
+  type UsageAccessRequest,
   type UsageProviderKind,
   type UsageSummary,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { needsCursorKeychainAccess, usageSummaryInput } from "@t3tools/client-runtime/state/usage";
-import { resolveUsageAccess } from "@t3tools/client-runtime/state/usage-access";
+import {
+  resolveUsageAccess,
+  unansweredUsageAccessRequests,
+} from "@t3tools/client-runtime/state/usage-access";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -31,7 +36,7 @@ import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@t3tools/sh
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "./presentation";
 import { serverEnvironment } from "./server";
-import { environmentSession, readEnvironmentScope } from "./session";
+import { environmentSession, readEnvironmentScope, sessionHasScope } from "./session";
 import { m } from "../i18n/messages";
 
 const DEFERRED_TRANSCRIPT_REFRESH_BASE_MS = 750;
@@ -49,6 +54,8 @@ export interface EnvironmentUsageStatus {
   readonly label: string;
   readonly connection: EnvironmentConnectionPresentation;
   readonly canReadDiagnostics: boolean;
+  /** Agents still waiting for a usage access answer that this session may save. */
+  readonly accessRequests: readonly UsageAccessRequest[];
   readonly isConnected: boolean;
   readonly needsCursorKeychainAccess: boolean;
   readonly isPending: boolean;
@@ -72,11 +79,14 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
     for (const [environmentId, presentation] of presentations) {
       const isConnected = presentation.connection.phase === "connected";
       const sessionResult = get(environmentSession.sessionStateAtom(environmentId));
-      const access = resolveUsageAccess({
-        connectionPhase: presentation.connection.phase,
-        session: AsyncResult.getOrElse(sessionResult, () => null),
-        hasSessionError: sessionResult._tag === "Failure",
-      });
+      const access = resolveUsageAccess(
+        {
+          connectionPhase: presentation.connection.phase,
+          session: AsyncResult.getOrElse(sessionResult, () => null),
+          hasSessionError: sessionResult._tag === "Failure",
+        },
+        m,
+      );
       if (!access.canReadDiagnostics) {
         statuses.push({
           environmentId,
@@ -85,6 +95,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
           isConnected,
           ...access,
           needsCursorKeychainAccess: false,
+          accessRequests: [],
           summary: null,
         });
         continue;
@@ -105,6 +116,11 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
         connection: presentation.connection,
         isPending: result.waiting,
         canReadDiagnostics: true,
+        accessRequests: unansweredUsageAccessRequests({
+          canAnswer: sessionHasScope(sessionResult, AuthProvidersManageScope),
+          summary,
+          config: get(serverEnvironment.configValueAtom(environmentId)),
+        }),
         isConnected,
         error:
           result._tag === "Failure" ? m(msg("This environment could not report usage.")) : null,
@@ -121,7 +137,11 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
 
 export interface UsageView {
   readonly merged: MergedUsage;
-  readonly shown: { readonly window: UsageSummaryInput; readonly merged: MergedUsage } | null;
+  readonly shown: {
+    readonly window: UsageSummaryInput;
+    readonly merged: MergedUsage;
+    readonly environments: readonly EnvironmentUsageStatus[];
+  } | null;
   readonly environments: readonly EnvironmentUsageStatus[];
   readonly selectedEnvironments: readonly EnvironmentUsageStatus[];
   /** True until at least one environment has answered. */
@@ -256,7 +276,8 @@ export function useUsage(
           const status = {
             ...environment,
             isPending: false,
-            error: result._tag === "Failure" ? "This environment could not report usage." : null,
+            error:
+              result._tag === "Failure" ? m(msg("This environment could not report usage.")) : null,
             summary:
               result._tag === "Failure" && requestWindowKey === windowKey
                 ? environment.summary
@@ -472,6 +493,7 @@ export function useUsage(
   const [lastAnswered, setLastAnswered] = useState<{
     readonly window: UsageSummaryInput;
     readonly merged: MergedUsage;
+    readonly environments: readonly EnvironmentUsageStatus[];
     readonly selectionKey: string;
     readonly windowKey: string;
     readonly hiddenProviderKey: string;
@@ -483,7 +505,14 @@ export function useUsage(
       lastAnswered.selectionKey !== selectionKey ||
       lastAnswered.hiddenProviderKey !== hiddenProviderKey)
   ) {
-    setLastAnswered({ window: input, merged, windowKey, selectionKey, hiddenProviderKey });
+    setLastAnswered({
+      window: input,
+      merged,
+      environments: selectedEnvironments,
+      windowKey,
+      selectionKey,
+      hiddenProviderKey,
+    });
   } else if (
     lastAnswered !== null &&
     (lastAnswered.selectionKey !== selectionKey ||
@@ -495,7 +524,7 @@ export function useUsage(
     merged,
     shown:
       answeredCount > 0
-        ? { window: input, merged }
+        ? { window: input, merged, environments: selectedEnvironments }
         : lastAnswered?.selectionKey === selectionKey &&
             lastAnswered.hiddenProviderKey === hiddenProviderKey
           ? lastAnswered

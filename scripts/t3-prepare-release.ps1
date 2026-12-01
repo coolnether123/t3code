@@ -44,8 +44,8 @@ New-Item -ItemType Directory -Path $ReleaseRoot, $ArtifactRoot -Force | Out-Null
 [void](Assert-SafeRoot $ReleaseRoot 'release root')
 [void](Assert-SafeRoot $ArtifactRoot 'release artifacts')
 if (Test-Path -LiteralPath $targetRoot) { throw 'Immutable release already exists. Use its receipt or choose another commit.' }
-$nodePath = 'A:\Dev\Tooling\t3-node-v24.19.0\node.exe'
-if ((& $nodePath --version) -ne 'v24.19.0') { throw 'Expected Node 24.19.0.' }
+$nodePath = 'A:\Dev\Tooling\t3-node-v26.13.1\node.exe'
+if ((& $nodePath --version) -ne 'v26.13.1') { throw 'Expected Node 26.13.1.' }
 $vpCliPath = Join-Path $Repository 'node_modules/vite-plus/bin/vp'
 if (-not (Test-Path -LiteralPath $vpCliPath)) { throw 'Repository-local vp is missing.' }
 New-Item -ItemType Directory -Path $deployRoot | Out-Null

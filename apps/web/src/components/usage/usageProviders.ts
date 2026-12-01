@@ -1,8 +1,9 @@
+import { msg } from "gt-react";
 import type { UsageProviderKind } from "@t3tools/contracts";
 
 import { ClaudeAI, type Icon, OpenAI, AntigravityIcon, CursorIcon } from "../Icons";
 import { createElement } from "react";
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { PROVIDER_DISPLAY_NAMES, ProviderDriverKind } from "@t3tools/contracts";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 const providerMark =
   (driver: string, label: string): Icon =>
@@ -50,6 +51,7 @@ export const PROVIDER_PRESENTATION = {
   },
   gemini: {
     driverKind: ProviderDriverKind.make("gemini"),
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- Gemini is the provider name.
     label: "Gemini",
     color: "#4e8cff",
     mark: Gemini,
@@ -62,25 +64,25 @@ export const PROVIDER_PRESENTATION = {
   },
   chatgpt: {
     driverKind: ProviderDriverKind.make("codex"),
-    label: "ChatGPT archive",
+    label: msg("ChatGPT archive"),
     color: "#10a37f",
     mark: OpenAI,
   },
   aistudio: {
     driverKind: ProviderDriverKind.make("gemini"),
-    label: "AI Studio archive",
+    label: msg("AI Studio archive"),
     color: "#f9ab00",
     mark: Gemini,
   },
   grok: {
     driverKind: ProviderDriverKind.make("grok"),
-    label: "Grok",
+    label: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("grok")] ?? "Grok",
     color: "#e5e5e5",
     mark: GrokIcon,
   },
   cursor: {
     driverKind: ProviderDriverKind.make("cursor"),
-    label: "Cursor",
+    label: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("cursor")] ?? "Cursor",
     color: "#8b8b8b",
     mark: CursorIcon,
   },

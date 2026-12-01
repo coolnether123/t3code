@@ -3,7 +3,7 @@ import {
   codexAppServerCommandArgs,
   type CodexAppServerTransport,
 } from "./CodexAppServerTransport.ts";
-import { codexAppServerArgs } from "./codexLaunchArgs.ts";
+
 export function codexSubagentBackendAppServerArgs(input: {
   readonly subagentBackend?: SubagentBackend;
 }): ReadonlyArray<string> {
@@ -33,11 +33,9 @@ export function codexSubagentBackendAppServerArgs(input: {
 export function buildCodexAppServerCommandArgs(options: {
   readonly appServerArgs?: ReadonlyArray<string>;
   readonly appServerTransport?: CodexAppServerTransport;
-  readonly launchArgs?: string;
   readonly subagentBackend?: SubagentBackend;
 }): ReadonlyArray<string> {
   return codexAppServerCommandArgs(options.appServerTransport ?? "stdio", [
-    ...codexAppServerArgs(options.launchArgs).slice(1),
     ...(options.appServerArgs ?? []),
     ...codexSubagentBackendAppServerArgs(options),
   ]);

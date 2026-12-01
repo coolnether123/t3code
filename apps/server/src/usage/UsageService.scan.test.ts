@@ -20,7 +20,13 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { HttpClient } from "effect/http";
-import { USAGE_CONTRACT_VERSION, UsageDay, type UsageSummary } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  USAGE_CONTRACT_VERSION,
+  UsageDay,
+  type UsageSummary,
+} from "@t3tools/contracts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { make } from "./UsageService.ts";
@@ -86,7 +92,20 @@ const testLayer = Layer.mergeAll(
     resolve: () => Effect.succeed(new Map()),
   }),
   Layer.succeed(MuseUsageHome.MuseUsageHome, { resolve: () => Effect.succeedNone }),
-  ServerSettings.layerTest(),
+  ServerSettings.layerTest({
+    providerInstances: {
+      [ProviderInstanceId.make("codex")]: {
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        usageAccess: "allowed",
+      },
+      [ProviderInstanceId.make("claudeAgent")]: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        enabled: true,
+        usageAccess: "allowed",
+      },
+    },
+  }),
   ServerConfig.layerTest(process.cwd(), { prefix: "t3-scan-budget-test-" }),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
@@ -1595,5 +1614,10 @@ describe("incremental scan integration", () => {
 
 vi.mock("./usageProviderReaders.ts", async () => {
   const Effect = await import("effect/Effect");
-  return { makeProviderUsageReader: Effect.succeed(() => Effect.succeed([])) };
+  return {
+    makeProviderUsageReader: Effect.succeed({
+      readProviderUsage: () => Effect.succeed([]),
+      accessRequests: () => Effect.succeed([]),
+    }),
+  };
 });

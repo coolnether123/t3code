@@ -1,4 +1,8 @@
-import type { UsageProviderKind } from "@t3tools/contracts";
+import {
+  PROVIDER_DISPLAY_NAMES,
+  ProviderDriverKind,
+  type UsageProviderKind,
+} from "@t3tools/contracts";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { providerColors } from "./providerColors";
 
@@ -27,8 +31,8 @@ export const PROVIDER_LABEL: Record<UsageProviderKind, string> = {
   opencode: "OpenCode",
   chatgpt: "ChatGPT archive",
   aistudio: "AI Studio archive",
-  grok: "Grok",
-  cursor: "Cursor",
+  grok: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("grok")] ?? "Grok",
+  cursor: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("cursor")] ?? "Cursor",
   antigravity: "Antigravity",
   pi: "Pi",
   muse: "Muse Code",

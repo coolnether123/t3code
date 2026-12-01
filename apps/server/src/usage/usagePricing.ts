@@ -393,6 +393,7 @@ function rateForTotals(
   base: ModelRate,
   totals: UsageTokenTotals,
   serviceTier?: string,
+  modelCalls = 1,
 ): ModelRate | null {
   if (serviceTier === "ultrafast") return base.ultrafast ?? null;
   if (serviceTier === "fast" && base.fast !== undefined) return base.fast;
@@ -407,7 +408,8 @@ function rateForTotals(
           : undefined;
   if (rate === undefined) return null;
   const inputTokens =
-    totals.uncachedInputTokens + totals.cachedInputTokens + totals.cacheCreationTokens;
+    (totals.uncachedInputTokens + totals.cachedInputTokens + totals.cacheCreationTokens) /
+    Math.max(1, modelCalls);
   if (inputTokens > 272_000 && (base.above272kTokens || rate.above272kTokens)) {
     return rate.above272kTokens ?? null;
   }
@@ -431,6 +433,7 @@ export function priceUsage(
   serviceTier?: string,
   overrides?: RateTable,
   cacheCreation1hTokens = 0,
+  modelCalls = 1,
 ): PricedUsage {
   if (reportedCostUsd !== null && finiteNumber(reportedCostUsd) !== null) {
     return { costUsd: reportedCostUsd, costSource: "providerReported" };
@@ -438,7 +441,7 @@ export function priceUsage(
 
   const baseRate = lookupRate(overrides ?? table, model) ?? lookupRate(table, model);
   if (baseRate === null) return { costUsd: 0, costSource: "unpriced" };
-  const rate = rateForTotals(baseRate, totals, serviceTier);
+  const rate = rateForTotals(baseRate, totals, serviceTier, modelCalls);
   if (rate === null) return { costUsd: 0, costSource: "unpriced" };
   if (
     (totals.cachedInputTokens > 0 && rate.cacheReadCostPerToken === null) ||
@@ -502,9 +505,10 @@ export function priceUsageRecord(
           tier,
           undefined,
           record.cacheCreation1hTokens,
+          record.modelCalls,
         )
       : priceUsage(new Map([[normalizeModelName(model), override]]), model, record.totals, null);
-  const rate = base === null ? null : rateForTotals(base, record.totals, tier);
+  const rate = base === null ? null : rateForTotals(base, record.totals, tier, record.modelCalls);
   const cacheSavingsUsd =
     rate === null || rate.cacheReadCostPerToken === null
       ? 0
@@ -526,7 +530,8 @@ export function priceUsageRecord(
     total = sum(list);
   if (total <= 0) return unsplit;
   const scale = priced.costUsd / total;
-  const standardRate = base === null ? null : rateForTotals(base, record.totals);
+  const standardRate =
+    base === null ? null : rateForTotals(base, record.totals, undefined, record.modelCalls);
   return {
     ...priced,
     cacheSavingsUsd,

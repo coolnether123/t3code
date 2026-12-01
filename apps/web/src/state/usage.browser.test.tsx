@@ -36,6 +36,7 @@ function environment(
     canReadDiagnostics: true,
     isConnected: true,
     error: null,
+    accessRequests: [],
     needsCursorKeychainAccess: false,
     summary:
       cost === null

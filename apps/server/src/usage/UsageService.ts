@@ -20,6 +20,7 @@ import {
   UsageDay,
   type UsageQuotaCost,
   type ServerSettings as ServerSettingsValue,
+  resolveProviderInstanceEnabled,
   type UsagePricing,
   type UsageReport,
   type UsageReportInput,
@@ -599,7 +600,7 @@ export const make = Effect.gen(function* () {
 
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const httpClient = yield* HttpClient.HttpClient;
-  const readProviderUsage = yield* makeProviderUsageReader;
+  const { readProviderUsage, accessRequests } = yield* makeProviderUsageReader;
   const usageHistory = yield* Effect.serviceOption(CodexUsageHistory.CodexUsageHistory);
   const serviceScope = yield* Scope.make("sequential");
   const scanSemaphore = yield* Semaphore.make(1);
@@ -818,10 +819,13 @@ export const make = Effect.gen(function* () {
   const resolveTranscriptDirs = Effect.fn("UsageService.resolveTranscriptDirs")(function* (
     settings: ServerSettingsValue,
   ) {
-    const claudeInstances = Object.values(settings.providerInstances).filter(
-      (instance) => instance.driver === "claudeAgent",
+    const permitted = Object.entries(settings.providerInstances).filter(
+      ([, instance]) =>
+        resolveProviderInstanceEnabled(instance) && instance.usageAccess === "allowed",
     );
-    const claudeConfigs = [...claudeInstances, { config: {}, environment: undefined }];
+    const claudeConfigs = permitted.flatMap(([, instance]) =>
+      instance.driver === "claudeAgent" ? [instance] : [],
+    );
     const claudeDirs = yield* Effect.forEach(
       claudeConfigs,
       Effect.fnUntraced(function* (raw) {
@@ -850,7 +854,7 @@ export const make = Effect.gen(function* () {
         codexHomes.add(codexIsolatedHomePath(path, config.baseDir, instanceId));
       }
     });
-    for (const [instanceId, instance] of Object.entries(settings.providerInstances)) {
+    for (const [instanceId, instance] of permitted) {
       if (String(instance.driver) !== "codex") continue;
       const codexConfig = yield* decodeCodexSettings(instance.config ?? {}).pipe(
         Effect.orElseSucceed(() => null),
@@ -868,10 +872,6 @@ export const make = Effect.gen(function* () {
         );
       }
     }
-    yield* addCodexHome(
-      "codex",
-      yield* decodeCodexSettings({ homePath: hostEnvironment.CODEX_HOME ?? "" }).pipe(Effect.orDie),
-    );
     const geminiHome = path.join(homeDirectory, ".gemini");
 
     const imports = yield* fileSystem.readFileString(usageImportsPath).pipe(
@@ -881,7 +881,8 @@ export const make = Effect.gen(function* () {
 
     const claudeDesktopLocalAgentDir = resolveClaudeDesktopLocalAgentDir(hostEnvironment.APPDATA);
     const directories = [
-      ...(claudeDesktopLocalAgentDir === null
+      ...(claudeDesktopLocalAgentDir === null ||
+      !permitted.some(([id, instance]) => id === "claudeAgent" && instance.driver === "claudeAgent")
         ? []
         : [{ provider: "claude" as const, dir: claudeDesktopLocalAgentDir }]),
       ...[...new Set(claudeDirs)].map((dir) => ({ provider: "claude" as const, dir })),
@@ -889,8 +890,14 @@ export const make = Effect.gen(function* () {
         { provider: "codex" as const, dir: path.join(codexHome, "sessions") },
         { provider: "codex" as const, dir: path.join(codexHome, "archived_sessions") },
       ]),
-      { provider: "gemini" as const, dir: path.join(geminiHome, "tmp") },
-      { provider: "gemini" as const, dir: path.join(geminiHome, "antigravity", "brain") },
+      ...(permitted.some(
+        ([id, instance]) => id === "antigravity" && instance.driver === "antigravity",
+      )
+        ? [
+            { provider: "gemini" as const, dir: path.join(geminiHome, "tmp") },
+            { provider: "gemini" as const, dir: path.join(geminiHome, "antigravity", "brain") },
+          ]
+        : []),
 
       ...(imports?.sources ?? [])
         .filter((source) => source.path.trim().length > 0)
@@ -1039,7 +1046,7 @@ export const make = Effect.gen(function* () {
           size: Math.max(0, entry.size),
           mtimeMs: entry.mtimeMs,
           records,
-          malformedRecords: entry.malformedRecords,
+          malformedRecords: entry.malformedRecords.length,
           ...(entry.size > 0 ? { scanCursor: 0 } : {}),
         });
         yield* yieldBeforeCacheImport;
@@ -1507,7 +1514,11 @@ export const make = Effect.gen(function* () {
     let repeatedInputCatalogForScan: RepeatedInputCatalog | null = null;
     const repeatedInputProviderSelected =
       input.providers === undefined || input.providers.includes("codex");
-    if (repeatedInputEnabled && repeatedInputProviderSelected) {
+    if (
+      repeatedInputEnabled &&
+      repeatedInputProviderSelected &&
+      dirs.some(({ provider }) => provider === "codex")
+    ) {
       const inputRoots = dirs
         .filter(({ provider }) => provider === "codex")
         .flatMap(({ dir }) => {
@@ -2401,9 +2412,14 @@ export const make = Effect.gen(function* () {
           (legacyVersion < 8
             ? (["grok", ...(legacyVersion >= 6 ? ["opencode"] : [])] as UsageProviderKind[])
             : undefined));
+    const repeatedDayAt = makeDayFormatter(input.timeZone);
     const providerScans = yield* readProviderUsage({
       settings,
       windowStartMs,
+      inWindow: (timestamp) => {
+        const day = repeatedDayAt(timestamp);
+        return day >= input.sinceDay && day <= input.untilDay;
+      },
       retentionCutoffMs,
       awaitRefresh: input.awaitRefresh === true,
       ...(additionalProviders === undefined ? {} : { providers: additionalProviders }),
@@ -2475,7 +2491,6 @@ export const make = Effect.gen(function* () {
     }
     const readAt = yield* DateTime.now;
     const finishedAtMs = yield* Clock.currentTimeMillis;
-    const repeatedDayAt = makeDayFormatter(input.timeZone);
     const repeatedInput = repeatedInputEnabled
       ? mapRepeatedInputSummary(
           aggregateRepeatedInputObservations(
@@ -2543,6 +2558,7 @@ export const make = Effect.gen(function* () {
             ),
           }),
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
+      accessRequests: yield* accessRequests(settings),
     } satisfies UsageSummary;
   });
 
@@ -2713,11 +2729,23 @@ export const make = Effect.gen(function* () {
           yield* ensureCachedRates;
           const context = yield* resolveReadContext();
           resolvedDirs = context.dirs;
-          const key = repeatedAwareSummaryCacheKey(
-            input,
-            context.settings.usagePriceOverrides,
-            context.settings.usageModelAliases,
+          const permissions = Object.entries(context.settings.providerInstances).map(
+            ([id, instance]) => [
+              id,
+              instance.driver,
+              resolveProviderInstanceEnabled(instance),
+              instance.usageAccess,
+            ],
           );
+          const key = encodeBatchKey([
+            permissions,
+            context.dirs,
+            repeatedAwareSummaryCacheKey(
+              input,
+              context.settings.usagePriceOverrides,
+              context.settings.usageModelAliases,
+            ),
+          ]);
           const reportKey = rememberReport ? encodeBatchKey([key, context.dirs]) : undefined;
           if (!input.refresh && reportKey !== undefined) {
             const snapshot = reportSnapshots.get(reportKey, yield* Clock.currentTimeMillis);
@@ -2826,6 +2854,7 @@ export const make = Effect.gen(function* () {
           const scanInput = { ...selectedInput, awaitRefresh: true, provisional: false };
           const batchKey = encodeBatchKey([
             usageReadBatchKey(scanInput),
+            permissions,
             context.settings.usagePriceOverrides,
             context.settings.usageModelAliases,
             ratesRevision,

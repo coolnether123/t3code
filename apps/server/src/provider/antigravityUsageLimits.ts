@@ -303,7 +303,7 @@ function modelWindows(models: typeof Models.Type, includeShared: boolean) {
       ["weekly", model.weeklyQuotaInfo],
     ] as const) {
       if (!quota) continue;
-      if (family === "Gemini") {
+      if (family === "Gemini" || (includeShared && suffix === "weekly")) {
         const modelWindow = quotaWindow(
           "model:" + modelId + ":" + suffix,
           (model.displayName?.trim() || modelId) +
@@ -314,13 +314,14 @@ function modelWindows(models: typeof Models.Type, includeShared: boolean) {
         );
         if (modelWindow) windows.set(modelWindow.id, modelWindow);
       }
-      if (!includeShared) continue;
+      // A model's weekly window cannot stand in for the account's weekly allowance.
+      if (!includeShared || suffix === "weekly") continue;
       const window = quotaWindow(
         `${family.toLowerCase()}-${suffix}`,
-        `${family} · ${suffix === "weekly" ? "Weekly" : "Reported quota"}`,
+        `${family} · Reported quota`,
         quota,
-        suffix === "weekly" ? "weekly" : "other",
-        suffix === "weekly" ? 7 * 24 * 60 : undefined,
+        "other",
+        undefined,
       );
       if (!window) continue;
       const previous = windows.get(window.id);

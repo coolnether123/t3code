@@ -23,6 +23,7 @@ import {
   UsageReport as UsageReportSchema,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderInstanceConfig,
   type UsageReportInput,
   type UsageSummary,
   type UsageSummaryInput,
@@ -140,6 +141,21 @@ const setup = Effect.gen(function* () {
   };
 });
 
+const grantUsageAccess = (
+  settings: Parameters<typeof ServerSettings.layerTest>[0],
+): Parameters<typeof ServerSettings.layerTest>[0] =>
+  settings?.providerInstances === undefined
+    ? settings
+    : {
+        ...settings,
+        providerInstances: Object.fromEntries(
+          Object.entries(settings.providerInstances).map(([id, instance]) => [
+            id,
+            { enabled: true, usageAccess: "allowed", ...instance },
+          ]),
+        ),
+      };
+
 const serviceLayers = (input: {
   readonly prefix: string;
   readonly home: string;
@@ -161,7 +177,7 @@ const serviceLayers = (input: {
     Layer.provideMerge(
       Layer.succeed(MuseUsageHome.MuseUsageHome, { resolve: () => Effect.succeedNone }),
     ),
-    Layer.provideMerge(ServerSettings.layerTest(input.settings)),
+    Layer.provideMerge(ServerSettings.layerTest(grantUsageAccess(input.settings))),
     Layer.provideMerge(
       Layer.succeed(CodexUsageHistory.CodexUsageHistory, {
         resolve: () => Effect.succeed(new Map()),
@@ -196,6 +212,53 @@ function totalOutputTokens(summary: { buckets: readonly { totals: { outputTokens
 }
 
 describe("UsageService", () => {
+  it.live("reads an enabled instanceâ€™s history only while access is allowed", () =>
+    Effect.gen(function* () {
+      const { transcript, settings, home } = yield* setup;
+      yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
+      const claude = {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        config: { homePath: NodePath.join(home, "claude") },
+      };
+      yield* Effect.gen(function* () {
+        const settingsService = yield* ServerSettings.ServerSettingsService;
+        const setClaude = (instance: ProviderInstanceConfig) =>
+          Effect.flatMap(settingsService.getSettings, (current) =>
+            settingsService.updateSettings({
+              providerInstances: {
+                ...current.providerInstances,
+                [ProviderInstanceId.make("claudeAgent")]: instance,
+              },
+            }),
+          );
+        // layerService grants every initial instance, so the grant is withdrawn here.
+        yield* setClaude({ ...claude, enabled: true });
+        const service = yield* UsageService.make;
+        const asked = yield* service.readSummary(WINDOW);
+        assert.isFalse(asked.buckets.some((bucket) => bucket.provider === "claude"));
+        assert.isFalse(asked.sources.some((source) => source.fingerprint.provider === "claude"));
+
+        yield* setClaude({ ...claude, enabled: true, usageAccess: "allowed" });
+        const allowed = yield* service.readSummary(WINDOW);
+        assert.strictEqual(totalOutputTokens(allowed), 5);
+
+        // Denying stops counting history already scanned, and a denied agent is not asked again.
+        yield* setClaude({ ...claude, enabled: true, usageAccess: "denied" });
+        const denied = yield* service.readSummary(WINDOW);
+        assert.isFalse(denied.buckets.some((bucket) => bucket.provider === "claude"));
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          serviceLayers({
+            prefix: "usage-service-access-request-test",
+            home,
+            settings,
+          }),
+        ),
+      );
+    }),
+  );
+
   it.live("keeps provider usage available when a transcript is replaced by an archive", () =>
     Effect.gen(function* () {
       const { makeProviderUsageReader } = yield* Effect.promise(() =>
@@ -238,7 +301,7 @@ describe("UsageService", () => {
       });
       const read = () =>
         Effect.gen(function* () {
-          const reader = yield* makeProviderUsageReader;
+          const { readProviderUsage: reader } = yield* makeProviderUsageReader;
           const settingsService = yield* ServerSettings.ServerSettingsService;
           const currentSettings = yield* settingsService.getSettings;
           const scan = () =>
@@ -1512,5 +1575,10 @@ describe("UsageService", () => {
 
 vi.mock("./usageProviderReaders.ts", async () => {
   const Effect = await import("effect/Effect");
-  return { makeProviderUsageReader: Effect.succeed(() => Effect.succeed([])) };
+  return {
+    makeProviderUsageReader: Effect.succeed({
+      readProviderUsage: () => Effect.succeed([]),
+      accessRequests: () => Effect.succeed([]),
+    }),
+  };
 });

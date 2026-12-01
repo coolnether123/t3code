@@ -1,5 +1,9 @@
-import type { ProviderInstanceConfig, ServerSettings, UsageProviderKind } from "@t3tools/contracts";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import type { ServerSettings, UsageAccessRequest, UsageProviderKind } from "@t3tools/contracts";
+import {
+  defaultInstanceIdForDriver,
+  resolveProviderInstanceEnabled,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import type { ProviderUsageInstance, ProviderUsageScan } from "@t3tools/provider-core/server/usage";
@@ -72,36 +76,76 @@ export const makeProviderUsageReader = Effect.gen(function* () {
   );
   const encodeCache = makeScanCacheWriter();
   let dirty = false;
-  const instancesFor = Effect.fnUntraced(function* <Config>(
+  // Only enabled instances, and only those the user allowed; the rest are never read.
+  const usageInstances = Effect.fn("UsageService.usageInstances")(function* <Config>(
     driver: ProviderDriver<Config, unknown, unknown>,
     settings: ServerSettings,
+    access: "allowed" | "unasked" = "allowed",
   ) {
-    const entries: Array<
-      readonly [ProviderInstanceId, Pick<ProviderInstanceConfig, "config" | "environment">, boolean]
-    > = Object.entries(settings.providerInstances)
-      .filter(([, instance]) => instance.driver === driver.driverKind)
-      .map(([id, instance]) => [ProviderInstanceId.make(id), instance, true] as const);
-    entries.push([ProviderInstanceId.make(driver.driverKind), {}, false]);
-    const decode = Schema.decodeUnknownOption(driver.configSchema);
+    const entries = Object.entries(settings.providerInstances).filter(
+      ([, instance]) => instance.driver === driver.driverKind,
+    );
+    const defaultId = defaultInstanceIdForDriver(driver.driverKind);
+    if (
+      driver.metadata.hasDefaultInstance !== false &&
+      !Object.hasOwn(settings.providerInstances, defaultId)
+    ) {
+      entries.push([defaultId, { driver: driver.driverKind }]);
+    }
+    const decodeConfig = Schema.decodeUnknownOption(driver.configSchema);
     return yield* Effect.forEach(
-      entries,
-      Effect.fnUntraced(function* ([instanceId, instance, configured]) {
-        return {
-          instanceId,
-          config: Option.getOrUndefined(decode(instance.config ?? {})),
+      entries.filter(
+        ([, instance]) =>
+          resolveProviderInstanceEnabled(instance) &&
+          (access === "allowed"
+            ? instance.usageAccess === "allowed"
+            : instance.usageAccess === undefined),
+      ),
+      Effect.fnUntraced(function* ([id, instance]) {
+        const instanceConfig: ProviderUsageInstance<Config> = {
+          instanceId: ProviderInstanceId.make(id),
+          config: Option.getOrUndefined(decodeConfig(instance.config ?? {})),
           environment: yield* mergeProviderInstanceEnvironment(
             instance.environment,
             hostEnvironment,
           ),
-          configured,
-        } satisfies ProviderUsageInstance<Config>;
+          configured: Object.hasOwn(settings.providerInstances, id),
+        };
+        return instanceConfig;
       }),
     );
   });
 
-  return Effect.fn("UsageService.readProviderUsage")(function* (input: {
+  // Enabled instances nobody has answered for yet. Finding a transcript folder only resolves paths.
+  const accessRequests = Effect.fn("UsageService.accessRequests")(function* (
+    settings: ServerSettings,
+  ) {
+    const requests: Array<UsageAccessRequest> = [];
+    for (const driver of BUILT_IN_USAGE_DRIVERS) {
+      const reader = driver.usage;
+      if (reader === undefined) continue;
+      for (const instance of yield* usageInstances(driver, settings, "unasked")) {
+        const paths =
+          reader.kind === "transcripts"
+            ? (yield* reader.directories(instance, { awaitRefresh: false })).flatMap((entry) =>
+                entry.refreshing ? [] : [entry.dir],
+              )
+            : [];
+        requests.push({
+          instanceId: instance.instanceId,
+          driver: driver.driverKind,
+          provider: reader.provider,
+          paths,
+        });
+      }
+    }
+    return requests;
+  }, Effect.provideContext(context));
+
+  const readProviderUsage = Effect.fn("UsageService.readProviderUsage")(function* (input: {
     readonly settings: ServerSettings;
     readonly windowStartMs: number;
+    readonly inWindow?: (timestamp: number) => boolean;
     readonly retentionCutoffMs: number;
     readonly awaitRefresh: boolean;
     readonly providers?: readonly UsageProviderKind[];
@@ -115,7 +159,8 @@ export const makeProviderUsageReader = Effect.gen(function* () {
           (input.providers !== undefined && !input.providers.includes(reader.provider))
         )
           return [];
-        const instances = yield* instancesFor(driver, input.settings);
+        const instances = yield* usageInstances(driver, input.settings);
+        if (instances.length === 0) return [];
         let sources: readonly (ProviderUsageScan & { readonly malformedRecords?: number })[];
         if (reader.kind === "scan") {
           sources = yield* reader.scan({ ...input, instances }).pipe(
@@ -264,7 +309,11 @@ export const makeProviderUsageReader = Effect.gen(function* () {
                 currentFiles.filter((file) => file.parsed === null || "failed" in file.parsed)
                   .length;
               const malformedRecords = currentFiles.reduce(
-                (sum, file) => sum + (file.parsed?.malformedRecords ?? 0),
+                (sum, file) =>
+                  sum +
+                  (file.parsed?.malformedRecords.filter(
+                    input.inWindow ?? ((timestamp) => timestamp >= input.windowStartMs),
+                  ).length ?? 0),
                 0,
               );
               return {
@@ -325,4 +374,5 @@ export const makeProviderUsageReader = Effect.gen(function* () {
     }
     return result;
   });
+  return { readProviderUsage, accessRequests };
 });

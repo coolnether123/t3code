@@ -1,17 +1,10 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { makeWindow } from "@t3tools/shared/usageFormat";
-import {
-  PLANS,
-  planOutlook,
-  planQuotaTime,
-  planRunOutTime,
-  planSamples,
-  type PlanOutlook,
-} from "@t3tools/shared/usagePlanOutlook";
+import { planQuotaTime, planRunOutTime, type PlanOutlook } from "@t3tools/shared/usagePlanOutlook";
 import { useGT } from "gt-react";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useState } from "react";
 import { useUsage } from "~/state/usage";
-import { useVisiblePlanClock } from "../../usage/PlanOutlook";
+import { usePlanReadings, weeklyReadingStatus } from "../../usage/PlanOutlook";
 
 function PlanPhrase({ outlook, now }: { readonly outlook: PlanOutlook; readonly now: number }) {
   const gt = useGT();
@@ -31,11 +24,11 @@ function PlanPhrase({ outlook, now }: { readonly outlook: PlanOutlook; readonly 
     case "exhausted":
       return gt("out until {time}", { time: planQuotaTime(outlook.reset, now) });
     case "stale":
-      return gt("last read {time}", { time: planQuotaTime(outlook.observed, now) });
+      return weeklyReadingStatus(outlook, now, gt);
     case "noPace":
       return gt("resets {time}", { time: planQuotaTime(outlook.reset, now) });
     case "missing":
-      return gt("no readings");
+      return weeklyReadingStatus(outlook, now, gt);
     case "loading":
       return gt("Reading limits…");
   }
@@ -49,34 +42,26 @@ export function OtisPlanStrip({
   readonly onOpen: () => void;
 }) {
   const gt = useGT();
-  const { visible, now } = useVisiblePlanClock();
   const [input] = useState(() => ({ ...makeWindow(1), quotaHistoryOnly: true }));
   const history = useUsage(input, new Set([environmentId]));
-  const refresh = useEffectEvent(() => void history.refresh({ ...input, refresh: false }));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh only when the user can see the strip.
-  useEffect(() => {
-    if (!visible) return;
-    const timer = window.setInterval(refresh, 60_000);
-    return () => window.clearInterval(timer);
-  }, [visible]);
   const summary =
     history.environments.find((environment) => environment.environmentId === environmentId)
       ?.summary ?? null;
+  const { now, plans } = usePlanReadings(environmentId, summary, true, () =>
+    history.refresh({ ...input, refresh: false }),
+  );
   return (
     <section
       className="@container/plan-strip mb-1 border-b border-border pb-1"
       aria-label={gt("Plans")}
     >
       <h2 className="px-2.5 text-2xs text-muted-foreground">{gt("Plans")}</h2>
-      {PLANS.map((plan) => {
-        const outlook = planOutlook(planSamples(summary, plan), now, plan.id);
-        if (
-          outlook.status === "missing" &&
-          plan.id === "gemini" &&
-          !summary?.providerQuotaHistories?.some((window) => window.provider === "antigravity")
-        )
-          return null;
-        const remaining = "remaining" in outlook ? Math.round(outlook.remaining) : null;
+      {plans.map(({ plan, outlook }) => {
+        const remaining =
+          outlook.status !== "stale" && "remaining" in outlook
+            ? Number(outlook.remaining.toFixed(plan.id === "gemini" ? 1 : 0))
+            : null;
+        const status = weeklyReadingStatus(outlook, now, gt);
         const label =
           remaining !== null && "reset" in outlook
             ? gt("{plan}: {remaining}% of the week left, resets {time}.", {
@@ -84,7 +69,7 @@ export function OtisPlanStrip({
                 remaining,
                 time: planQuotaTime(outlook.reset, now),
               })
-            : plan.short;
+            : [plan.short, status].filter(Boolean).join(". ");
         const prediction =
           outlook.status === "leftover"
             ? gt("Prediction: about {unused}% unused at reset.", {

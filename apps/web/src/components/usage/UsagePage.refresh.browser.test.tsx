@@ -56,6 +56,8 @@ vi.mock(import("../../state/usage"), async (original) => {
     label: "Test",
     isPending: false,
     canReadDiagnostics: true,
+    accessRequests: [],
+    needsCursorKeychainAccess: false,
     error: null,
     summary: null,
   };
@@ -179,7 +181,10 @@ it.each([
 
     await userEvent.click(refreshButton());
 
-    expect(state.refreshProviders).toHaveBeenCalledWith({ environmentId, input: {} });
+    expect(state.refreshProviders).toHaveBeenCalledWith({
+      environmentId,
+      input: { limitsOnly: true },
+    });
     await expect.element(resetsIn("1h 30m")).toBeVisible();
     await expect.element(resetsIn("2h 0m")).not.toBeInTheDocument();
   },
@@ -236,7 +241,10 @@ it("waits for connection and refreshes new environments during a slow refresh", 
     [nextId, presentation()],
   ]);
   await vi.waitFor(() => expect(state.refreshProviders).toHaveBeenCalledTimes(2));
-  expect(state.refreshProviders).toHaveBeenLastCalledWith({ environmentId: nextId, input: {} });
+  expect(state.refreshProviders).toHaveBeenLastCalledWith({
+    environmentId: nextId,
+    input: { limitsOnly: true },
+  });
   await act(async () => finishRefresh());
 });
 

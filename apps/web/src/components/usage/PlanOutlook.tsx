@@ -1,3 +1,4 @@
+import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ServerProviderUsageLimits, UsageSummary } from "@t3tools/contracts";
 import { UsageDay } from "@t3tools/contracts";
@@ -11,15 +12,18 @@ import {
   planOutlook,
   planQuotaTime,
   planRunOutTime,
-  planSamples,
+  weeklyPlanOutlook,
   planUsageDays,
   type PlanOutlook as Outlook,
 } from "@t3tools/shared/usagePlanOutlook";
-import { quotaDuration } from "@t3tools/shared/usageQuotaForecast";
+import { QUOTA_STALE_MS, quotaDuration } from "@t3tools/shared/usageQuotaForecast";
 import { AsyncResult } from "effect/reactivity";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
+import { useQuietThreadShells } from "~/state/entities";
+import { serverEnvironment } from "~/state/server";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { environmentPresentations } from "~/state/presentation";
 import { useUsage } from "~/state/usage";
 import { otisLaneUsage, useFleet } from "../otis/sidebar/fleetData";
@@ -28,24 +32,109 @@ import { limitWindows } from "./usageLimitWindows";
 
 type Plan = (typeof PLANS)[number];
 
-export function useVisiblePlanClock() {
+const pendingPlanProbes = new Map<EnvironmentId, Promise<unknown>>();
+
+export function usePlanReadings(
+  environmentId: EnvironmentId | undefined,
+  summary: UsageSummary | null,
+  onScreen: boolean,
+  refreshHistory: () => Promise<unknown>,
+) {
   const { visible } = useSyncExternalStore(
     subscribeDocumentActivity,
     getDocumentActivity,
     getDocumentActivity,
   );
   const [now, setNow] = useState(Date.now);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep visible countdowns current without waking hidden pages.
+  const active = visible && onScreen && environmentId !== undefined;
+  const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
+  const presentation = environmentId ? presentations.get(environmentId) : undefined;
+  const providers = presentation?.serverConfig?.providers;
+  const connected = presentation?.connection.phase === "connected";
+  const plans = PLANS.map((plan) => {
+    const live = providers?.find(
+      (provider) => provider.enabled && planForProvider(provider.driver)?.id === plan.id,
+    )?.usageLimits;
+    return { plan, live, outlook: weeklyPlanOutlook(summary, plan, live, now) };
+  });
+  const threads = useQuietThreadShells(active && connected);
+  const lastTurn = threads.reduce((latest, thread) => {
+    const completed = thread.environmentId === environmentId && thread.latestRun?.completedAt;
+    return completed && completed > latest ? completed : latest;
+  }, "");
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const refresh = useEffectEvent(async () => {
+    if (!environmentId || !connected || document.visibilityState !== "visible") return;
+    try {
+      let probe = pendingPlanProbes.get(environmentId);
+      if (!probe) {
+        probe = refreshUsageLimits(
+          environmentId,
+          () => refreshProviders({ environmentId, input: { limitsOnly: true } }),
+          true,
+        ).finally(() => pendingPlanProbes.delete(environmentId));
+        pendingPlanProbes.set(environmentId, probe);
+      }
+      await probe;
+      await refreshHistory();
+    } catch {
+      // Retain the original observation time until a subsequent probe succeeds.
+    }
+  });
+  const nextReset = Math.min(
+    ...plans.map(({ outlook }) =>
+      "reset" in outlook && outlook.reset > now ? outlook.reset : Infinity,
+    ),
+  );
+  const lastReset = Math.max(
+    0,
+    ...plans.map(({ outlook }) => ("reset" in outlook && outlook.reset <= now ? outlook.reset : 0)),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Recheck visible plans when a turn finishes or an environment reconnects.
   useEffect(() => {
-    if (!visible) return;
-    const next = window.setTimeout(() => setNow(Date.now()), 0);
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    if (!active || !connected) return;
+    void refresh();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Each environment switch, completed turn, or weekly reset requests a provider probe.
+  }, [active, connected, environmentId, lastTurn, lastReset]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Update the visible age and refresh limits periodically.
+  useEffect(() => {
+    if (!active) return;
+    const tick = () => setNow(Date.now());
+    tick();
+    const clock = window.setInterval(tick, 60_000);
+    const poll = window.setInterval(() => void refresh(), 5 * 60_000);
     return () => {
-      window.clearTimeout(next);
-      window.clearInterval(timer);
+      window.clearInterval(clock);
+      window.clearInterval(poll);
     };
-  }, [visible]);
-  return { visible, now };
+  }, [active]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Expire the displayed balance at its provider's reset time.
+  useEffect(() => {
+    if (!active || !Number.isFinite(nextReset)) return;
+    const timer = window.setTimeout(
+      () => {
+        setNow(Date.now());
+      },
+      Math.max(0, nextReset - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [active, nextReset]);
+  return { active, now, plans };
+}
+
+export function weeklyReadingStatus(outlook: Outlook, now: number, gt: ReturnType<typeof useGT>) {
+  if (outlook.status === "missing") return gt("Weekly limit not reported");
+  if (outlook.status === "stale") {
+    const age = quotaDuration(now - outlook.observed);
+    if (outlook.reason === "unconfirmed")
+      return gt("Weekly limit not reported · last saved {age} ago", { age });
+    return outlook.reset <= now
+      ? gt("Weekly reset passed · last read {age} ago", { age })
+      : gt("Weekly reading is stale · last read {age} ago", { age });
+  }
+  return null;
 }
 
 function Possibility({
@@ -75,20 +164,12 @@ function Possibility({
                 )
               : plan.id === "codex"
                 ? gt("Codex readings come from the Codex Limits tracker running on this computer.")
-                : gt(
-                    "T3 reads Gemini limits from Antigravity on this computer. Open Antigravity once and sign in.",
-                  )}
+                : gt("Antigravity has not reported an account-wide weekly limit.")}
           </p>
         </>
       );
     case "stale":
-      return (
-        <p className="text-muted-foreground">
-          {gt("Last reading {time}. Prediction paused until a new reading arrives.", {
-            time: time(outlook.observed),
-          })}
-        </p>
-      );
+      return <p className="text-muted-foreground">{weeklyReadingStatus(outlook, now, gt)}</p>;
     case "noPace":
       return (
         <p>
@@ -275,10 +356,11 @@ function PlanCard({
   readonly environmentId: EnvironmentId | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const [expanded, setExpanded] = useState(false);
   const credits = plan.id === "codex" ? live?.resetCredits : undefined;
   const hasCredits = !!credits?.availableCount;
-  const otherWindows = limitWindows(summary).flatMap((window) => {
+  const otherWindows = limitWindows(summary, m).flatMap((window) => {
     if (window.key === plan.weekly || planForProvider(window.provider)?.id !== plan.id) return [];
     const latest = window.samples.at(-1);
     return latest && now - Date.parse(latest.observedAt) <= 2 * window.windowMs
@@ -293,9 +375,14 @@ function PlanCard({
   });
   const codexSession =
     plan.id === "codex"
-      ? live?.windows.find((window) => window.id === "primary" || window.kind === "session")
+      ? live?.windows.find(
+          (window) =>
+            (window.id === "primary" || window.kind === "session") &&
+            now - Date.parse(window.reportedAt ?? live.checkedAt) <= QUOTA_STALE_MS &&
+            (!window.resetsAt || Date.parse(window.resetsAt) > now),
+        )
       : undefined;
-  const remaining = "remaining" in outlook ? outlook.remaining : null;
+  const remaining = outlook.status !== "stale" && "remaining" in outlook ? outlook.remaining : null;
   const used = remaining === null ? null : 100 - remaining;
   const predicted =
     outlook.status === "leftover"
@@ -354,6 +441,7 @@ function PlanCard({
             <h4 className="font-medium">{gt("Other limits")}</h4>
             {otherWindows.map(
               ({ id, label, reading }) =>
+                reading.status !== "stale" &&
                 "remaining" in reading && (
                   <p key={id} className="tabular-nums">
                     {gt("{label}: {remaining}% left", {
@@ -405,14 +493,15 @@ function PlanCard({
 export function PlanOutlook({
   summary,
   environmentId,
+  refreshHistory,
 }: {
+  readonly refreshHistory: () => Promise<unknown>;
   readonly summary: UsageSummary | null;
   readonly environmentId: EnvironmentId | undefined;
 }) {
   const gt = useGT();
   const panel = useRef<HTMLElement>(null);
   const [onScreen, setOnScreen] = useState(false);
-  const { visible, now } = useVisiblePlanClock();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to intersection events to keep expensive queries offscreen.
   useEffect(() => {
     if (!panel.current) return;
@@ -422,16 +511,7 @@ export function PlanOutlook({
     observer.observe(panel.current);
     return () => observer.disconnect();
   }, []);
-  const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
-  const live = environmentId
-    ? presentations
-        .get(environmentId)
-        ?.serverConfig?.providers.find((provider) => provider.driver === "codex")?.usageLimits
-    : undefined;
-  const plans = PLANS.map((plan) => ({
-    plan,
-    outlook: planOutlook(planSamples(summary, plan), now, plan.id),
-  }));
+  const { active, now, plans } = usePlanReadings(environmentId, summary, onScreen, refreshHistory);
   const lastReading = Math.max(
     0,
     ...plans.map(({ outlook }) => ("observed" in outlook ? outlook.observed : 0)),
@@ -475,7 +555,7 @@ export function PlanOutlook({
         </p>
       )}
       <div className="grid gap-3 @min-[620px]/plans:[grid-template-columns:repeat(auto-fit,minmax(18rem,1fr))]">
-        {plans.map(({ plan, outlook }) => (
+        {plans.map(({ plan, outlook, live }) => (
           <PlanCard
             key={plan.id}
             plan={plan}
@@ -483,7 +563,7 @@ export function PlanOutlook({
             summary={summary}
             live={live}
             now={now}
-            environmentId={onScreen && visible ? environmentId : undefined}
+            environmentId={active ? environmentId : undefined}
           />
         ))}
       </div>

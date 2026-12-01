@@ -16,6 +16,7 @@ export interface UsageRecord {
   readonly timestampMs: number;
   readonly model: string;
   readonly rateModel?: string;
+  readonly modelCalls?: number;
   readonly cacheCreation1hTokens?: number;
   readonly speed?: "standard" | "fast" | "ultrafast";
   readonly sourcePath?: string;

@@ -21,6 +21,7 @@ export function idleEvidence(pages, router) {
     threads.some(
       (t) =>
         t.activeRunId ||
+        t.pendingRuntimeRequest ||
         !["idle", "completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
           t.status,
         ),

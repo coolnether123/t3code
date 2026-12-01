@@ -59,7 +59,9 @@ export const makeInMemoryStdio = Effect.fn("makeInMemoryStdio")(function* () {
 const STDERR_TAIL_MAX_CHARS = 8_192;
 export const appendStderrTail = (current: string, chunk: string): string => {
   const next = `${current}${chunk}`;
-  return next.length <= STDERR_TAIL_MAX_CHARS ? next : next.slice(-STDERR_TAIL_MAX_CHARS);
+  return next.length <= STDERR_TAIL_MAX_CHARS
+    ? next
+    : next.slice(-STDERR_TAIL_MAX_CHARS).replace(/^[\uDC00-\uDFFF]/, "");
 };
 
 export { codexStderrExcerpt as stderrExcerpt } from "./diagnostics.ts";

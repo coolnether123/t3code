@@ -15,7 +15,7 @@ import { HttpClient } from "effect/http";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { make } from "./UsageService.ts";
-import { UsageDay } from "@t3tools/contracts";
+import { ProviderDriverKind, UsageDay } from "@t3tools/contracts";
 import { readQuotaHistory } from "./usageQuotaHistory.ts";
 import { quotaCostLedgerKey, writeQuotaCostLedger } from "./usageQuotaCostLedger.ts";
 
@@ -26,7 +26,11 @@ const testLayer = Layer.mergeAll(
     resolve: () => Effect.succeed(new Map()),
   }),
   Layer.succeed(MuseUsageHome.MuseUsageHome, { resolve: () => Effect.succeedNone }),
-  ServerSettings.layerTest(),
+  ServerSettings.layerTest({
+    providerInstances: {
+      codex: { driver: ProviderDriverKind.make("codex"), enabled: true, usageAccess: "allowed" },
+    },
+  }),
   ServerConfig.layerTest(process.cwd(), { prefix: "t3-quota-service-test-" }),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
@@ -255,5 +259,10 @@ describe("history-only usage requests", () => {
 
 vi.mock("./usageProviderReaders.ts", async () => {
   const Effect = await import("effect/Effect");
-  return { makeProviderUsageReader: Effect.succeed(() => Effect.succeed([])) };
+  return {
+    makeProviderUsageReader: Effect.succeed({
+      readProviderUsage: () => Effect.succeed([]),
+      accessRequests: () => Effect.succeed([]),
+    }),
+  };
 });

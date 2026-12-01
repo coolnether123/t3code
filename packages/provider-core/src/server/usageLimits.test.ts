@@ -69,7 +69,10 @@ describe("applyUsageLimitsUpdate", () => {
     expect(next).not.toBe(published);
     expect(next).toEqual({
       checkedAt: "2026-09-03T12:00:05.000Z",
-      windows: [{ ...session, usedPercent: 55 }, weekly],
+      windows: [
+        { ...session, usedPercent: 55 },
+        { ...weekly, reportedAt: checkedAt },
+      ],
     });
   });
 
@@ -99,7 +102,10 @@ describe("applyUsageLimitsUpdate", () => {
 
     expect(next).toEqual({
       checkedAt: "2026-09-03T12:00:05.000Z",
-      windows: [{ ...session, usedPercent: 55 }, weekly],
+      windows: [
+        { ...session, usedPercent: 55 },
+        { ...weekly, reportedAt: checkedAt },
+      ],
       resetCredits,
       zeroSpendCap: true,
     });

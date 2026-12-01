@@ -58,10 +58,63 @@ function priority(node: OtisNode) {
   return node.state === "failed" ? 2 : 3;
 }
 
+export function groupSidebarWorkers(
+  live: ReadonlyMap<string, OtisNode>,
+  featured: readonly OtisNode[],
+) {
+  const nodes = new Map(featured.map((node) => [node.id, node]));
+  for (const [id, node] of live) nodes.set(id, node);
+  const parents = [...nodes.values()].filter((node) => node.kind === "lane");
+  for (const node of parents) {
+    const chat = node.chat;
+    if (
+      node.provider !== "t3" ||
+      chat?.host !== "t3" ||
+      node.sub.nodes ||
+      node.waiting ||
+      node.sub.waiting
+    )
+      continue;
+    const owner = parents.find(
+      (peer) =>
+        peer.provider !== "t3" &&
+        peer.chat?.host === "t3" &&
+        peer.chat.environmentId === chat.environmentId &&
+        peer.chat.threadId === chat.threadId,
+    );
+    if (owner && ![...nodes.values()].some((child) => child.parent === node.id))
+      nodes.delete(node.id);
+  }
+  const unassigned: OtisNode[] = [];
+  const reachable = new Set<string>();
+  const visiting = new Set<string>();
+  const hasParentLane = (node: OtisNode): boolean => {
+    if (reachable.has(node.id) || node.kind === "lane") return true;
+    if (visiting.has(node.id)) return false;
+    visiting.add(node.id);
+    const parent = node.parent && nodes.get(node.parent);
+    const attached = parent && hasParentLane(parent);
+    visiting.delete(node.id);
+    if (attached) {
+      reachable.add(node.id);
+      return true;
+    }
+    const lane = nodes.get(`lane:${node.lane}`);
+    if (lane?.kind !== "lane") return false;
+    nodes.set(node.id, { ...node, parent: lane.id });
+    reachable.add(node.id);
+    return true;
+  };
+  for (const node of nodes.values()) {
+    if (!hasParentLane(node) && node.chat) unassigned.push(node);
+  }
+  return { nodes, unassigned };
+}
+
 export function flattenFleet(nodes: ReadonlyMap<string, OtisNode>, expanded: ReadonlySet<string>) {
   const children = new Map<string | null, OtisNode[]>();
   for (const node of nodes.values()) {
-    if (node.settled || (node.parent !== null && !expanded.has(node.parent))) continue;
+    if (node.parent !== null && !expanded.has(node.parent)) continue;
     const group = children.get(node.parent);
     if (group) group.push(node);
     else children.set(node.parent, [node]);

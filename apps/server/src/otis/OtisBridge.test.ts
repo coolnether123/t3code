@@ -374,6 +374,15 @@ it.effect(
         takeover: false,
       });
       yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at='archived'`;
-      expect((yield* resolveChats([lane]))[0]).toBe(lane);
+      const direct = {
+        ...lane,
+        chat: { host: "t3" as const, environmentId: "pc", threadId: "thread" },
+      };
+      const remote = { ...direct, chat: { ...direct.chat, environmentId: "other" } };
+      expect(yield* resolveChats([lane, direct, remote])).toEqual([
+        lane,
+        { ...direct, settled: true },
+        remote,
+      ]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

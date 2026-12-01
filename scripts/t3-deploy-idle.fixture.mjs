@@ -95,6 +95,33 @@ NodeTest.test(
     NodeAssert.equal((await adapter.waitForIdle()).idle, true);
     threads[0].activeRunId = "turn-in-flight";
     await NodeAssert.rejects(adapter.waitForIdle(), /zero active turns/);
+    delete threads[0].activeRunId;
+    let reads = 0;
+    const paged = productionAdapter(
+      { releaseRoot },
+      {
+        checkIdleOnce: true,
+        recordIdle: false,
+        cli: async (_release, { offset }) => {
+          reads += 1;
+          return {
+            ...base,
+            threadCount: 2,
+            threads: [
+              {
+                id: String(offset),
+                status: "idle",
+                pendingRuntimeRequest: reads === 4 ? { kind: "approval" } : null,
+              },
+            ],
+            listPage: { nextOffset: offset === 0 ? 1 : null },
+            voice: { coverage: "complete", count: 0, openCalls: [], activeSessions: [], runtime },
+          };
+        },
+      },
+    );
+    await NodeAssert.rejects(paged.waitForIdle(), /zero active turns/);
+    NodeAssert.equal(reads, 4);
   },
 );
 

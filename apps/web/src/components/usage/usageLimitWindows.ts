@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m, type MessageResolver } from "~/i18n/messages";
 import type { UsageQuotaSample, UsageSummary } from "@t3tools/contracts";
 import { QUOTA_STALE_MS, QUOTA_WEEK_MS, quotaForecast } from "@t3tools/shared/usageQuotaForecast";
 
@@ -26,14 +28,17 @@ export interface LimitWindow {
 export const CODEX_WEEKLY_KEY = "codex:weekly";
 
 /** Every limit window one environment reports, Codex first. */
-export function limitWindows(summary: UsageSummary | null | undefined): readonly LimitWindow[] {
+export function limitWindows(
+  summary: UsageSummary | null | undefined,
+  resolve: MessageResolver = m,
+): readonly LimitWindow[] {
   const codex = summary?.quotaHistory;
   const windows: LimitWindow[] = [
     {
       key: CODEX_WEEKLY_KEY,
       provider: "codex",
       windowId: "weekly",
-      label: "Weekly",
+      label: resolve(msg("Weekly")),
       windowMs: QUOTA_WEEK_MS,
       status:
         codex === undefined || (codex.status === "ready" && codex.samples.length === 0)
@@ -42,7 +47,7 @@ export function limitWindows(summary: UsageSummary | null | undefined): readonly
       message:
         codex?.message ??
         (codex === undefined && summary !== null && summary !== undefined
-          ? "This computer's server does not report quota history."
+          ? resolve(msg("This computer's server does not report quota history."))
           : null),
       samples: codex?.status === "ready" ? codex.samples : [],
     },
@@ -65,10 +70,10 @@ export function limitWindows(summary: UsageSummary | null | undefined): readonly
       key: "claude:seven_day",
       provider: "claude",
       windowId: "seven_day",
-      label: "Weekly",
+      label: resolve(msg("Weekly")),
       windowMs: QUOTA_WEEK_MS,
       status: "missing",
-      message: "Update this computer's T3 server to record Claude limits.",
+      message: resolve(msg("Update this computer's T3 server to record Claude limits.")),
       samples: [],
     });
   }

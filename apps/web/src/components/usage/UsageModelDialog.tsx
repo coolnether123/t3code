@@ -1,4 +1,4 @@
-import { T, useGT, useLocale, Var } from "gt-react";
+import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { formatPercent, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { isModelCostUnknown, type ModelTotals } from "@t3tools/shared/usageMerge";
 
@@ -50,6 +50,7 @@ export function UsageModelDialog({
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const locale = useLocale();
   const usage = mergeAnsweredUsage(
     environments,
@@ -81,13 +82,13 @@ export function UsageModelDialog({
           <div className="flex items-center gap-2">
             <ProviderInstanceIcon
               driverKind={presentation.driverKind}
-              displayName={presentation.label}
+              displayName={m(presentation.label)}
               iconClassName="size-5"
             />
             <DialogTitle>{model.model}</DialogTitle>
           </div>
           <DialogDescription>
-            {presentation.label}
+            {m(presentation.label)}
             {costUnknown
               ? ""
               : ` · ${gt("{share} of cost", { share: formatPercent(model.costShare) })}`}
@@ -144,10 +145,11 @@ export function UsageModelDialog({
         </DialogPanel>
         {model.unpricedTokens > 0 ? (
           <DialogFooter variant="bare" className="items-center sm:justify-between">
-            <span className="text-xs text-muted-foreground">
-              {gt("{tokens} tokens have no known price", {
-                tokens: formatTokens(model.unpricedTokens),
-              })}
+            <span className="text-xs text-muted-foreground sm:flex-1">
+              {gt(
+                "{n, plural, one {{tokens} token has no known price} other {{tokens} tokens have no known price}}",
+                { n: Math.round(model.unpricedTokens), tokens: formatTokens(model.unpricedTokens) },
+              )}
             </span>
             <Button onClick={onSetPrice}>
               <T>Set price</T>

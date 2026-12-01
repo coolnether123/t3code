@@ -430,7 +430,6 @@ describe("Antigravity subscription limits", () => {
           windowDurationMins,
         })),
       ).toEqual([
-        { id: "gemini-weekly", resetsAt: "2026-10-28T10:16:04.000Z", windowDurationMins: 10080 },
         {
           id: "model:gemini-a:weekly",
           resetsAt: "2026-10-28T10:16:04.000Z",

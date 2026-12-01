@@ -222,9 +222,18 @@ export function productionAdapter(config, io = {}) {
         const evidence = idleEvidence(pages, router);
         return evidence.idle ? evidence : undefined;
       };
+      const confirmIdle = async () => {
+        const first = await readIdle();
+        if (!first) return undefined;
+        const second = await readIdle();
+        return second?.runtime?.pid === first.runtime.pid &&
+          second.runtime.startedAt === first.runtime.startedAt
+          ? second
+          : undefined;
+      };
       idle = io.checkIdleOnce
-        ? await readIdle()
-        : await until(readIdle, config.idleTimeoutSeconds ?? 3600);
+        ? await confirmIdle()
+        : await until(confirmIdle, config.idleTimeoutSeconds ?? 3600);
       if (!idle) throw new Error("Nightly deployment requires zero active turns and calls");
       oldRuntime = idle.runtime;
       if (io.recordIdle !== false)

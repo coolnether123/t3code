@@ -5,6 +5,7 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
+import { ChildProcessSpawner } from "effect/process";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -81,6 +82,7 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const config = yield* ServerConfig;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const settingsService = yield* ServerSettingsService;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const historyPath = path.join(config.stateDir, CLAUDE_QUOTA_HISTORY_FILE);
@@ -100,7 +102,7 @@ export const make = Effect.gen(function* () {
     const prior = yield* readHistory;
     const next =
       reading._tag === "Windows"
-        ? appendClaudeQuotaReadings(prior, reading.windows, observedAtMs)
+        ? appendClaudeQuotaReadings(prior, reading.windows, Date.parse(reading.checkedAt))
         : markClaudeQuotaUnavailable(prior, reading.reason, observedAtMs);
     const contents = yield* encodeHistoryJson(next);
     yield* writeFileStringAtomically({ filePath: historyPath, contents });
@@ -108,6 +110,7 @@ export const make = Effect.gen(function* () {
   }).pipe(
     Effect.provideService(FileSystem.FileSystem, fileSystem),
     Effect.provideService(Path.Path, path),
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     lock.withPermits(1),
     Effect.withSpan("ClaudeQuotaSampler.sample"),
   );

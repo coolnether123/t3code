@@ -1,5 +1,10 @@
 // @effect-diagnostics globalDate:off -- Calendar formatting takes explicit timestamps and a fixed time zone.
-import type { OtisLaneUsage, UsageQuotaSample, UsageSummary } from "@t3tools/contracts";
+import type {
+  OtisLaneUsage,
+  ServerProviderUsageLimits,
+  UsageQuotaSample,
+  UsageSummary,
+} from "@t3tools/contracts";
 import { quotaMonitoringSamples, quotaPeriods } from "./usageQuota.ts";
 import { QUOTA_STALE_MS } from "./usageQuotaForecast.ts";
 
@@ -16,6 +21,7 @@ export const PLANS = [
     plan: "Claude Ultra",
     providers: ["claude", "claudeAgent", "claude-code", "claude-app"],
     weekly: "claude:seven_day",
+    liveWeekly: "seven_day",
   },
   {
     id: "codex",
@@ -23,6 +29,7 @@ export const PLANS = [
     plan: "ChatGPT Pro",
     providers: ["codex", "chatgpt", "codex-cli"],
     weekly: "codex:weekly",
+    liveWeekly: "secondary",
   },
   {
     id: "gemini",
@@ -30,6 +37,7 @@ export const PLANS = [
     plan: "Google AI Pro",
     providers: ["antigravity", "gemini"],
     weekly: "antigravity:antigravity/gemini-weekly",
+    liveWeekly: "gemini-weekly",
   },
 ] as const;
 
@@ -151,10 +159,14 @@ export function planOutlook(
     }),
   ).at(-1)?.first.observedAt;
   const current = cycle.filter((sample) => basis === undefined || sample.observedAt >= basis);
-  const remaining = smoothedRemaining(current, observed, provider) ?? latest.remainingPercent;
+  const remaining = latest.remainingPercent;
   const reading = { remaining, observed, reset };
   if (now - observed > QUOTA_STALE_MS || reset <= now)
-    return { ...reading, status: "stale" } as const;
+    return {
+      ...reading,
+      status: "stale",
+      reason: reset <= now ? ("reset" as const) : ("age" as const),
+    } as const;
   if (remaining === 0) return { ...reading, status: "exhausted" } as const;
   const pace = trailingPace(current, provider);
   if (pace === null)
@@ -181,19 +193,55 @@ export function planOutlook(
       } as const);
 }
 
-export type PlanOutlook = ReturnType<typeof planOutlook>;
-export function planSamples(
-  summary: UsageSummary | null,
-  plan: Plan,
-): readonly UsageQuotaSample[] | undefined {
+export type PlanOutlook = ReturnType<typeof weeklyPlanOutlook>;
+type PlanHistory = Pick<UsageSummary, "quotaHistory" | "providerQuotaHistories">;
+
+export function planSamples(summary: PlanHistory | null, plan: Plan) {
   if (summary === null) return undefined;
   if (plan.id === "codex")
     return summary.quotaHistory?.status === "ready" ? summary.quotaHistory.samples : [];
   return (
     summary.providerQuotaHistories?.find(
       (window) =>
-        window.status === "ready" && `${window.provider}:${window.windowId}` === plan.weekly,
+        window.kind === "weekly" && `${window.provider}:${window.windowId}` === plan.weekly,
     )?.samples ?? []
+  );
+}
+
+export function weeklyPlanOutlook(
+  summary: PlanHistory | null,
+  plan: Plan,
+  live: ServerProviderUsageLimits | undefined,
+  now: number,
+) {
+  const saved = planSamples(summary, plan);
+  const weekly = live?.windows.find(
+    (window) =>
+      window.kind === "weekly" && window.id === plan.liveWeekly && !window.modelIds?.length,
+  );
+  if (!live || !weekly?.resetsAt || live.unavailable || live.needsUsageAccess) {
+    const outlook = planOutlook(saved, now, plan.id);
+    // Older Antigravity versions recorded model balances under the account's weekly ID.
+    if (plan.id === "gemini" && "observed" in outlook)
+      return { ...outlook, status: "stale", reason: "unconfirmed" } as const;
+    return outlook;
+  }
+  const observedAt = weekly.reportedAt ?? live.checkedAt;
+  const timestamp = Date.parse(observedAt);
+  // Only the provider can confirm a current Gemini account balance. Ignore legacy samples
+  // newer than that observation, including those synthesized from a different model.
+  const history = (saved ?? []).filter((sample) =>
+    plan.id === "gemini"
+      ? Date.parse(sample.observedAt) < timestamp
+      : Date.parse(sample.observedAt) !== timestamp,
+  );
+  return planOutlook(
+    [
+      ...history,
+      { observedAt, resetsAt: weekly.resetsAt, remainingPercent: 100 - weekly.usedPercent },
+    ],
+    now,
+    plan.id,
   );
 }
 

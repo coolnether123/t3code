@@ -59,9 +59,19 @@ it("opens a managed worker directly and replies in its live transcript", async (
     settled: true,
     can: [],
   };
+  const unassigned = {
+    ...pastWorker,
+    id: "unassigned",
+    title: "Unassigned chat",
+    parent: "missing",
+    lane: "unknown",
+  };
   using _fleet = answerRpc("otis.subscribe", ({ read }: { read?: OtisTreeRead }) =>
     read
-      ? Stream.make({ type: "read" as const, result: { nodes: [pastWorker], next: null } })
+      ? Stream.make({
+          type: "read" as const,
+          result: { nodes: [pastWorker, unassigned], next: null },
+        })
       : Stream.fromReadableStream({ evaluate: () => frames.readable, onError: String }),
   );
   const act = vi.fn((_input: OtisAction) => Effect.succeed({ accepted: true }));
@@ -105,8 +115,11 @@ it("opens a managed worker directly and replies in its live transcript", async (
     waiting: null,
     load: null,
   });
-  const workers = page.getByRole("region", { name: "Otis workers" });
-  await workers.getByRole("button", { name: worker.title }).click();
+  const parent = page.getByRole("button", { name: "Expand Otis #1" });
+  await expect.element(parent).toBeVisible();
+  await expect.element(page.getByText(worker.title)).not.toBeInTheDocument();
+  await parent.click();
+  await page.getByText(worker.title, { exact: true }).click();
   await expect.element(page.getByText("I have the release.")).toBeVisible();
   await page.getByRole("textbox", { name: "Message this worker" }).fill("Check the receipt.");
   await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -123,10 +136,14 @@ it("opens a managed worker directly and replies in its live transcript", async (
     nodes: [{ ...worker, tailSeq: 20, rev: worker.rev + 1 }],
   });
   await expect.element(page.getByText("I checked the receipt.")).toBeVisible();
-  await workers.getByRole("button", { name: pastWorker.title }).click();
+  await page.getByText(pastWorker.title, { exact: true }).click();
   await expect.element(page.getByRole("heading", { name: pastWorker.title })).toBeVisible();
   await expect.element(page.getByText("I have the release.")).toBeVisible();
   await expect
     .element(page.getByRole("textbox", { name: "Message this worker" }))
     .not.toBeInTheDocument();
+  await expect.element(page.getByText(unassigned.title)).not.toBeInTheDocument();
+  await page.getByRole("button", { name: /Other chats/ }).click();
+  await page.getByRole("button", { name: unassigned.title }).click();
+  await expect.element(page.getByRole("heading", { name: unassigned.title })).toBeVisible();
 });

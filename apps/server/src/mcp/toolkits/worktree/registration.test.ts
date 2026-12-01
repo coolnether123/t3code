@@ -1,3 +1,8 @@
+import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
+import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
+import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
+import * as ThreadViewers from "../../../orchestration-v2/ThreadViewers.ts";
+import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import { FeedbackStore } from "../../../feedback/FeedbackStore.ts";
 import { Workflows } from "../../../workflows/Workflows.ts";
 import { GitManager } from "../../../git/GitManager.ts";
@@ -62,6 +67,11 @@ import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 
 const layerStubServices = Layer.mergeAll(
+  Layer.mock(HandoffImport.HandoffImport)({}),
+  Layer.mock(ThreadHandoff.ThreadHandoff)({}),
+  Layer.mock(ThreadImportService.ThreadImportService)({}),
+  ThreadViewers.layer,
+  Layer.mock(HostResources.HostResources)({}),
   Layer.mock(FeedbackStore)({}),
   Layer.mock(Workflows)({}),
   Layer.mock(GitManager)({}),

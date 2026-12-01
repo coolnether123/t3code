@@ -339,6 +339,28 @@ export function nativeChats(sql: SqlClient.SqlClient, environmentId: string) {
       };
     }),
     resolveChats: Effect.fn("OtisBridge.resolveChats")(function* (nodes: readonly OtisNode[]) {
+      const localParents = nodes.flatMap((node) =>
+        node.kind === "lane" &&
+        node.chat?.host === "t3" &&
+        node.chat.environmentId === environmentId
+          ? [node.chat.threadId]
+          : [],
+      );
+      if (localParents.length) {
+        const archived = yield* sql<{ threadId: string }>`
+          SELECT thread_id AS threadId FROM orchestration_v2_projection_threads
+          WHERE (archived_at IS NOT NULL OR deleted_at IS NOT NULL) AND thread_id IN ${sql.in(localParents)}
+        `.pipe(Effect.orElseSucceed(() => []));
+        const hidden = new Set(archived.map((row) => row.threadId));
+        nodes = nodes.map((node) =>
+          node.kind === "lane" &&
+          node.chat?.host === "t3" &&
+          node.chat.environmentId === environmentId &&
+          hidden.has(node.chat.threadId)
+            ? { ...node, settled: true }
+            : node,
+        );
+      }
       const ids = nodes.flatMap((node) =>
         node.chat?.host === "otis" && node.chat.threadId ? [node.chat.threadId] : [],
       );

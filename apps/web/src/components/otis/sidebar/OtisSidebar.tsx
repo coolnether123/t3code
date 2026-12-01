@@ -11,7 +11,12 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import * as Schema from "effect/Schema";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { fleetRowLabels, flattenFleet, type FleetState } from "@t3tools/client-runtime/otis/tree";
+import {
+  fleetRowLabels,
+  flattenFleet,
+  groupSidebarWorkers,
+  type FleetState,
+} from "@t3tools/client-runtime/otis/tree";
 import { isElectron } from "~/env";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -36,10 +41,12 @@ const noIds: readonly string[] = [];
 function FleetList({
   fleet,
   environmentId,
+  otherChats,
   onOtherChats,
 }: {
   fleet: FleetState;
   environmentId: EnvironmentId;
+  otherChats?: ReactNode;
   onOtherChats: () => void;
 }) {
   const gt = useGT();
@@ -57,12 +64,6 @@ function FleetList({
   const navigate = useNavigate();
   const threadRefs = useThreadRefs();
   const connecting = useConnectingParents(fleet.nodes);
-  const nodes = fleet.nodes;
-  const path = phonePath.filter((id) => nodes.has(id));
-  const parent = isMobile ? nodes.get(path.at(-1) ?? "") : undefined;
-  const expanded = new Set(isMobile ? path : expandedIds);
-  const rows = flattenFleet(nodes, expanded);
-  const visibleTreeNodes = new Set(rows.map(({ node }) => node.id));
   const [featuredWorkers, setFeaturedWorkers] = useState<readonly OtisNode[]>([]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read the configured worker shortcuts from the current environment.
   useEffect(() => {
@@ -75,21 +76,11 @@ function FleetList({
     );
     return () => controller.abort();
   }, [environmentId]);
-  const featuredIds = new Set(featuredWorkers.map((node) => node.id));
-  const workers = featuredWorkers
-    .map((node) => nodes.get(node.id) ?? node)
-    .concat(
-      [...nodes.values()].filter(
-        (node) =>
-          node.kind === "run" &&
-          node.chat?.host === "otis" &&
-          node.chat.threadId &&
-          !node.settled &&
-          !featuredIds.has(node.id) &&
-          (node.state === "running" || node.state === "idle") &&
-          (isMobile || !visibleTreeNodes.has(node.id)),
-      ),
-    );
+  const { nodes, unassigned } = groupSidebarWorkers(fleet.nodes, featuredWorkers);
+  const path = phonePath.filter((id) => nodes.has(id));
+  const parent = isMobile ? nodes.get(path.at(-1) ?? "") : undefined;
+  const expanded = new Set(isMobile ? path : expandedIds);
+  const rows = flattenFleet(nodes, expanded);
   const children = new Map<string, { count: number; represented: number }>();
   const bound = new Set<string>();
   for (const node of nodes.values()) {
@@ -157,6 +148,27 @@ function FleetList({
       />
     ) : null;
   };
+  if (otherChats) {
+    const workerChats = unassigned.filter((node) => node.chat?.host === "otis");
+    return (
+      <>
+        <button data-fleet-link="" className="shrink-0 border-b" onClick={onOtherChats}>
+          <ChevronLeft size={14} />
+          {gt("Back to Otis fleet")}
+        </button>
+        {workerChats.length > 0 && (
+          <div className="max-h-[40%] overflow-y-auto">
+            {workerChats.map((node) => (
+              <button key={node.id} data-fleet-link="" onClick={() => open(node)}>
+                <span className="truncate">{node.title}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {otherChats}
+      </>
+    );
+  }
   const items: ReactNode[] = [];
   const ancestors: { node: OtisNode; depth: number }[] = [];
   const closeGroups = (depth: number) => {
@@ -234,23 +246,6 @@ function FleetList({
             }}
           />
         )}
-        {!parent && workers.length > 0 && (
-          <section aria-label={gt("Otis workers")} className="mb-2 border-b pb-2">
-            <h2 className="px-2 py-1 text-xs font-medium text-muted-foreground">
-              {gt("Otis workers")}
-            </h2>
-            {workers.map((node) => (
-              <button
-                key={node.id}
-                data-fleet-link=""
-                className="min-w-0"
-                onClick={() => open(node)}
-              >
-                <span className="truncate">{node.title}</span>
-              </button>
-            ))}
-          </section>
-        )}
         {connecting
           .filter(
             (row) =>
@@ -273,7 +268,7 @@ function FleetList({
       </div>
       <footer className="border-t p-1">
         <button data-fleet-link="" className="justify-between" onClick={onOtherChats}>
-          {gt("Other chats · {count}", { count: otherCount })}
+          {gt("Other chats · {count}", { count: otherCount + unassigned.length })}
           <ChevronRight size={14} />
         </button>
       </footer>
@@ -288,36 +283,24 @@ export function OtisSidebar({ children }: { children: ReactNode }) {
   const [other, setOther] = useLocalStorage("otis.fleet.otherChats", false, Schema.Boolean);
   const visible = useSidebarVisibility();
   const activity = useSyncExternalStore(subscribeDocumentActivity, getDocumentActivity);
-  if (!environmentId || other || fleet.sidebar === "stock")
+  if (!environmentId || fleet.sidebar === "stock")
     return (
       <>
-        {environmentId &&
-          (fleet.sidebar === "stock" ? (
-            <div
-              role="status"
-              className="shrink-0 border-b px-3 py-1 text-xs text-muted-foreground"
-            >
-              {gt("Otis tree unavailable. Showing all chats.")}
-            </div>
-          ) : (
-            <button
-              data-fleet-link=""
-              className="shrink-0 border-b"
-              onClick={() => setOther(false)}
-            >
-              <ChevronLeft size={14} />
-              {gt("Back to Otis fleet")}
-            </button>
-          ))}
+        {environmentId && (
+          <div role="status" className="shrink-0 border-b px-3 py-1 text-xs text-muted-foreground">
+            {gt("Otis tree unavailable. Showing all chats.")}
+          </div>
+        )}
         {children}
       </>
     );
-  return visible && activity.visible ? (
+  return other || (visible && activity.visible) ? (
     <FleetList
       key={environmentId}
       fleet={fleet}
       environmentId={environmentId}
-      onOtherChats={() => setOther(true)}
+      otherChats={other ? children : undefined}
+      onOtherChats={() => setOther(!other)}
     />
   ) : null;
 }

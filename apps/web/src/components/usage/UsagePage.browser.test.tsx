@@ -28,6 +28,8 @@ const environments = [
     label: "Test environment",
     isPending: false,
     canReadDiagnostics: true,
+    accessRequests: [],
+    needsCursorKeychainAccess: false,
     error: null,
     summary: {
       contractVersion: USAGE_CONTRACT_VERSION,
