@@ -34,13 +34,26 @@ describe("bounded inventory ownership", () => {
           }
           return [{ name: "rollout.jsonl", isDirectory: () => false }];
         }) as unknown as typeof NodeFSP.readdir);
-        vi.mocked(NodeFSP.stat).mockImplementation((async (filePath: string) => {
+        vi.mocked(NodeFSP.stat).mockImplementation((async (
+          filePath: string,
+          options?: { bigint?: boolean },
+        ) => {
           metadataReads += 1;
           if (blockedOperation === "stat" && metadataReads === 1) {
             entered.resolve();
             await release.promise;
           }
-          return { size: 3, mtimeMs: 10, isFile: () => filePath === rollout };
+          if (options?.bigint) {
+            return {
+              size: 3n,
+              mtimeNs: 10_000_000n,
+              ctimeNs: 9_000_000n,
+              dev: 1n,
+              ino: 2n,
+              isFile: () => filePath === rollout,
+            };
+          }
+          return { mtimeMs: 10 };
         }) as unknown as typeof NodeFSP.stat);
         const admission = yield* Semaphore.make(1);
         let abandoned!: ReturnType<typeof listTranscriptFilesBounded>;
@@ -69,7 +82,7 @@ describe("bounded inventory ownership", () => {
             listTranscriptFilesBounded(root, 0, "codex", 2_000, () => nowMs),
           );
           expect(complete).toEqual({
-            files: [{ path: rollout, size: 3, mtimeMs: 10 }],
+            files: [{ path: rollout, size: 3, mtimeMs: 10, ctimeMs: 9, fileId: "1:2" }],
             complete: true,
           });
           // One directory listing and two metadata reads: the directory, then the rollout.
