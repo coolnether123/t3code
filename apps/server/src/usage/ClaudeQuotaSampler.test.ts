@@ -89,21 +89,17 @@ describe("ClaudeQuotaSampler", () => {
         sleep: (duration: Duration.Duration) =>
           Queue.offer(sleeps, Duration.toMillis(duration)).pipe(Effect.andThen(Queue.take(tick))),
       });
-      const nextSleep = (stage: string) =>
-        Queue.take(sleeps).pipe(
-          Effect.timeout("5 seconds"),
-          Effect.mapError(() => new Error(`Sampler did not schedule ${stage}`)),
-        );
+      const nextSleep = Queue.take(sleeps).pipe(Effect.timeout("5 seconds"));
       yield* Effect.gen(function* () {
         yield* ClaudeQuotaSampler.make.pipe(Effect.provideService(Clock.Clock, testClock));
-        expect(yield* nextSleep("initial delay")).toBe(45_000);
+        expect(yield* nextSleep).toBe(45_000);
         expect(read).not.toHaveBeenCalled();
         yield* Queue.offer(tick, undefined);
-        expect(yield* nextSleep("second reading")).toBe(60_000);
+        expect(yield* nextSleep).toBe(60_000);
         const first = decodeClaudeQuotaHistory(JSON.parse(yield* fs.readFileString(historyPath)));
         expect(claudeQuotaHistories(first)[0]?.samples.at(-1)?.resetsAt).toBe(window.resetsAt);
         yield* Queue.offer(tick, undefined);
-        expect(yield* nextSleep("third reading")).toBe(60_000);
+        expect(yield* nextSleep).toBe(60_000);
         const second = decodeClaudeQuotaHistory(JSON.parse(yield* fs.readFileString(historyPath)));
         expect(claudeQuotaHistories(second)[0]?.samples.map((sample) => sample.resetsAt)).toEqual([
           "2026-10-22T08:00:00.000Z",

@@ -15,7 +15,7 @@ import { HttpClient } from "effect/http";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { make } from "./UsageService.ts";
-import { ProviderDriverKind, UsageDay } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId, UsageDay } from "@t3tools/contracts";
 import { readQuotaHistory } from "./usageQuotaHistory.ts";
 import { quotaCostLedgerKey, writeQuotaCostLedger } from "./usageQuotaCostLedger.ts";
 
@@ -28,7 +28,11 @@ const testLayer = Layer.mergeAll(
   Layer.succeed(MuseUsageHome.MuseUsageHome, { resolve: () => Effect.succeedNone }),
   ServerSettings.layerTest({
     providerInstances: {
-      codex: { driver: ProviderDriverKind.make("codex"), enabled: true, usageAccess: "allowed" },
+      [ProviderInstanceId.make("codex")]: {
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        usageAccess: "allowed",
+      },
     },
   }),
   ServerConfig.layerTest(process.cwd(), { prefix: "t3-quota-service-test-" }),
