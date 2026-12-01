@@ -6,6 +6,7 @@ import {
   flattenFleet,
   fleetNeedsYou,
   fleetRowLabels,
+  groupSidebarWorkers,
   offlineFleet,
 } from "./tree.ts";
 
@@ -44,6 +45,31 @@ const lane: OtisNode = {
   tailSeq: 0,
 };
 describe("fleet rows", () => {
+  it("attaches worker chats to their parent or lane and keeps unassigned chats out of the tree", () => {
+    const root = { ...lane, id: "lane:work" };
+    const child: OtisNode = { ...lane, id: "child", kind: "run", parent: root.id };
+    const nested = { ...child, id: "nested", parent: child.id };
+    const past = { ...child, id: "past", parent: "missing", settled: true };
+    const orphan = { ...past, id: "orphan", lane: "elsewhere" };
+    const alias = { ...lane, id: "lane:alias", provider: "t3" };
+    const live = new Map([alias, root, child, nested].map((node) => [node.id, node]));
+    const { nodes, unassigned } = groupSidebarWorkers(live, [
+      past,
+      orphan,
+      { ...child, title: "stale" },
+    ]);
+    expect(flattenFleet(nodes, new Set()).map(({ node }) => node.id)).toEqual([root.id]);
+    expect(
+      flattenFleet(nodes, new Set([root.id, child.id])).map(({ node, depth }) => [node.id, depth]),
+    ).toEqual([
+      [root.id, 0],
+      [child.id, 1],
+      [nested.id, 2],
+      [past.id, 1],
+    ]);
+    expect(nodes.get(child.id)).toBe(child);
+    expect(unassigned).toEqual([orphan]);
+  });
   it("keeps all 499 children behind their fold, then promotes the child needing attention without scrambling its peers", () => {
     const children = Array.from({ length: 499 }, (_, index): OtisNode => ({
       ...lane,
