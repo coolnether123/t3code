@@ -206,7 +206,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       expect(calls).toEqual([
         ["-C", "/repo/packages/web", "rev-parse", "--show-toplevel"],
         ["-C", "/repo", "remote", "-v"],
-        ["-C", "/repo", "config", "--get-regexp", "^remote\\..*\\.gh-resolved$"],
+        ["-C", "/repo", "config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved)$"],
       ]);
 
       const refreshed = yield* resolver.resolve("/repo/packages/web", { refresh: true });
@@ -215,7 +215,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       expect(calls.slice(3)).toEqual([
         ["-C", "/repo/packages/web", "rev-parse", "--show-toplevel"],
         ["-C", "/repo/packages/web", "remote", "-v"],
-        ["-C", "/repo/packages/web", "config", "--get-regexp", "^remote\\..*\\.gh-resolved$"],
+        ["-C", "/repo/packages/web", "config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved)$"],
       ]);
       remoteUrl = "git@ssh.forge.test:team/repo.git";
       const forgejo = yield* resolver.resolve(rootPath, { refresh: true });
@@ -275,7 +275,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         ["-C", "/repo/packages/web", "rev-parse", "--show-toplevel"],
         ["-C", "/repo/packages/web", "rev-parse", "--show-toplevel"],
         ["-C", "/repo", "remote", "-v"],
-        ["-C", "/repo", "config", "--get-regexp", "^remote\\..*\\.gh-resolved$"],
+        ["-C", "/repo", "config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved)$"],
       ]);
     }).pipe(Effect.provide(Layer.merge(TestClock.layer(), layerResolver)));
   });

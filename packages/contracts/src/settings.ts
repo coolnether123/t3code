@@ -932,8 +932,8 @@ export const AntigravitySettings = makeProviderSettingsSchema(
           args: Schema.Array(Schema.String),
           env: Schema.Array(Schema.Struct({ name: TrimmedNonEmptyString, value: Schema.String })),
         }),
-      ).pipe(Schema.annotateKey({ providerSettingsForm: { hidden: true } })),
-    ),
+      ),
+    ).pipe(Schema.annotateKey({ providerSettingsForm: { hidden: true } })),
     enabled: Schema.Boolean.pipe(
       Schema.withDecodingDefault(Effect.succeed(false)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),

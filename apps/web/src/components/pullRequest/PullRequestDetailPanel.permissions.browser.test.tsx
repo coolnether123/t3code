@@ -11,6 +11,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import appCss from "~/index.css?inline";
 import { BackgroundThreadContext } from "~/components/chat/backgroundThread";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
 import { isMacPlatform } from "~/lib/utils";
 import { act, fakeTimers, render } from "../../../test/render";
 
@@ -306,6 +307,9 @@ it("keeps a screen reader's place when scrolling the description condenses the h
 it("leaves the copy-number shortcut alone in background threads and keybinding capture fields", async () => {
   setup();
   const received: boolean[] = [];
+  const settings = getClientSettings();
+  using _restoreSettings = { [Symbol.dispose]: () => __setClientSettingsForTests(settings) };
+  __setClientSettingsForTests({ ...settings, agentInterface: false });
   const mod = isMacPlatform(navigator.platform) ? "Meta" : "Control";
   const shortcut = `{${mod}>}{Shift>}K{/Shift}{/${mod}}`;
   const onKeyDown = (event: { key: string; defaultPrevented: boolean }) => {

@@ -87,33 +87,43 @@ describe("ProviderSettingsForm helpers", () => {
     const keysFor = (value?: unknown) =>
       deriveProviderSettingsFields(antigravity!, value).map((field) => field.key);
 
-    expect(keysFor({})).toEqual(["authMethod", "binaryPath"]);
+    expect(keysFor({})).toEqual(["authMethod", "oauthPersonalStorage", "binaryPath"]);
     expect(
       keysFor({
         authMethod: "oauth-personal",
         apiKey: { provider: "vault", reference: "antigravity" },
         gcpLocation: "us-central1",
       }),
-    ).toEqual(["authMethod", "apiKey", "gcpLocation", "binaryPath"]);
+    ).toEqual(["authMethod", "oauthPersonalStorage", "apiKey", "gcpLocation", "binaryPath"]);
     expect(keysFor({ authMethod: "oauth-business" })).toEqual([
       "authMethod",
+      "oauthPersonalStorage",
       "gcpProject",
       "gcpLocation",
       "binaryPath",
     ]);
     expect(keysFor({ authMethod: "gemini-api-key" })).toEqual([
       "authMethod",
+      "oauthPersonalStorage",
       "apiKey",
       "binaryPath",
     ]);
     expect(keysFor({ authMethod: "agent-platform" })).toEqual([
       "authMethod",
+      "oauthPersonalStorage",
       "apiKey",
       "gcpProject",
       "gcpLocation",
       "binaryPath",
     ]);
-    expect(keysFor()).toEqual(["authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath"]);
+    expect(keysFor()).toEqual([
+      "authMethod",
+      "oauthPersonalStorage",
+      "apiKey",
+      "gcpProject",
+      "gcpLocation",
+      "binaryPath",
+    ]);
   });
 
   it("does not store a text value its field's schema rejects", () => {

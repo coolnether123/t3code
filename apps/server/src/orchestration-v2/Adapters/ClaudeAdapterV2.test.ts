@@ -41,7 +41,6 @@ import {
   NodeId,
   type OrchestrationV2AppThread,
   type OrchestrationV2PendingBackgroundTask,
-  type OrchestrationV2StoredEvent,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurnTokenUsage,
   ProjectId,
@@ -129,14 +128,14 @@ import * as ProviderInstallationGate from "../../provider/ProviderInstallationGa
 import { ClaudeOrchestratorReplayHarness } from "./ClaudeAdapterV2.testkit.ts";
 import { withInlineContext } from "../ContextHandoffDelivery.ts";
 import { provideDeterministicTestRuntime } from "../testkit/DeterministicRuntime.ts";
-import * as Orchestrator from "../Orchestrator.ts";
-import * as EffectWorker from "../EffectWorker.ts";
+import { runOrchestratorV2Scenario } from "../testkit/OrchestratorScenario.ts";
 import { layerProviderReplay } from "../testkit/ProviderReplayHarness.ts";
 import {
   assertBaseProjection,
   assertSemanticProjectionIntegrity,
   CLAUDE_MODEL_SELECTION,
   materializeFixtureInput,
+  projectionFor,
 } from "../testkit/fixtures/shared.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
@@ -14016,49 +14015,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(Effect.provide(IdAllocator.layer), provideDeterministicTestRuntime);
       const scenario = { name: transcript.scenario, transcript, ...materialized };
       yield* Effect.gen(function* () {
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        const threadId = materialized.projectionThreadIds[0]!;
-        const completed = yield* Deferred.make<void>();
-        const waiting = yield* Deferred.make<void>();
-        const storedEvents = yield* Ref.make<Array<OrchestrationV2StoredEvent>>([]);
-        yield* orchestrator.streamStoredEvents.pipe(
-          Stream.runForEach((stored) =>
-            Effect.gen(function* () {
-              yield* Ref.update(storedEvents, (events) => [...events, stored]);
-              if (stored.event.type === "run.updated") {
-                if (stored.event.payload.status === "waiting") {
-                  yield* Deferred.succeed(waiting, undefined);
-                }
-                if (stored.event.payload.status === "completed") {
-                  yield* Deferred.succeed(completed, undefined);
-                }
-              }
-            }),
-          ),
-          Effect.forkChild({ startImmediately: true }),
-        );
-        for (const command of materialized.commands) {
-          yield* orchestrator.dispatch(command);
-        }
-        yield* worker.drain();
-        yield* Deferred.await(waiting);
-        yield* worker.drain();
-        yield* Deferred.await(completed);
-        const projection = yield* orchestrator.getThreadProjection(threadId);
-        const events = yield* Ref.get(storedEvents);
-        assertBaseProjection({
-          result: {
-            storedEvents: events,
-            domainEvents: events.map((stored) => stored.event),
-            projections: new Map([[threadId, projection]]),
-            shellSnapshot: yield* orchestrator.getShellSnapshot(),
-            capturedShellSnapshots: new Map(),
-          },
-          transcript,
-          runCount: 1,
-          runStatuses: ["completed"],
-        });
+        const result = yield* runOrchestratorV2Scenario(scenario);
+        assertBaseProjection({ result, transcript, runCount: 1, runStatuses: ["completed"] });
+        const projection = projectionFor(result, transcript.scenario);
         assertSemanticProjectionIntegrity(projection);
         const plans = projection.plans.filter((plan) => plan.kind === "todo_list");
         assert.lengthOf(plans, 1);
@@ -14071,11 +14030,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           1,
         );
       }).pipe(
-        Effect.provide(
-          layerProviderReplay(scenario, ClaudeOrchestratorReplayHarness, {
-            runEffectWorker: false,
-          }),
-        ),
+        Effect.provide(layerProviderReplay(scenario, ClaudeOrchestratorReplayHarness)),
         provideDeterministicTestRuntime,
         Effect.scoped,
       );

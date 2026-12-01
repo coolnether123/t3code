@@ -455,6 +455,7 @@ describe("thread workflows", () => {
   it("does not promote queued work until the running provider turn is projected", () => {
     const state = deriveThreadQueueWorkflowState({
       thread: { id: "thread", activeProviderThreadId: "provider-thread" },
+      turnItems: [],
       runs: [
         {
           id: "active",

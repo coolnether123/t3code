@@ -1,6 +1,5 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
-  AuthSourceControlWriteScope,
   EnvironmentId,
   ProjectId,
   ThreadId,
@@ -115,6 +114,8 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
 });
 vi.mock(import("~/state/session"), async (importOriginal) => {
   const actual = await importOriginal();
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const { AuthSourceControlWriteScope } = await import("@t3tools/contracts");
   const session = Atom.make(
     AsyncResult.success({
       authenticated: true,
@@ -138,6 +139,7 @@ vi.mock(import("~/state/session"), async (importOriginal) => {
 // Neither folder is a repository by default, which is what the server reports for both.
 vi.mock(import("~/state/vcs"), async (importOriginal) => {
   const actual = await importOriginal();
+  const { AsyncResult, Atom } = await import("effect/reactivity");
   const notARepo = Atom.make(
     AsyncResult.success({
       isRepo: false,

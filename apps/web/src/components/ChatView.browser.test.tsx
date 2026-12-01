@@ -1279,9 +1279,8 @@ it("opening Settings without a page event closes the composer model picker and p
     router: false,
   });
   await expect.element(page.getByTestId("composer-editor")).toBeVisible();
-  const trigger = document.querySelector<HTMLElement>("[data-chat-provider-model-picker]");
-  if (!trigger) throw new Error("composer model picker trigger missing");
-  await userEvent.click(trigger);
+  const trigger = page.getByLabelText("GPT-", { exact: false });
+  await trigger.click();
   const search = page.getByPlaceholder("Search models...");
   await expect.element(search).toBeVisible();
 
@@ -1291,6 +1290,7 @@ it("opening Settings without a page event closes the composer model picker and p
   await expect.element(search).not.toBeInTheDocument();
 
   await act(() => router.navigate({ to: "/draft/$draftId", params: { draftId } }));
+  await trigger.click();
   await page.getByRole("button", { name: /^Permissions: / }).click();
   // The modal Settings dialog aria-hides everything outside it, so match text, not role.
   const permissions = page.getByText("Allow commands and edits without prompts.").last();
@@ -1326,6 +1326,7 @@ it("a new thread on a branch with changes opens them from thread details", async
   );
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
+    agentInterface: false,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   const draftId = DraftId.make("draft-43905");
