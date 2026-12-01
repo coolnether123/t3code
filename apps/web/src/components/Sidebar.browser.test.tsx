@@ -1,3 +1,4 @@
+import { useUiStateStore } from "../uiStateStore";
 import appCss from "../index.css?inline";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
@@ -1025,6 +1026,9 @@ describe("sidebar thread card layout", () => {
     const scale = ("fontSize" in row ? row.fontSize : 16) / 16;
     await using _viewport = await useDesktopViewport();
     using stack = new DisposableStack();
+    const { setSidebarEnvironmentScopeId, sidebarEnvironmentScopeId } = useUiStateStore.getState();
+    stack.defer(() => setSidebarEnvironmentScopeId(sidebarEnvironmentScopeId));
+    setSidebarEnvironmentScopeId("all");
     const root = document.documentElement;
     const previousFontSize = root.style.fontSize;
     root.style.fontSize = `${16 * scale}px`;
@@ -1037,7 +1041,11 @@ describe("sidebar thread card layout", () => {
     stack.defer(() => style.remove());
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarRowLayout: layout });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      agentInterface: false,
+      sidebarRowLayout: layout,
+    });
     const shortProject = project("web");
     const longName = "a-project-name-long-enough-to-crowd-any-line-it-is-placed-on";
     const remoteId = EnvironmentId.make("remote");

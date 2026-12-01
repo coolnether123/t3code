@@ -24,9 +24,10 @@ vi.mock("../ui/sidebar", () => ({
   SidebarMenuButton: "button",
   SidebarMenuItem: "div",
   SidebarTrigger: "button",
-  useSidebar: () => ({ isMobile: true, setOpenMobile: state.setOpenMobile }),
+  useSidebarMobile: () => ({ isMobile: true, setOpenMobile: state.setOpenMobile }),
 }));
-vi.mock("../ui/tooltip", () => ({
+vi.mock("../ui/tooltip", async (original) => ({
+  ...(await original<typeof import("../ui/tooltip")>()),
   Tooltip: "div",
   TooltipPopup: "span",
   TooltipTrigger: ({ render }: { render: ReactElement }) => render,
