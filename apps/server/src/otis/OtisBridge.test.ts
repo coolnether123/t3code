@@ -276,7 +276,7 @@ it.effect("reads the local fleet and transcript without granting actions", () =>
   }),
 );
 
-it.effect("grants local T3 only worker replies and keeps the bearer off reads", () =>
+it.effect("passes local transcript replies and keeps the bearer off reads", () =>
   Effect.gen(function* () {
     const message = {
       type: "message",
@@ -284,6 +284,7 @@ it.effect("grants local T3 only worker replies and keeps the bearer off reads", 
       requestId: "reply",
       text: "Continue.",
     } as const;
+    const parentMessage = { ...message, nodeId: "lane:rimworld", requestId: "parent-reply" };
     const paths: string[] = [];
     const bridge = yield* OtisBridge.make({
       localReadOrigin: "http://127.0.0.1:5197",
@@ -296,7 +297,12 @@ it.effect("grants local T3 only worker replies and keeps the bearer off reads", 
         expect(headers.get("x-otis-actor")).toBe("user:local");
         if (pathname.endsWith("/nodes/act")) {
           expect(headers.get("authorization")).toBe("Bearer fixture");
-          expect(JSON.parse(String(init?.body))).toEqual(message);
+          const body = JSON.parse(String(init?.body));
+          if (body.nodeId === parentMessage.nodeId) {
+            expect(body).toEqual(parentMessage);
+            return Response.json({ accepted: true, delivery: "queued" });
+          }
+          expect(body).toEqual(message);
           return Response.json({ accepted: true });
         }
         expect(headers.has("authorization")).toBe(false);
@@ -309,7 +315,12 @@ it.effect("grants local T3 only worker replies and keeps the bearer off reads", 
     );
     expect(denied.reason).toBe("unconfigured");
     expect(yield* bridge.act(message)).toEqual({ accepted: true });
-    expect(paths).toEqual(["/api/v1/lanes/tree-read", "/api/v1/lanes/nodes/act"]);
+    expect(yield* bridge.act(parentMessage)).toEqual({ accepted: true, delivery: "queued" });
+    expect(paths).toEqual([
+      "/api/v1/lanes/tree-read",
+      "/api/v1/lanes/nodes/act",
+      "/api/v1/lanes/nodes/act",
+    ]);
   }),
 );
 

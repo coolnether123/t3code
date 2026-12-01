@@ -385,8 +385,10 @@ export const layer = Layer.effect(
     const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
     const environmentId = yield* identity.getEnvironmentId;
     const localAppData = yield* Config.option(Config.String("LOCALAPPDATA"));
-    const localActionToken =
-      localReadOrigin && Option.isSome(localAppData) && path.isAbsolute(localAppData.value)
+    const configuredActionToken = yield* Config.option(Config.String("T3_OTIS_ACTION_TOKEN"));
+    const localActionToken = Option.isSome(configuredActionToken)
+      ? configuredActionToken.value
+      : localReadOrigin && Option.isSome(localAppData) && path.isAbsolute(localAppData.value)
         ? yield* Effect.gen(function* () {
             const directory = yield* fs.realPath(path.join(localAppData.value, "Otis"));
             const file = path.join(directory, "worker-reply.token");

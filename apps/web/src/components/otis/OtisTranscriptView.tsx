@@ -53,7 +53,9 @@ export function OtisTranscriptView({ nodeId }: { nodeId: string }) {
     node ?? [historicalNode, lastNode].find((candidate) => candidate?.id === nodeId);
   const chat = shownNode?.chat;
   const canReply =
-    node?.kind === "run" && node.chat?.host === "otis" && node.can.includes("message");
+    (node?.kind === "run" || node?.kind === "lane") &&
+    node.chat?.host === "otis" &&
+    node.can.includes("message");
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
       <WorkspacePageHeader electron={isElectron} className="border-b">
@@ -93,13 +95,19 @@ export function OtisTranscriptView({ nodeId }: { nodeId: string }) {
         />
       )}
       {environmentId && canReply && (
-        <WorkerReply key={nodeId} environmentId={environmentId} nodeId={nodeId} />
+        <TranscriptReply key={nodeId} environmentId={environmentId} nodeId={nodeId} />
       )}
     </SidebarInset>
   );
 }
 
-function WorkerReply({ environmentId, nodeId }: { environmentId: EnvironmentId; nodeId: string }) {
+function TranscriptReply({
+  environmentId,
+  nodeId,
+}: {
+  environmentId: EnvironmentId;
+  nodeId: string;
+}) {
   const gt = useGT();
   const [draft, setDraft] = useState("");
   const [result, setResult] = useState("");
@@ -123,7 +131,11 @@ function WorkerReply({ environmentId, nodeId }: { environmentId: EnvironmentId; 
       if (!("accepted" in receipt) || !receipt.accepted) throw new Error();
       attempt.current = null;
       setDraft("");
-      setResult(gt("Message accepted."));
+      setResult(
+        receipt.delivery === "queued"
+          ? gt("Message queued for the parent.")
+          : gt("Message accepted."),
+      );
     } catch {
       setResult(gt("Otis could not confirm delivery. You can retry this message."));
     } finally {
@@ -136,7 +148,7 @@ function WorkerReply({ environmentId, nodeId }: { environmentId: EnvironmentId; 
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 py-3 sm:px-6">
         <div className="flex items-end gap-2">
           <textarea
-            aria-label={gt("Message this worker")}
+            aria-label={gt("Message")}
             className="min-w-0 flex-1 resize-y rounded-md border bg-background px-3 py-2 text-sm"
             disabled={sending}
             maxLength={8192}

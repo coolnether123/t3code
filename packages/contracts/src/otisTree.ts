@@ -206,7 +206,7 @@ export const OtisActionResult = S.Union([
   OtisNode,
   S.Array(OtisNode),
   S.Array(id),
-  S.Struct({ accepted: S.Boolean }),
+  S.Struct({ accepted: S.Boolean, delivery: S.optionalKey(S.Literals(["queued", "delivered"])) }),
 ]);
 export type OtisActionResult = typeof OtisActionResult.Type;
 export class OtisRpcError extends S.TaggedError<OtisRpcError>()("OtisRpcError", {
