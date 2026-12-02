@@ -4,7 +4,7 @@ import {
   UsageDay,
   type UsageSummary,
 } from "@t3tools/contracts";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderLocalizedMarkup } from "../../../test/renderLocalizedMarkup";
 import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import { OtisPlanStrip } from "../otis/sidebar/OtisPlanStrip";
@@ -99,7 +99,7 @@ it("suppresses expired balances and model-only readings in both Plans views and 
     environments: [{ environmentId, summary }],
     refresh: state.history,
   });
-  const cards = renderToStaticMarkup(
+  const cards = renderLocalizedMarkup(
     <PlanOutlook environmentId={environmentId} summary={summary} refreshHistory={state.history} />,
   );
   expect(cards).not.toContain("% left");

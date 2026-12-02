@@ -1,5 +1,5 @@
 import { act, fakeTimers, render } from "../../../test/render";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderLocalizedMarkup } from "../../../test/renderLocalizedMarkup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({
@@ -70,7 +70,7 @@ function setup() {
 describe("Limits page", () => {
   it("uses separate history, cycle, public, pace, chart, and full-cycle model reads", () => {
     using _now = setup();
-    renderToStaticMarkup(<UsageResetPage />);
+    renderLocalizedMarkup(<UsageResetPage />);
     expect(state.useUsage).toHaveBeenCalledTimes(6);
   });
 
@@ -327,7 +327,7 @@ describe("Limits page", () => {
   });
   it("does not show zero balance or dollars when no tracker data exists", () => {
     using _now = setup();
-    const markup = renderToStaticMarkup(<UsageResetPage />);
+    const markup = renderLocalizedMarkup(<UsageResetPage />);
     expect(markup).toContain("No saved limit readings yet");
     expect(markup).toContain('to="/usage"');
     expect(markup).toContain('aria-label="Refresh limits"');
@@ -351,7 +351,7 @@ describe("Limits page", () => {
       isPending: true,
       refresh: state.refresh,
     }));
-    const markup = renderToStaticMarkup(<UsageResetPage />);
+    const markup = renderLocalizedMarkup(<UsageResetPage />);
     expect(markup).toContain("Desktop is reconnecting. Limits appear when it is back.");
     expect(markup).not.toContain("Reading saved limits");
     expect(markup).not.toContain("No saved limit readings");
@@ -522,7 +522,7 @@ describe("Limits page", () => {
         },
       },
     ];
-    const markup = renderToStaticMarkup(<UsageResetPage />);
+    const markup = renderLocalizedMarkup(<UsageResetPage />);
     expect(markup).toContain("81%");
     expect(markup).toContain("19%");
     expect(markup).toContain("used this cycle");
@@ -627,7 +627,7 @@ describe("Limits page", () => {
         },
       },
     ];
-    const markup = renderToStaticMarkup(<UsageResetPage />);
+    const markup = renderLocalizedMarkup(<UsageResetPage />);
     expect(markup).toContain("$30 API value · Unused value not established");
     expect(markup).toContain("Models ·");
     expect(markup).toContain("1.25M input");
@@ -886,9 +886,9 @@ describe("Limits page", () => {
               refresh: state.refresh,
             },
       );
-      expect(renderToStaticMarkup(<UsageResetPage />)).toContain("$30 API value");
+      expect(renderLocalizedMarkup(<UsageResetPage />)).toContain("$30 API value");
       openTab("planner");
-      const markup = renderToStaticMarkup(<UsageResetPage />);
+      const markup = renderLocalizedMarkup(<UsageResetPage />);
       expect(markup).toContain("Astra");
       expect(markup).toContain("Sol");
       expect(markup).toContain("Terra");
@@ -950,7 +950,7 @@ describe("Limits page", () => {
         },
       },
     ];
-    const markup = renderToStaticMarkup(<UsageResetPage />);
+    const markup = renderLocalizedMarkup(<UsageResetPage />);
     expect(markup).toContain("No reset observed since");
     expect(markup).not.toContain("Usage window changed");
     expect(markup).not.toContain("$0.00 unused");
@@ -1055,7 +1055,7 @@ describe("Limits page", () => {
             },
       );
       openTab("planner");
-      const markup = renderToStaticMarkup(<UsageResetPage />);
+      const markup = renderLocalizedMarkup(<UsageResetPage />);
       const tokenPlanner = markup.slice(
         markup.indexOf('aria-label="API-price token comparisons"'),
         markup.indexOf('aria-label="API-price token comparisons"') + 5000,
@@ -1148,7 +1148,7 @@ describe("Limits page", () => {
     };
     state.environments = [healthy, pending];
     openTab("planner");
-    const markup = renderToStaticMarkup(<UsageResetPage />);
+    const markup = renderLocalizedMarkup(<UsageResetPage />);
     expect(markup).toContain("$40.00");
     expect(markup).toContain("Transcript costs from Healthy computer");
     expect(markup).not.toContain("Pending computer is still reading Codex transcripts");
@@ -1225,7 +1225,7 @@ describe("Limits page", () => {
       },
     ];
     openTab("cycles", "claude");
-    const markup = renderToStaticMarkup(<UsageResetPage />);
+    const markup = renderLocalizedMarkup(<UsageResetPage />);
     expect(markup).toContain("Session limit");
     expect(markup).toContain("80%");
     expect(markup).not.toContain(">Planner</button>");
