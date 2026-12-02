@@ -599,14 +599,14 @@ export function buildMultiSelectThreadContextMenuItems(input: {
   hasRunningThread: boolean;
 }): readonly ContextMenuItem<"copy" | "mark-unread" | "archive" | "delete">[] {
   return [
-    { id: "copy", label: m(msg("Copy chats ({count})", { count: input.count })) },
-    { id: "mark-unread", label: m(msg("Mark unread ({count})", { count: input.count })) },
+    { id: "copy", label: m(msg`Copy chats (${{ count: input.count }})`) },
+    { id: "mark-unread", label: m(msg`Mark unread (${{ count: input.count }})`) },
     {
       id: "archive",
-      label: m(msg("Archive ({count})", { count: input.count })),
+      label: m(msg`Archive (${{ count: input.count }})`),
       disabled: input.hasRunningThread,
     },
-    { id: "delete", label: m(msg("Delete ({count})", { count: input.count })), destructive: true },
+    { id: "delete", label: m(msg`Delete (${{ count: input.count }})`), destructive: true },
   ];
 }
 
@@ -653,13 +653,13 @@ export function buildBulkTitleRegenerationContextMenuItem(input: {
   if (input.actionableCount === 0) {
     return {
       id: "regenerate-title",
-      label: m(msg("Regenerating… ({count})", { count: input.supportedCount })),
+      label: m(msg`Regenerating… (${{ count: input.supportedCount }})`),
       disabled: true,
     };
   }
   return {
     id: "regenerate-title",
-    label: m(msg("Regenerate titles ({count})", { count: input.actionableCount })),
+    label: m(msg`Regenerate titles (${{ count: input.actionableCount }})`),
   };
 }
 
@@ -667,7 +667,7 @@ export function buildBulkUnpinContextMenuItem(input: {
   pinnedCount: number;
 }): ContextMenuItem<"unpin"> | null {
   if (input.pinnedCount === 0) return null;
-  return { id: "unpin", label: m(msg("Unpin ({count})", { count: input.pinnedCount })) };
+  return { id: "unpin", label: m(msg`Unpin (${{ count: input.pinnedCount }})`) };
 }
 
 export interface ThreadStatusPill {

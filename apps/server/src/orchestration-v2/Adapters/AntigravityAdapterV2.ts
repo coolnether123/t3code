@@ -44,6 +44,7 @@ import {
   antigravityApprovalOptions,
   antigravitySwarmAddChildSessionId,
   antigravitySwarmAddModel,
+  antigravityToolMayChangeOutlivingSubagents,
   antigravityToolOutlivesPrompt,
   antigravityCommandOutlivesPrompt,
   antigravitySubagentOutput,
@@ -333,12 +334,14 @@ export function makeAntigravityAcpAdapterFlavor(
               turnStart,
               quotaResetAt && (() => quotaResetAt(model)),
             ),
-          subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds }) =>
+          subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds, childSessionIds }) =>
             readAntigravityChildrenAtWork({
               profileDirectory,
               rootSessionId: sessionId,
               toolCallIds: nativeTaskIds,
+              ...(childSessionIds === undefined ? {} : { childSessionIds }),
             }),
+          toolMayChangeOutlivingSubagents: antigravityToolMayChangeOutlivingSubagents,
           readSubagentTranscript: ({
             sessionId,
             nativeTaskId,

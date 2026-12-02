@@ -426,7 +426,6 @@ export interface AtomQueryOptions extends AtomCommandOptions {
    * verification flows where a cached failure must not satisfy a retry.
    */
   readonly refresh?: boolean;
-  readonly signal?: AbortSignal;
   /** Bound a refresh so a disconnected environment cannot leave callers pending. */
   readonly timeoutMs?: number;
 }
@@ -867,16 +866,10 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
                   environmentId: target.environmentId,
                   ...translatableMessage(
                     connectionState.phase === "offline"
-                      ? msg("Environment {environmentId} is offline.", {
-                          environmentId: target.environmentId,
-                        })
+                      ? msg`Environment ${{ environmentId: target.environmentId }} is offline.`
                       : connectionState.phase === "blocked"
-                        ? msg("Environment {environmentId} is blocked.", {
-                            environmentId: target.environmentId,
-                          })
-                        : msg("Environment {environmentId} is not connected.", {
-                            environmentId: target.environmentId,
-                          }),
+                        ? msg`Environment ${{ environmentId: target.environmentId }} is blocked.`
+                        : msg`Environment ${{ environmentId: target.environmentId }} is not connected.`,
                   ),
                 }),
               );

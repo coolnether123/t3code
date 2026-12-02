@@ -50,11 +50,11 @@ function HistoryPage({
   if (!result)
     return (
       <p role="status" className="px-3 text-xs">
-        {gt("Loading done chats…")}
+        {gt`Loading done chats…`}
       </p>
     );
   if (result === "error")
-    return <p role="status">{gt("Could not load done chats. Reopen Done to try again.")}</p>;
+    return <p role="status">{gt`Could not load done chats. Reopen Done to try again.`}</p>;
   return (
     <>
       {result.page.nodes.map((node) => (
@@ -70,7 +70,7 @@ function HistoryPage({
           />
         ) : (
           <button data-fleet-link="" onClick={() => setMore(true)}>
-            {gt("Show more")}
+            {gt`Show more`}
           </button>
         ))}
     </>
@@ -118,7 +118,7 @@ export function OtisDoneFold({
         onClick={() => setOpen((value) => !value)}
       >
         <Chevron size={14} />
-        {gt("Done")}
+        {gt`Done`}
         {count}
       </button>
       {open && (

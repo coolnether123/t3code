@@ -154,7 +154,7 @@ function FleetList({
       <>
         <button data-fleet-link="" className="shrink-0 border-b" onClick={onOtherChats}>
           <ChevronLeft size={14} />
-          {gt("Back to Otis fleet")}
+          {gt`Back to Otis fleet`}
         </button>
         {workerChats.length > 0 && (
           <div className="max-h-[40%] overflow-y-auto">
@@ -200,7 +200,7 @@ function FleetList({
   if (parent) items.push(done(parent, 0));
   return (
     <section
-      aria-label={gt("Otis fleet")}
+      aria-label={gt`Otis fleet`}
       className="flex h-full min-h-0 flex-col bg-sidebar text-sm text-sidebar-foreground"
     >
       {parent ? (
@@ -211,7 +211,7 @@ function FleetList({
           <button
             data-fleet-link=""
             onClick={() => setPhonePath(path.slice(0, -1))}
-            aria-label={gt("Back from {title}", { title: parent.title })}
+            aria-label={gt`Back from ${{ title: parent.title }}`}
           >
             <ChevronLeft size={16} />
             <span className="truncate">{path.map((id) => nodes.get(id)?.title).join(" / ")}</span>
@@ -222,7 +222,7 @@ function FleetList({
           </div>
           {parent.chat && (
             <button data-fleet-link="" aria-haspopup="menu" onClick={() => open(parent)}>
-              {gt("Open chat")}
+              {gt`Open chat`}
             </button>
           )}
         </header>
@@ -258,17 +258,17 @@ function FleetList({
               data-fleet-link=""
               onClick={() => void openRef(scopeThreadRef(environmentId, row.threadId))}
             >
-              {row.title} · {gt("Connecting")}
+              {row.title} · {gt`Connecting`}
             </button>
           ))}
         {items}
         {!items.length && !parent && (
-          <p className="px-2 text-muted-foreground">{gt("No fleet nodes yet.")}</p>
+          <p className="px-2 text-muted-foreground">{gt`No fleet nodes yet.`}</p>
         )}
       </div>
       <footer className="border-t p-1">
         <button data-fleet-link="" className="justify-between" onClick={onOtherChats}>
-          {gt("Other chats · {count}", { count: otherCount + unassigned.length })}
+          {gt`Other chats · ${{ count: otherCount + unassigned.length }}`}
           <ChevronRight size={14} />
         </button>
       </footer>
@@ -288,7 +288,7 @@ export function OtisSidebar({ children }: { children: ReactNode }) {
       <>
         {environmentId && (
           <div role="status" className="shrink-0 border-b px-3 py-1 text-xs text-muted-foreground">
-            {gt("Otis tree unavailable. Showing all chats.")}
+            {gt`Otis tree unavailable. Showing all chats.`}
           </div>
         )}
         {children}

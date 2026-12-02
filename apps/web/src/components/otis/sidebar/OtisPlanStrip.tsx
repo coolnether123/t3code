@@ -12,25 +12,25 @@ function PlanPhrase({ outlook, now }: { readonly outlook: PlanOutlook; readonly 
     case "leftover":
       return (
         <>
-          {gt("~{unused}% unused", { unused: Math.floor(outlook.unused) })}
+          {gt`~${{ unused: Math.floor(outlook.unused) }}% unused`}
           <span className="hidden @min-[300px]/plan-strip:inline">
             {" "}
-            · {gt("resets {time}", { time: planQuotaTime(outlook.reset, now) })}
+            · {gt`resets ${{ time: planQuotaTime(outlook.reset, now) }}`}
           </span>
         </>
       );
     case "runsOut":
-      return gt("out ~{time}", { time: planRunOutTime(outlook.runsOutAt, now) });
+      return gt`out ~${{ time: planRunOutTime(outlook.runsOutAt, now) }}`;
     case "exhausted":
-      return gt("out until {time}", { time: planQuotaTime(outlook.reset, now) });
+      return gt`out until ${{ time: planQuotaTime(outlook.reset, now) }}`;
     case "stale":
       return weeklyReadingStatus(outlook, now, gt);
     case "noPace":
-      return gt("resets {time}", { time: planQuotaTime(outlook.reset, now) });
+      return gt`resets ${{ time: planQuotaTime(outlook.reset, now) }}`;
     case "missing":
       return weeklyReadingStatus(outlook, now, gt);
     case "loading":
-      return gt("Reading limits…");
+      return gt`Reading limits…`;
   }
 }
 
@@ -53,9 +53,9 @@ export function OtisPlanStrip({
   return (
     <section
       className="@container/plan-strip mb-1 border-b border-border pb-1"
-      aria-label={gt("Plans")}
+      aria-label={gt`Plans`}
     >
-      <h2 className="px-2.5 text-2xs text-muted-foreground">{gt("Plans")}</h2>
+      <h2 className="px-2.5 text-2xs text-muted-foreground">{gt`Plans`}</h2>
       {plans.map(({ plan, outlook }) => {
         const remaining =
           outlook.status !== "stale" && "remaining" in outlook
@@ -64,21 +64,13 @@ export function OtisPlanStrip({
         const status = weeklyReadingStatus(outlook, now, gt);
         const label =
           remaining !== null && "reset" in outlook
-            ? gt("{plan}: {remaining}% of the week left, resets {time}.", {
-                plan: plan.short,
-                remaining,
-                time: planQuotaTime(outlook.reset, now),
-              })
+            ? gt`${{ plan: plan.short }}: ${{ remaining }}% of the week left, resets ${{ time: planQuotaTime(outlook.reset, now) }}.`
             : [plan.short, status].filter(Boolean).join(". ");
         const prediction =
           outlook.status === "leftover"
-            ? gt("Prediction: about {unused}% unused at reset.", {
-                unused: Math.floor(outlook.unused),
-              })
+            ? gt`Prediction: about ${{ unused: Math.floor(outlook.unused) }}% unused at reset.`
             : outlook.status === "runsOut"
-              ? gt("Predicted to run out about {time}.", {
-                  time: planRunOutTime(outlook.runsOutAt, now),
-                })
+              ? gt`Predicted to run out about ${{ time: planRunOutTime(outlook.runsOutAt, now) }}.`
               : "";
         return (
           <button

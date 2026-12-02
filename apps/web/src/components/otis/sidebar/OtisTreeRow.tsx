@@ -48,7 +48,7 @@ function StateMark({ node, label }: { node: OtisNode; label: string }) {
   return (
     <span
       role="img"
-      aria-label={node.waiting ? gt("Needs you") : label || gt("Idle")}
+      aria-label={node.waiting ? gt`Needs you` : label || gt`Idle`}
       className={`mx-0.5 size-2 shrink-0 rounded-full ${color}`}
     />
   );
@@ -59,7 +59,7 @@ export function NeedsYouPill({ node }: { node: OtisNode }) {
   const count = node.waiting + node.sub.waiting;
   return count > 0 ? (
     <span className="ml-auto shrink-0 rounded-full bg-warning-surface px-2 text-xs font-semibold text-warning-foreground">
-      {gt("{count} needs you", { count })}
+      {gt`${{ count }} needs you`}
     </span>
   ) : null;
 }
@@ -74,10 +74,10 @@ export function OtisRowMeta({
   const gt = useGT();
   const lane = node.kind === "lane";
   const counts = [
-    node.sub.running && gt("{count} running", { count: node.sub.running }),
-    node.sub.queued && gt("{count} queued", { count: node.sub.queued }),
-    node.sub.failedUnseen && gt("{count} failed", { count: node.sub.failedUnseen }),
-    node.sub.done && gt("{count} done", { count: node.sub.done }),
+    node.sub.running && gt`${{ count: node.sub.running }} running`,
+    node.sub.queued && gt`${{ count: node.sub.queued }} queued`,
+    node.sub.failedUnseen && gt`${{ count: node.sub.failedUnseen }} failed`,
+    node.sub.done && gt`${{ count: node.sub.done }} done`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -86,10 +86,10 @@ export function OtisRowMeta({
   const detail = [
     labels.model,
     lane
-      ? counts || labels.state || gt("Idle")
+      ? counts || labels.state || gt`Idle`
       : node.waiting
-        ? gt("Needs you")
-        : labels.state || gt("Idle"),
+        ? gt`Needs you`
+        : labels.state || gt`Idle`,
     elapsed,
   ]
     .filter(Boolean)
@@ -101,7 +101,7 @@ export function OtisRowMeta({
       : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(node.costUsd);
   const metrics = [
     cost,
-    node.tokens && (lane ? gt("{tokens} today", { tokens: labels.tokens }) : labels.tokens),
+    node.tokens && (lane ? gt`${{ tokens: labels.tokens }} today` : labels.tokens),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -110,7 +110,7 @@ export function OtisRowMeta({
       <span className="min-w-0 flex-1">{detail}</span>
       <span
         className="shrink-0 whitespace-nowrap text-right tabular-nums"
-        aria-label={gt("API-equivalent cost and tokens: {metrics}", { metrics })}
+        aria-label={gt`API-equivalent cost and tokens: ${{ metrics }}`}
       >
         {metrics}
       </span>
@@ -158,7 +158,7 @@ export const OtisTreeRow = memo(function OtisTreeRow({
     try {
       await runFleetAction(environmentId, { type, nodeId: node.id, requestId: attempt.current.id });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : gt("Otis could not confirm the action."));
+      setError(cause instanceof Error ? cause.message : gt`Otis could not confirm the action.`);
     } finally {
       setSending(false);
     }
@@ -192,9 +192,7 @@ export const OtisTreeRow = memo(function OtisTreeRow({
             data-fleet-action=""
             className="grid w-6 shrink-0 place-items-center self-stretch"
             aria-label={
-              expanded
-                ? gt("Collapse {title}", { title: node.title })
-                : gt("Expand {title}", { title: node.title })
+              expanded ? gt`Collapse ${{ title: node.title }}` : gt`Expand ${{ title: node.title }}`
             }
             aria-expanded={expanded}
             onClick={() => onExpand(node.id)}
@@ -229,11 +227,11 @@ export const OtisTreeRow = memo(function OtisTreeRow({
         <div className="flex justify-end gap-3 px-2 text-xs">
           {canRetry && (
             <button data-fleet-action="" disabled={sending} onClick={() => void runAction("retry")}>
-              {gt("Retry")}
+              {gt`Retry`}
             </button>
           )}
           <button data-fleet-action="" disabled={sending} onClick={() => void runAction("seen")}>
-            {gt("Dismiss")}
+            {gt`Dismiss`}
           </button>
         </div>
       )}

@@ -125,14 +125,14 @@ export function usePlanReadings(
 }
 
 export function weeklyReadingStatus(outlook: Outlook, now: number, gt: ReturnType<typeof useGT>) {
-  if (outlook.status === "missing") return gt("Weekly limit not reported");
+  if (outlook.status === "missing") return gt`Weekly limit not reported`;
   if (outlook.status === "stale") {
     const age = quotaDuration(now - outlook.observed);
     if (outlook.reason === "unconfirmed")
-      return gt("Weekly limit not reported · last saved {age} ago", { age });
+      return gt`Weekly limit not reported · last saved ${{ age }} ago`;
     return outlook.reset <= now
-      ? gt("Weekly reset passed · last read {age} ago", { age })
-      : gt("Weekly reading is stale · last read {age} ago", { age });
+      ? gt`Weekly reset passed · last read ${{ age }} ago`
+      : gt`Weekly reading is stale · last read ${{ age }} ago`;
   }
   return null;
 }
@@ -152,84 +152,59 @@ function Possibility({
   const time = (value: number) => planQuotaTime(value, now);
   switch (outlook.status) {
     case "loading":
-      return <p>{gt("Reading limits…")}</p>;
+      return <p>{gt`Reading limits…`}</p>;
     case "missing":
       return (
         <>
-          <p>{gt("No readings for the {plan} weekly limit yet.", { plan: plan.short })}</p>
+          <p>{gt`No readings for the ${{ plan: plan.short }} weekly limit yet.`}</p>
           <p className="text-xs text-muted-foreground">
             {plan.id === "claude"
-              ? gt(
-                  "T3 reads Claude limits through the Claude CLI. If the CLI is signed out, run claude auth login in a terminal.",
-                )
+              ? gt`T3 reads Claude limits through the Claude CLI. If the CLI is signed out, run claude auth login in a terminal.`
               : plan.id === "codex"
-                ? gt("Codex readings come from the Codex Limits tracker running on this computer.")
-                : gt("Antigravity has not reported an account-wide weekly limit.")}
+                ? gt`Codex readings come from the Codex Limits tracker running on this computer.`
+                : gt`Antigravity has not reported an account-wide weekly limit.`}
           </p>
         </>
       );
     case "stale":
       return <p className="text-muted-foreground">{weeklyReadingStatus(outlook, now, gt)}</p>;
     case "noPace":
-      return (
-        <p>
-          {gt("Not enough use since {time} to predict.", { time: time(outlook.firstObserved) })}
-        </p>
-      );
+      return <p>{gt`Not enough use since ${{ time: time(outlook.firstObserved) }} to predict.`}</p>;
     case "exhausted":
       return (
         <>
-          <p className="text-error-foreground">
-            {gt("Out until {time}.", { time: time(outlook.reset) })}
-          </p>
-          {hasCredits && <p>{gt("A banked reset would restart the week now.")}</p>}
+          <p className="text-error-foreground">{gt`Out until ${{ time: time(outlook.reset) }}.`}</p>
+          {hasCredits && <p>{gt`A banked reset would restart the week now.`}</p>}
         </>
       );
     case "runsOut":
     case "leftover":
       return (
         <>
-          <p>{gt("Buys about {hours} hours of work.", { hours: Math.round(outlook.hoursLeft) })}</p>
+          <p>{gt`Buys about ${{ hours: Math.round(outlook.hoursLeft) }} hours of work.`}</p>
           {outlook.status === "runsOut" ? (
             <>
               <p className="text-warning-foreground">
-                {gt("Runs out about {time}, {gap} before reset.", {
-                  time: planRunOutTime(outlook.runsOutAt, now),
-                  gap: quotaDuration(outlook.gap),
-                })}
+                {gt`Runs out about ${{ time: planRunOutTime(outlook.runsOutAt, now) }}, ${{ gap: quotaDuration(outlook.gap) }} before reset.`}
               </p>
               <p>
-                {gt("To last: about {rate}% a day, about {percent}% of today’s pace.", {
-                  rate: Math.round(outlook.paceToLast),
-                  percent: Math.round(outlook.multiple * 100),
-                })}
+                {gt`To last: about ${{ rate: Math.round(outlook.paceToLast) }}% a day, about ${{ percent: Math.round(outlook.multiple * 100) }}% of today’s pace.`}
               </p>
             </>
           ) : (
             <>
-              <p>
-                {gt("About {unused}% will be unused at reset.", {
-                  unused: Math.floor(outlook.unused),
-                })}
-              </p>
+              <p>{gt`About ${{ unused: Math.floor(outlook.unused) }}% will be unused at reset.`}</p>
               <p>
                 {outlook.multiple >= 1.2
-                  ? gt("Room for about {multiple}× today’s work.", {
-                      multiple: outlook.multiple.toFixed(1),
-                    })
-                  : gt("On track to use it all.")}
+                  ? gt`Room for about ${{ multiple: outlook.multiple.toFixed(1) }}× today’s work.`
+                  : gt`On track to use it all.`}
               </p>
             </>
           )}
           <p className="mt-2 text-xs text-muted-foreground">
             {outlook.sinceReset === null
-              ? gt("Prediction at the last 24 hours’ pace ({pace}% a day).", {
-                  pace: Math.round(outlook.perDay),
-                })
-              : gt("Prediction at the pace since the reset {time} ({pace}% a day).", {
-                  time: time(outlook.sinceReset),
-                  pace: Math.round(outlook.perDay),
-                })}
+              ? gt`Prediction at the last 24 hours’ pace (${{ pace: Math.round(outlook.perDay) }}% a day).`
+              : gt`Prediction at the pace since the reset ${{ time: time(outlook.sinceReset) }} (${{ pace: Math.round(outlook.perDay) }}% a day).`}
           </p>
         </>
       );
@@ -288,21 +263,21 @@ function UsageSinceYesterday({
   });
   return (
     <div className="mt-3 space-y-1 border-t pt-2 text-xs">
-      <h4 className="font-medium">{gt("Used since yesterday")}</h4>
+      <h4 className="font-medium">{gt`Used since yesterday`}</h4>
       {shares && (
         <>
           <p className="tabular-nums">
             {[
-              ...shares.parents.map(({ name, share }) =>
-                gt("{name} {share}%", { name, share: Math.round(share * 100) }),
+              ...shares.parents.map(
+                ({ name, share }) => gt`${{ name }} ${{ share: Math.round(share * 100) }}%`,
               ),
               shares.partial
-                ? gt("other {share}% (partial)", { share: Math.round(shares.other * 100) })
-                : gt("other {share}%", { share: Math.round(shares.other * 100) }),
+                ? gt`other ${{ share: Math.round(shares.other * 100) }}% (partial)`
+                : gt`other ${{ share: Math.round(shares.other * 100) }}%`,
             ].join(" · ")}
           </p>
           <p className="text-muted-foreground">
-            {gt("Shares by API-equivalent cost since yesterday.")}
+            {gt`Shares by API-equivalent cost since yesterday.`}
           </p>
         </>
       )}
@@ -313,7 +288,7 @@ function UsageSinceYesterday({
       )}
       {!shares && models.length === 0 && (
         <p className="text-muted-foreground">
-          {usage.isPending ? gt("Reading usage…") : gt("No priced usage available.")}
+          {usage.isPending ? gt`Reading usage…` : gt`No priced usage available.`}
         </p>
       )}
       {plan.id === "claude" &&
@@ -323,17 +298,8 @@ function UsageSinceYesterday({
         (outlook.status === "leftover" || outlook.status === "runsOut") && (
           <p>
             {outlook.status === "leftover"
-              ? gt("{first} + {second}: about {rate}% a day, covered until reset.", {
-                  first: first.name,
-                  second: second.name,
-                  rate: (pairShare * outlook.perDay).toFixed(1),
-                })
-              : gt("{first} + {second}: about {rate}% a day, about {hours} more hours.", {
-                  first: first.name,
-                  second: second.name,
-                  rate: (pairShare * outlook.perDay).toFixed(1),
-                  hours: Math.round(outlook.hoursLeft),
-                })}
+              ? gt`${{ first: first.name }} + ${{ second: second.name }}: about ${{ rate: (pairShare * outlook.perDay).toFixed(1) }}% a day, covered until reset.`
+              : gt`${{ first: first.name }} + ${{ second: second.name }}: about ${{ rate: (pairShare * outlook.perDay).toFixed(1) }}% a day, about ${{ hours: Math.round(outlook.hoursLeft) }} more hours.`}
           </p>
         )}
     </div>
@@ -400,20 +366,14 @@ function PlanCard({
         <>
           <p>
             <span className="text-2xl font-semibold tabular-nums">
-              {gt("{percent}% left", {
-                percent:
-                  plan.id === "gemini" ? Number(remaining.toFixed(1)) : Math.round(remaining),
-              })}
+              {gt`${{ percent: plan.id === "gemini" ? Number(remaining.toFixed(1)) : Math.round(remaining) }}% left`}
             </span>{" "}
-            <span className="text-xs text-muted-foreground">{gt("of the week")}</span>
+            <span className="text-xs text-muted-foreground">{gt`of the week`}</span>
           </p>
           <p className="text-xs text-muted-foreground">
             {outlook.reset > now
-              ? gt("Resets {time} · in {countdown}", {
-                  time: planQuotaTime(outlook.reset, now),
-                  countdown: quotaDuration(outlook.reset - now),
-                })
-              : gt("Reset was due {time}", { time: planQuotaTime(outlook.reset, now) })}
+              ? gt`Resets ${{ time: planQuotaTime(outlook.reset, now) }} · in ${{ countdown: quotaDuration(outlook.reset - now) }}`
+              : gt`Reset was due ${{ time: planQuotaTime(outlook.reset, now) }}`}
           </p>
         </>
       )}
@@ -433,47 +393,40 @@ function PlanCard({
         className="rounded px-1 py-1 text-xs underline @min-[620px]/plans:hidden"
         onClick={() => setExpanded(!expanded)}
       >
-        {gt("Details")}
+        {gt`Details`}
       </button>
       <div className={expanded ? "block" : "hidden @min-[620px]/plans:block"}>
         {(otherWindows.length > 0 || codexSession) && (
           <div className="mt-3 space-y-1 border-t pt-2 text-xs">
-            <h4 className="font-medium">{gt("Other limits")}</h4>
+            <h4 className="font-medium">{gt`Other limits`}</h4>
             {otherWindows.map(
               ({ id, label, reading }) =>
                 reading.status !== "stale" &&
                 "remaining" in reading && (
                   <p key={id} className="tabular-nums">
-                    {gt("{label}: {remaining}% left", {
-                      label,
-                      remaining: Math.round(reading.remaining),
-                    })}{" "}
-                    ·{" "}
+                    {gt`${{ label }}: ${{ remaining: Math.round(reading.remaining) }}% left`} ·{" "}
                     {reading.status === "leftover"
-                      ? gt("about {unused}% unused", { unused: Math.floor(reading.unused) })
-                      : gt("resets {time}", { time: planQuotaTime(reading.reset, now) })}
+                      ? gt`about ${{ unused: Math.floor(reading.unused) }}% unused`
+                      : gt`resets ${{ time: planQuotaTime(reading.reset, now) }}`}
                   </p>
                 ),
             )}
             {codexSession && (
               <p>
-                {gt("{label}: {remaining}% left", {
-                  label: codexSession.label,
-                  remaining: Math.round(remainingPercent(codexSession)),
-                })}
+                {gt`${{ label: codexSession.label }}: ${{ remaining: Math.round(remainingPercent(codexSession)) }}% left`}
                 {codexSession.resetsAt &&
-                  ` · ${gt("resets {time}", { time: planQuotaTime(Date.parse(codexSession.resetsAt), now) })}`}
+                  ` · ${gt`resets ${{ time: planQuotaTime(Date.parse(codexSession.resetsAt), now) }}`}`}
               </p>
             )}
           </div>
         )}
         {credits && hasCredits && (
           <div className="mt-3 space-y-1 border-t pt-2 text-xs">
-            <h4 className="font-medium">{gt("Banked resets")}</h4>
+            <h4 className="font-medium">{gt`Banked resets`}</h4>
             <p className="tabular-nums">
               {credits.availableCount}
               {credits.nextExpiresAt &&
-                ` · ${gt("first expires {time}", { time: planQuotaTime(Date.parse(credits.nextExpiresAt), now) })}`}
+                ` · ${gt`first expires ${{ time: planQuotaTime(Date.parse(credits.nextExpiresAt), now) }}`}`}
             </p>
           </div>
         )}
@@ -526,32 +479,20 @@ export function PlanOutlook({
     >
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="plans-title" className="text-sm font-medium">
-          {gt("Plans")}
+          {gt`Plans`}
         </h2>
         {lastReading > 0 && (
           <p className="text-xs text-muted-foreground">
-            {gt("Read {time} · refreshes every 5 min", { time: planQuotaTime(lastReading, now) })}
+            {gt`Read ${{ time: planQuotaTime(lastReading, now) }} · refreshes every 5 min`}
           </p>
         )}
       </header>
       {callout && (
         <p className="rounded-lg border border-border px-3 py-2 text-sm">
-          {gt("{plan} runs out about {time}, {gap} before its reset.", {
-            plan: callout.short.plan.short,
-            time: planRunOutTime(callout.short.outlook.runsOutAt, now),
-            gap: quotaDuration(callout.short.outlook.gap),
-          })}{" "}
+          {gt`${{ plan: callout.short.plan.short }} runs out about ${{ time: planRunOutTime(callout.short.outlook.runsOutAt, now) }}, ${{ gap: quotaDuration(callout.short.outlook.gap) }} before its reset.`}{" "}
           {callout.spare
-            ? gt(
-                "{to} will leave about {unused}% unused when it resets {time}. Move {from} work to {to} until then.",
-                {
-                  from: callout.short.plan.short,
-                  to: callout.spare.plan.short,
-                  unused: Math.floor(callout.spare.outlook.unused),
-                  time: planQuotaTime(callout.spare.outlook.reset, now),
-                },
-              )
-            : gt("No plan has spare room this week.")}
+            ? gt`${{ to: callout.spare.plan.short }} will leave about ${{ unused: Math.floor(callout.spare.outlook.unused) }}% unused when it resets ${{ time: planQuotaTime(callout.spare.outlook.reset, now) }}. Move ${{ from: callout.short.plan.short }} work to ${{ to: callout.spare.plan.short }} until then.`
+            : gt`No plan has spare room this week.`}
         </p>
       )}
       <div className="grid gap-3 @min-[620px]/plans:[grid-template-columns:repeat(auto-fit,minmax(18rem,1fr))]">

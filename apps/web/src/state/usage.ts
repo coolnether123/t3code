@@ -490,6 +490,7 @@ export function useUsage(
       environment.summary === null && environment.isPending && environment.error === null,
   ).length;
 
+  const isPending = answeredCount === 0 && stillReporting > 0;
   const [lastAnswered, setLastAnswered] = useState<{
     readonly window: UsageSummaryInput;
     readonly merged: MergedUsage;
@@ -522,16 +523,15 @@ export function useUsage(
   }
   return {
     merged,
-    shown:
-      answeredCount > 0
-        ? { window: input, merged, environments: selectedEnvironments }
-        : lastAnswered?.selectionKey === selectionKey &&
-            lastAnswered.hiddenProviderKey === hiddenProviderKey
-          ? lastAnswered
-          : null,
+    shown: !isPending
+      ? { window: input, merged, environments: selectedEnvironments }
+      : lastAnswered?.selectionKey === selectionKey &&
+          lastAnswered.hiddenProviderKey === hiddenProviderKey
+        ? lastAnswered
+        : null,
     environments,
     selectedEnvironments,
-    isPending: answeredCount === 0 && stillReporting > 0,
+    isPending,
     isPartial: answeredCount > 0 && stillReporting > 0,
     refresh,
   };

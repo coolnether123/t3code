@@ -53,12 +53,14 @@ export function OtisTranscriptView({ nodeId }: { nodeId: string }) {
     node ?? [historicalNode, lastNode].find((candidate) => candidate?.id === nodeId);
   const chat = shownNode?.chat;
   const canReply =
-    node?.kind === "run" && node.chat?.host === "otis" && node.can.includes("message");
+    (node?.kind === "run" || node?.kind === "lane") &&
+    node.chat?.host === "otis" &&
+    node.can.includes("message");
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
       <WorkspacePageHeader electron={isElectron} className="border-b">
         <h1 className="min-w-0 truncate text-sm font-medium">
-          {shownNode?.title ?? gt("Chat transcript")}
+          {shownNode?.title ?? gt`Chat transcript`}
         </h1>
         {chat?.host === "t3" && (
           <Link
@@ -67,11 +69,11 @@ export function OtisTranscriptView({ nodeId }: { nodeId: string }) {
               scopeThreadRef(EnvId.make(chat.environmentId), ThreadId.make(chat.threadId)),
             )}
           >
-            {gt("Open chat")}
+            {gt`Open chat`}
           </Link>
         )}
         {!canReply && (
-          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{gt("Read only")}</span>
+          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{gt`Read only`}</span>
         )}
       </WorkspacePageHeader>
       {environmentId && (
@@ -93,13 +95,19 @@ export function OtisTranscriptView({ nodeId }: { nodeId: string }) {
         />
       )}
       {environmentId && canReply && (
-        <WorkerReply key={nodeId} environmentId={environmentId} nodeId={nodeId} />
+        <TranscriptReply key={nodeId} environmentId={environmentId} nodeId={nodeId} />
       )}
     </SidebarInset>
   );
 }
 
-function WorkerReply({ environmentId, nodeId }: { environmentId: EnvironmentId; nodeId: string }) {
+function TranscriptReply({
+  environmentId,
+  nodeId,
+}: {
+  environmentId: EnvironmentId;
+  nodeId: string;
+}) {
   const gt = useGT();
   const [draft, setDraft] = useState("");
   const [result, setResult] = useState("");
@@ -123,9 +131,11 @@ function WorkerReply({ environmentId, nodeId }: { environmentId: EnvironmentId; 
       if (!("accepted" in receipt) || !receipt.accepted) throw new Error();
       attempt.current = null;
       setDraft("");
-      setResult(gt("Message accepted."));
+      setResult(
+        receipt.delivery === "queued" ? gt`Message queued for the parent.` : gt`Message accepted.`,
+      );
     } catch {
-      setResult(gt("Otis could not confirm delivery. You can retry this message."));
+      setResult(gt`Otis could not confirm delivery. You can retry this message.`);
     } finally {
       setSending(false);
     }
@@ -136,7 +146,7 @@ function WorkerReply({ environmentId, nodeId }: { environmentId: EnvironmentId; 
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 py-3 sm:px-6">
         <div className="flex items-end gap-2">
           <textarea
-            aria-label={gt("Message this worker")}
+            aria-label={gt`Message`}
             className="min-w-0 flex-1 resize-y rounded-md border bg-background px-3 py-2 text-sm"
             disabled={sending}
             maxLength={8192}
@@ -145,7 +155,7 @@ function WorkerReply({ environmentId, nodeId }: { environmentId: EnvironmentId; 
             onChange={(event) => setDraft(event.target.value)}
           />
           <Button type="submit" disabled={sending || !draft.trim()}>
-            {gt("Send")}
+            {gt`Send`}
           </Button>
         </div>
         {result && (
@@ -215,9 +225,7 @@ function Transcript({
         if (!signal.aborted) setError(null);
       } catch (cause) {
         if (!signal.aborted)
-          setError(
-            cause instanceof Error ? cause.message : gt("Otis did not return a transcript."),
-          );
+          setError(cause instanceof Error ? cause.message : gt`Otis did not return a transcript.`);
       }
     }
     void follow();
@@ -245,7 +253,7 @@ function Transcript({
       setError(null);
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : gt("Otis did not return the earlier messages."),
+        cause instanceof Error ? cause.message : gt`Otis did not return the earlier messages.`,
       );
     } finally {
       setLoadingOlder(false);
@@ -269,27 +277,27 @@ function Transcript({
               disabled={loadingOlder}
               onClick={() => void older()}
             >
-              {gt("Load earlier messages")}
+              {gt`Load earlier messages`}
             </Button>
           </div>
         )}
-        {items === null && !error && <p role="status">{gt("Loading transcript…")}</p>}
-        {items?.length === 0 && !error && <p role="status">{gt("No messages yet.")}</p>}
+        {items === null && !error && <p role="status">{gt`Loading transcript…`}</p>}
+        {items?.length === 0 && !error && <p role="status">{gt`No messages yet.`}</p>}
         {items?.map((item) =>
           item.tool ? (
             <p key={item.seq} className="text-xs text-muted-foreground">
-              {gt("Called {name}", { name: item.tool.name })}
+              {gt`Called ${{ name: item.tool.name }}`}
             </p>
           ) : (
             <article key={item.seq} className="rounded-lg border px-4 py-3">
               <h2 className="mb-1 text-xs font-medium text-muted-foreground">
                 {item.from === "parent"
-                  ? gt("Parent")
+                  ? gt`Parent`
                   : item.role === "user"
-                    ? gt("You")
+                    ? gt`You`
                     : item.role === "assistant"
-                      ? gt("Assistant")
-                      : gt("System")}
+                      ? gt`Assistant`
+                      : gt`System`}
               </h2>
               <p className="text-sm wrap-anywhere whitespace-pre-wrap">
                 {item.text}
@@ -301,14 +309,14 @@ function Transcript({
         {error && (
           <div className="flex items-center gap-2">
             <p role="status">
-              {gt("Could not load the transcript.")} {error}
+              {gt`Could not load the transcript.`} {error}
             </p>
             <Button variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>
-              {gt("Retry")}
+              {gt`Retry`}
             </Button>
             {chooseChat && (
               <Button variant="outline" size="sm" onClick={chooseChat}>
-                {gt("Open chat")}
+                {gt`Open chat`}
               </Button>
             )}
           </div>

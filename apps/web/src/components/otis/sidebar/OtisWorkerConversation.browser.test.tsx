@@ -33,11 +33,15 @@ import fixture from "../../../../../../apps/server/src/otis/fixtures/tree-stream
 import { OtisTreeBatch } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
-it("opens a managed worker directly and replies in its live transcript", async () => {
+it("replies to a managed worker and queues a message for its native parent", async () => {
   await page.viewport(1280, 844);
   const decode = Schema.decodeUnknownSync(Schema.fromJsonString(OtisTreeBatch));
   const [roots, children] = fixture.split("\n");
-  const nodes = [...decode(roots!).nodes, ...decode(children!).nodes];
+  const nodes: OtisNode[] = [...decode(roots!).nodes, ...decode(children!).nodes].map((node) =>
+    node.id === "lane:otis-1"
+      ? { ...node, chat: { host: "otis", threadId: "native-parent-thread" } }
+      : node,
+  );
   const b = nodes.find((node) => node.kind === "run")!;
   const worker: OtisNode = {
     ...b,
@@ -74,7 +78,13 @@ it("opens a managed worker directly and replies in its live transcript", async (
         })
       : Stream.fromReadableStream({ evaluate: () => frames.readable, onError: String }),
   );
-  const act = vi.fn((_input: OtisAction) => Effect.succeed({ accepted: true }));
+  const act = vi.fn((input: OtisAction) =>
+    Effect.succeed(
+      "nodeId" in input && input.nodeId === "lane:otis-1"
+        ? { accepted: true, delivery: "queued" as const }
+        : { accepted: true },
+    ),
+  );
   using _act = answerRpc("otis.act", act);
   using _tail = answerRpc("otis.nodeTail", ({ nodeId, after }: OtisTailInput) =>
     Effect.succeed({
@@ -121,7 +131,7 @@ it("opens a managed worker directly and replies in its live transcript", async (
   await parent.click();
   await page.getByText(worker.title, { exact: true }).click();
   await expect.element(page.getByText("I have the release.")).toBeVisible();
-  await page.getByRole("textbox", { name: "Message this worker" }).fill("Check the receipt.");
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill("Check the receipt.");
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect.element(page.getByText("Message accepted.")).toBeVisible();
   expect(act).toHaveBeenCalledExactlyOnceWith({
@@ -136,11 +146,22 @@ it("opens a managed worker directly and replies in its live transcript", async (
     nodes: [{ ...worker, tailSeq: 20, rev: worker.rev + 1 }],
   });
   await expect.element(page.getByText("I checked the receipt.")).toBeVisible();
+  await page.getByText("Otis #1", { exact: true }).click();
+  await expect.element(page.getByRole("heading", { name: "Otis #1" })).toBeVisible();
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill("Queue this update.");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.element(page.getByText("Message queued for the parent.")).toBeVisible();
+  expect(act).toHaveBeenLastCalledWith({
+    type: "message",
+    nodeId: "lane:otis-1",
+    text: "Queue this update.",
+    requestId: expect.any(String),
+  });
   await page.getByText(pastWorker.title, { exact: true }).click();
   await expect.element(page.getByRole("heading", { name: pastWorker.title })).toBeVisible();
   await expect.element(page.getByText("I have the release.")).toBeVisible();
   await expect
-    .element(page.getByRole("textbox", { name: "Message this worker" }))
+    .element(page.getByRole("textbox", { name: "Message", exact: true }))
     .not.toBeInTheDocument();
   await expect.element(page.getByText(unassigned.title)).not.toBeInTheDocument();
   await page.getByRole("button", { name: /Other chats/ }).click();

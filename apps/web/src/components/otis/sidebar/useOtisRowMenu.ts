@@ -129,20 +129,20 @@ export function useOtisRowMenu({
     );
     const canStopAll = running.length > 0 && running.every((child) => child.can.includes("stop"));
     const items: ContextMenuItem<MenuAction>[] = [];
-    if (node.chat) items.push({ id: "open", label: lane ? gt("Open chat") : gt("Open") });
+    if (node.chat) items.push({ id: "open", label: lane ? gt`Open chat` : gt`Open` });
     if (lane) {
       if (canWrite && failures.length)
-        items.push({ id: "seen-all", label: gt("Dismiss all failures") });
-      if (node.chat) items.push({ id: "copy-link", label: gt("Copy link") });
+        items.push({ id: "seen-all", label: gt`Dismiss all failures` });
+      if (node.chat) items.push({ id: "copy-link", label: gt`Copy link` });
       if (canWrite && canStopAll)
-        items.push({ id: "stop-all", label: gt("Stop all workers…"), destructive: true });
+        items.push({ id: "stop-all", label: gt`Stop all workers…`, destructive: true });
     } else {
-      if (node.kind === "run") items.push({ id: "copy-run", label: gt("Copy run ID") });
-      if (canWrite && canRetry) items.push({ id: "retry", label: gt("Retry") });
+      if (node.kind === "run") items.push({ id: "copy-run", label: gt`Copy run ID` });
+      if (canWrite && canRetry) items.push({ id: "retry", label: gt`Retry` });
       if (canWrite && node.state === "failed" && !node.seenAt)
-        items.push({ id: "seen", label: gt("Dismiss") });
+        items.push({ id: "seen", label: gt`Dismiss` });
       if (environmentId && node.can.includes("stop"))
-        items.push({ id: "stop", label: gt("Stop…"), destructive: true });
+        items.push({ id: "stop", label: gt`Stop…`, destructive: true });
     }
     if (!items.length) return;
     try {
@@ -172,10 +172,9 @@ export function useOtisRowMenu({
         const targets = action === "stop" ? [node] : running;
         const names = targets.map((target) => `• ${target.title}`).join("\n");
         const confirmed = await api.dialogs.confirm(
-          gt(
-            "Stop these worker runs? This interrupts their current work and keeps their chat history.\n\n{names}",
-            { names },
-          ),
+          gt`Stop these worker runs? This interrupts their current work and keeps their chat history.
+
+${{ names }}`,
           { variant: "destructive" },
         );
         if (confirmed) await runWorkerActions(environmentId, targets, "stop");
@@ -183,7 +182,7 @@ export function useOtisRowMenu({
     } catch (cause) {
       toastManager.add({
         type: "error",
-        title: gt("Could not complete the sidebar action"),
+        title: gt`Could not complete the sidebar action`,
         description: cause instanceof Error ? cause.message : undefined,
       });
     }

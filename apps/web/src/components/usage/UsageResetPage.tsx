@@ -100,10 +100,8 @@ function PendingHistoryStatus() {
   return (
     <p role="status" className="text-sm text-muted-foreground">
       {waitExceeded
-        ? gt(
-            "Saved readings are taking longer than expected. Check this computer's connection or reload the page.",
-          )
-        : gt("Reading saved limits…")}
+        ? gt`Saved readings are taking longer than expected. Check this computer's connection or reload the page.`
+        : gt`Reading saved limits…`}
     </p>
   );
 }
@@ -111,10 +109,7 @@ function PendingHistoryStatus() {
 /** Shown in place of the chart when the selected limit has no saved readings. */
 function LimitNotRecorded({ limit }: { readonly limit: LimitWindow }) {
   const gt = useGT();
-  const name = gt("{provider} {window} limit", {
-    provider: LIMIT_PROVIDER_NAMES[limit.provider],
-    window: limit.label.toLowerCase(),
-  });
+  const name = gt`${{ provider: LIMIT_PROVIDER_NAMES[limit.provider] }} ${{ window: limit.label.toLowerCase() }} limit`;
   return (
     <section className="rounded-lg border border-dashed border-border p-5" aria-label={name}>
       <h2 className="text-sm font-medium">
@@ -431,7 +426,7 @@ export function UsageResetPage() {
           };
     }))();
   const costScope =
-    selected.length === 0 ? gt("no computers") : selected.map((entry) => entry.label).join(", ");
+    selected.length === 0 ? gt`no computers` : selected.map((entry) => entry.label).join(", ");
   const currentValues = (() =>
     quotaValueSnapshots(
       source?.environmentId,
@@ -528,7 +523,7 @@ export function UsageResetPage() {
     if (refreshActive.current) return;
     refreshActive.current = true;
     setRefreshing(true);
-    setRefreshMessage(gt("Refreshing readings and API costs…"));
+    setRefreshMessage(gt`Refreshing readings and API costs…`);
     try {
       setRefreshMessage(
         await refreshCodexMonitor({
@@ -564,7 +559,7 @@ export function UsageResetPage() {
         }),
       );
     } catch {
-      setRefreshMessage(gt("Refresh did not finish. Check your connection and try again."));
+      setRefreshMessage(gt`Refresh did not finish. Check your connection and try again.`);
     }
     refreshActive.current = false;
     setRefreshing(false);
@@ -599,36 +594,23 @@ export function UsageResetPage() {
       environment.isPending &&
       environment.connection.phase === "reconnecting"
     ) {
-      return gt("{computer} is reconnecting. Limits appear when it is back.", {
-        computer: environment.label,
-      });
+      return gt`${{ computer: environment.label }} is reconnecting. Limits appear when it is back.`;
     }
     return null;
   })();
   const chartRef = useRef<HTMLDivElement>(null);
   const valueNote = current
     ? current.value.costObservedUntil
-      ? gt("API value is complete through {time}; newer transcript usage is still being read.", {
-          time: dateTime(current.value.costObservedUntil),
-        })
+      ? gt`API value is complete through ${{ time: dateTime(current.value.costObservedUntil) }}; newer transcript usage is still being read.`
       : current.value.historicalCalibration
-        ? gt(
-            "Remaining value is provisional, calibrated from {start} to {end} until this cycle has enough measured use.",
-            {
-              start: dateTime(current.value.historicalCalibration.since),
-              end: dateTime(current.value.historicalCalibration.until),
-            },
-          )
+        ? gt`Remaining value is provisional, calibrated from ${{ start: dateTime(current.value.historicalCalibration.since) }} to ${{ end: dateTime(current.value.historicalCalibration.until) }} until this cycle has enough measured use.`
         : current.period.usedPercentagePoints < 5 && current.value.remainingValueUsd === null
-          ? gt(
-              "{count} of 5 percentage points observed; more readings are needed to price what is left.",
-              { count: current.period.usedPercentagePoints },
-            )
+          ? gt`${{ count: current.period.usedPercentagePoints }} of 5 percentage points observed; more readings are needed to price what is left.`
           : current.value.reason
     : null;
 
   return (
-    <AppRouteModal label={gt("Limits")}>
+    <AppRouteModal label={gt`Limits`}>
       <header className="flex min-h-12 shrink-0 items-center border-b px-3 py-1.5 sm:ps-5 sm:pe-2">
         <div className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
           <Link
@@ -645,7 +627,7 @@ export function UsageResetPage() {
           </h1>
           <div className="order-last w-full sm:order-none sm:ms-2 sm:w-auto">
             <ToggleGroup
-              aria-label={gt("Providers")}
+              aria-label={gt`Providers`}
               variant="segmented"
               value={[view.provider]}
               onValueChange={(value) => {
@@ -692,8 +674,8 @@ export function UsageResetPage() {
               className="size-9"
               variant="ghost"
               size="icon-sm"
-              aria-label={gt("Refresh limits")}
-              title={gt("Refresh limits")}
+              aria-label={gt`Refresh limits`}
+              title={gt`Refresh limits`}
               aria-busy={refreshing}
               disabled={refreshing}
               onClick={() => void refreshMonitor()}
@@ -749,7 +731,7 @@ export function UsageResetPage() {
           ) : null}
           {view.provider !== "claude" ? (
             <section
-              aria-label={gt("Codex credit balance")}
+              aria-label={gt`Codex credit balance`}
               className="rounded-xl border border-border p-4 text-sm"
             >
               <p className="font-medium">
@@ -757,19 +739,16 @@ export function UsageResetPage() {
               </p>
               <p className="mt-1 text-xl tabular-nums">
                 {creditReading?.credits?.unlimited
-                  ? gt("Unlimited")
+                  ? gt`Unlimited`
                   : creditBalance != null
                     ? formatCredits(Number(creditBalance))
-                    : gt("No credit reading yet")}
+                    : gt`No credit reading yet`}
               </p>
               {creditReading ? (
                 <p className="mt-1 text-xs text-muted-foreground">
                   {creditChange !== null && previousCreditReading
-                    ? gt("{change} credits since {date}. ", {
-                        change: (creditChange > 0 ? "+" : "") + formatCredits(creditChange),
-                        date: dateTime(previousCreditReading.observedAt),
-                      })
-                    : gt("Change available after two balance readings. ")}
+                    ? gt`${{ change: (creditChange > 0 ? "+" : "") + formatCredits(creditChange) }} credits since ${{ date: dateTime(previousCreditReading.observedAt) }}. `
+                    : gt`Change available after two balance readings. `}
                   <T>
                     Last reading <Var>{dateTime(creditReading.observedAt)}</Var>.
                   </T>
@@ -792,7 +771,7 @@ export function UsageResetPage() {
                 selectedCycle={selectedCycle}
                 onCycleChange={setSelectedCycle}
                 windowMs={selectedWindow.windowMs}
-                title={gt("{window} limit", { window: selectedWindow.label })}
+                title={gt`${{ window: selectedWindow.label }} limit`}
                 providerName={LIMIT_PROVIDER_NAMES[quotaProvider]}
                 {...(quotaProvider === "codex" ? { news } : {})}
                 manualResets={
@@ -831,7 +810,7 @@ export function UsageResetPage() {
                         </dt>
                         <dd className="tabular-nums">
                           {current.value.costUsd === null
-                            ? gt("Pending")
+                            ? gt`Pending`
                             : formatUsd(current.value.costUsd)}
                         </dd>
                       </TooltipTrigger>
@@ -857,7 +836,7 @@ export function UsageResetPage() {
                         </dt>
                         <dd className="tabular-nums">
                           {current.value.remainingValueUsd === null
-                            ? gt("Learning")
+                            ? gt`Learning`
                             : `≈ ${estimate(current.value.remainingValueUsd)}`}
                         </dd>
                       </TooltipTrigger>
@@ -889,10 +868,10 @@ export function UsageResetPage() {
             />
           ) : null}
           {historyAnswered && activeTab !== undefined ? (
-            <section aria-label={gt("Limit details")} className="min-w-0">
+            <section aria-label={gt`Limit details`} className="min-w-0">
               <div
                 role="tablist"
-                aria-label={gt("Limit details")}
+                aria-label={gt`Limit details`}
                 className="flex gap-5 overflow-x-auto border-b border-border"
               >
                 {tabs.map((tab) => (

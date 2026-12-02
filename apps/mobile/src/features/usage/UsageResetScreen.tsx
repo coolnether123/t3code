@@ -1,4 +1,4 @@
-import { T, useGT } from "gt-react-native";
+import { part, plural, T, useGT } from "gt-react-native";
 import {
   watchResetAnnouncements,
   type ResetNews,
@@ -178,7 +178,7 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
     if (refreshActive.current) return;
     refreshActive.current = true;
     setRefreshing(true);
-    setRefreshMessage(gt("Refreshing readings, API costs and public resets…"));
+    setRefreshMessage(gt`Refreshing readings, API costs and public resets…`);
     await refreshCodexMonitor({
       trackerId: tracker?.environmentId,
       refreshHistory: history.refresh,
@@ -200,7 +200,7 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
     })
       .then(setRefreshMessage)
       .catch(() => {
-        setRefreshMessage(gt("Refresh did not finish. Check your connection and try again."));
+        setRefreshMessage(gt`Refresh did not finish. Check your connection and try again.`);
       })
       .finally(() => {
         refreshActive.current = false;
@@ -211,7 +211,7 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
   const current = values.at(-1);
   return (
     <View className="flex-1 bg-sheet">
-      <NativeStackScreenOptions options={{ title: gt("Codex monitor") }} />
+      <NativeStackScreenOptions options={{ title: gt`Codex monitor` }} />
       <ScrollView
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={() => void refreshMonitor()} />
@@ -239,18 +239,18 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
           <Pressable
             className="min-h-11 justify-center"
             accessibilityRole="button"
-            accessibilityLabel={gt("Refresh Codex usage")}
+            accessibilityLabel={gt`Refresh Codex usage`}
             accessibilityState={{ busy: refreshing, disabled: refreshing }}
             disabled={refreshing}
             onPress={() => void refreshMonitor()}
           >
             <Text className="text-sm text-foreground">
-              {refreshing ? gt("Refreshing…") : gt("Refresh", { $context: "action" })}
+              {refreshing ? gt`Refreshing…` : gt({ context: "action" })`Refresh`}
             </Text>
           </Pressable>
         </View>
         <Text accessibilityLiveRegion="polite" className="text-xs text-foreground-muted">
-          {refreshMessage || gt("Refresh checks saved readings, API costs and reset news.")}
+          {refreshMessage || gt`Refresh checks saved readings, API costs and reset news.`}
         </Text>
         {history.isPending && !last ? (
           <Text className="text-sm text-foreground-muted">
@@ -263,7 +263,7 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
             entry.error ??
             saved?.message ??
             (entry.summary && saved === undefined
-              ? gt("Update this server to read quota history.")
+              ? gt`Update this server to read quota history.`
               : null);
           return message ? (
             <Text key={entry.environmentId} className="text-sm text-foreground-muted">
@@ -310,7 +310,7 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
                   </Text>
                   <Text className="text-2xl text-foreground">
                     {current.value.costUsd === null
-                      ? gt("Pending")
+                      ? gt`Pending`
                       : formatUsd(current.value.costUsd)}
                   </Text>
                 </View>
@@ -320,40 +320,25 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
                   </Text>
                   <Text className="text-2xl text-foreground">
                     {current.value.remainingValueUsd === null
-                      ? gt("Learning")
+                      ? gt`Learning`
                       : `≈ ${formatUsd(current.value.remainingValueUsd)}`}
                   </Text>
                 </View>
               </View>
               {current.value.costObservedUntil ? (
                 <Text className="text-xs text-foreground-muted">
-                  {gt(
-                    "Observed cost is complete through {date}; newer transcript usage is still being read.",
-                    { date: new Date(current.value.costObservedUntil).toLocaleString() },
-                  )}
+                  {gt`Observed cost is complete through ${{ date: new Date(current.value.costObservedUntil).toLocaleString() }}; newer transcript usage is still being read.`}
                 </Text>
               ) : null}
               {current.value.historicalCalibration ? (
                 <Text className="text-xs text-foreground-muted">
-                  {gt(
-                    "Remaining value is provisional, calibrated from {since} to {until}. Current-cycle calibration replaces it after enough measured usage.",
-                    {
-                      since: new Date(current.value.historicalCalibration.since).toLocaleString(),
-                      until: new Date(current.value.historicalCalibration.until).toLocaleString(),
-                    },
-                  )}
+                  {gt`Remaining value is provisional, calibrated from ${{ since: new Date(current.value.historicalCalibration.since).toLocaleString() }} to ${{ until: new Date(current.value.historicalCalibration.until).toLocaleString() }}. Current-cycle calibration replaces it after enough measured usage.`}
                 </Text>
               ) : null}
               {current.period.usedPercentagePoints < 5 &&
               current.value.remainingValueUsd === null ? (
                 <Text className="text-xs text-foreground-muted">
-                  {gt(
-                    "{points} of 5 percentage points observed. The {percent}% cycle total includes usage before monitoring and cannot price this shorter interval.",
-                    {
-                      points: current.period.usedPercentagePoints,
-                      percent: 100 - last.remainingPercent,
-                    },
-                  )}
+                  {gt`${{ points: current.period.usedPercentagePoints }} of 5 percentage points observed. The ${{ percent: 100 - last.remainingPercent }}% cycle total includes usage before monitoring and cannot price this shorter interval.`}
                 </Text>
               ) : null}
               {current.value.costUsd === null || current.period.usedPercentagePoints >= 5 ? (
@@ -361,9 +346,7 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
               ) : null}
               {current.value.cachedAt ? (
                 <Text className="text-xs text-foreground-muted">
-                  {gt("Last complete calculation: {date}.", {
-                    date: new Date(current.value.cachedAt).toLocaleString(),
-                  })}
+                  {gt`Last complete calculation: ${{ date: new Date(current.value.cachedAt).toLocaleString() }}.`}
                 </Text>
               ) : null}
               <Text className="text-xs text-foreground-muted">
@@ -376,10 +359,7 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
               </Text>
               {historicalPeriods.length < 2 ? (
                 <Text className="text-sm text-foreground-muted">
-                  {gt(
-                    "No reset observed since {date}. New resets will appear here with the usage left beforehand.",
-                    { date: new Date(samples[0]!.observedAt).toLocaleString() },
-                  )}
+                  {gt`No reset observed since ${{ date: new Date(samples[0]!.observedAt).toLocaleString() }}. New resets will appear here with the usage left beforehand.`}
                 </Text>
               ) : (
                 historicalPeriods
@@ -391,30 +371,20 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
                       <View key={period.id} className="gap-1">
                         <Text className="text-sm text-foreground">
                           {period.resetKind === "ambiguous"
-                            ? gt("Usage window changed · {percent}% left beforehand", {
-                                percent: period.last.remainingPercent,
-                              })
-                            : gt("Usage returned · {percent}% left beforehand", {
-                                percent: period.last.remainingPercent,
-                              })}
+                            ? gt`Usage window changed · ${{ percent: period.last.remainingPercent }}% left beforehand`
+                            : gt`Usage returned · ${{ percent: period.last.remainingPercent }}% left beforehand`}
                         </Text>
                         <Text className="text-xs text-foreground-muted">
-                          {gt("{start} to {end}", {
-                            start: new Date(period.last.observedAt).toLocaleString(),
-                            end: new Date(period.next!.observedAt).toLocaleString(),
-                          })}
+                          {gt`${{ start: new Date(period.last.observedAt).toLocaleString() }} to ${{ end: new Date(period.next!.observedAt).toLocaleString() }}`}
                         </Text>
                         <Text className="text-xs text-foreground-muted">
                           {value?.costUsd != null &&
                             (value.costObservedUntil
-                              ? gt("{cost} observed cost through {date} · ", {
-                                  cost: formatUsd(value.costUsd),
-                                  date: new Date(value.costObservedUntil).toLocaleString(),
-                                })
-                              : gt("{cost} observed cost · ", { cost: formatUsd(value.costUsd) }))}
+                              ? gt`${{ cost: formatUsd(value.costUsd) }} observed cost through ${{ date: new Date(value.costObservedUntil).toLocaleString() }} · `
+                              : gt`${{ cost: formatUsd(value.costUsd) }} observed cost · `)}
                           {value?.unusedValueUsd == null
-                            ? gt("Dollar estimate not established")
-                            : gt("≈ {value} unused", { value: formatUsd(value.unusedValueUsd) })}
+                            ? gt`Dollar estimate not established`
+                            : gt`≈ ${{ value: formatUsd(value.unusedValueUsd) }} unused`}
                         </Text>
                       </View>
                     );
@@ -428,19 +398,13 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
               onPress={() => setShowTracking(!showTracking)}
             >
               <Text className="text-sm text-foreground">
-                {gt("Tracking and computers {indicator}", { indicator: showTracking ? "−" : "+" })}
+                {gt`Tracking and computers ${{ indicator: showTracking ? "−" : "+" }}`}
               </Text>
             </Pressable>
             {showTracking ? (
               <View className="gap-3">
                 <Text className="text-xs text-foreground-muted">
-                  {gt(
-                    "Monitoring since {date}. {count, plural, one {{count} reading} other {{count} readings}}. Older history stays saved but is excluded after a day-long monitoring gap.",
-                    {
-                      date: new Date(samples[0]!.observedAt).toLocaleString(),
-                      count: samples.length,
-                    },
-                  )}
+                  {gt`Monitoring since ${{ date: new Date(samples[0]!.observedAt).toLocaleString() }}. ${plural({ count: samples.length }, { one: part`${{ count: samples.length }} reading`, other: part`${{ count: samples.length }} readings` })}. Older history stays saved but is excluded after a day-long monitoring gap.`}
                 </Text>
                 <Text className="text-xs text-foreground-muted">
                   <T>
@@ -461,9 +425,7 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
                     onPress={() => setTrackerId(entry.environmentId)}
                   >
                     <Text className="text-sm text-foreground">
-                      {entry === tracker
-                        ? gt("Selected: {name}", { name: entry.label })
-                        : entry.label}
+                      {entry === tracker ? gt`Selected: ${{ name: entry.label }}` : entry.label}
                     </Text>
                   </Pressable>
                 ))}
@@ -477,7 +439,7 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
                   >
                     <Text className="flex-1 text-sm text-foreground">{entry.label}</Text>
                     <Switch
-                      accessibilityLabel={gt("Include {name}", { name: entry.label })}
+                      accessibilityLabel={gt`Include ${{ name: entry.label }}`}
                       value={selectedIds === null || selectedIds.includes(entry.environmentId)}
                       onValueChange={(checked) => {
                         const ids = selectedIds ?? costs.environments.map((e) => e.environmentId);
@@ -525,10 +487,7 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
           </Text>
           {bankedAnnouncements.length > 0 ? (
             <Text className="text-xs text-foreground-muted">
-              {gt(
-                "{count, plural, one {{count} banked reset grant is} other {{count} banked reset grants are}} excluded from period boundaries because redemption is account-specific.",
-                { count: bankedAnnouncements.length },
-              )}
+              {gt`${plural({ count: bankedAnnouncements.length }, { one: part`${{ count: bankedAnnouncements.length }} banked reset grant is`, other: part`${{ count: bankedAnnouncements.length }} banked reset grants are` })} excluded from period boundaries because redemption is account-specific.`}
             </Text>
           ) : null}
           {publicCosts.environments.map((environment) => {
@@ -540,9 +499,7 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
               >
                 <Text className="flex-1 text-sm text-foreground">{environment.label}</Text>
                 <Switch
-                  accessibilityLabel={gt("Include {name} in public reset estimates", {
-                    name: environment.label,
-                  })}
+                  accessibilityLabel={gt`Include ${{ name: environment.label }} in public reset estimates`}
                   value={checked}
                   onValueChange={(enabled) => {
                     const ids = selectedIds ?? effectivePublicSelectedIds;
@@ -583,22 +540,18 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
                 <View key={row.interval.id} className="gap-1 border-t border-subtle pt-3">
                   <View className="flex-row justify-between gap-3">
                     <Text className="flex-1 text-sm text-foreground">
-                      {gt("Reset {date}", {
-                        date: new Date(row.endedBy.announcedAt).toLocaleString(),
-                      })}
+                      {gt`Reset ${{ date: new Date(row.endedBy.announcedAt).toLocaleString() }}`}
                     </Text>
                     <Text className="text-sm text-foreground">
-                      {row.costUsd === null ? gt("Unavailable") : formatUsd(row.costUsd)}
+                      {row.costUsd === null ? gt`Unavailable` : formatUsd(row.costUsd)}
                     </Text>
                   </View>
                   <Text className="text-xs text-foreground-muted">
-                    {gt("From {date}", {
-                      date: new Date(row.startedBy.announcedAt).toLocaleString(),
-                    })}
+                    {gt`From ${{ date: new Date(row.startedBy.announcedAt).toLocaleString() }}`}
                     {row.records > 0
-                      ? gt(" · {count} usage rows", { count: row.records.toLocaleString() })
+                      ? gt` · ${{ count: row.records.toLocaleString() }} usage rows`
                       : ""}
-                    {tokens > 0 ? gt(" · {tokens} tokens", { tokens: formatTokens(tokens) }) : ""}
+                    {tokens > 0 ? gt` · ${{ tokens: formatTokens(tokens) }} tokens` : ""}
                   </Text>
                   {row.reason ? (
                     <Text className="text-xs text-foreground-muted">{row.reason}</Text>
@@ -606,7 +559,7 @@ export function UsageResetScreen({ onBack }: { readonly onBack: () => void }) {
                   {row.models.map((model) => (
                     <Text key={model.model} className="text-xs text-foreground-muted">
                       {model.model}:{" "}
-                      {model.unpricedRecords > 0 ? gt("Unpriced") : formatUsd(model.costUsd)}
+                      {model.unpricedRecords > 0 ? gt`Unpriced` : formatUsd(model.costUsd)}
                     </Text>
                   ))}
                 </View>

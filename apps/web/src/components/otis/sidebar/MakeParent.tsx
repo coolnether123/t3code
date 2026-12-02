@@ -74,14 +74,14 @@ export function MakeParent({ environmentId, threadId }: Omit<PendingParent, "tit
       });
       setName(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : gt("Could not bind this parent."));
+      setError(cause instanceof Error ? cause.message : gt`Could not bind this parent.`);
       publish(pending.filter((value) => value !== row));
     }
   }
   return (
     <div className="relative shrink-0 text-xs">
       <button type="button" onClick={() => setName(name === null ? "" : null)}>
-        {gt("Make parent")}
+        {gt`Make parent`}
       </button>
       {name !== null && (
         <form
@@ -92,7 +92,7 @@ export function MakeParent({ environmentId, threadId }: Omit<PendingParent, "tit
           }}
         >
           <label>
-            {gt("Parent name")}
+            {gt`Parent name`}
             <input
               autoFocus
               required
@@ -104,7 +104,7 @@ export function MakeParent({ environmentId, threadId }: Omit<PendingParent, "tit
           </label>
           {error && <p role="alert">{error}</p>}
           <button type="submit" disabled={busy || !name.trim()}>
-            {busy ? gt("Connecting…") : gt("Make parent")}
+            {busy ? gt`Connecting…` : gt`Make parent`}
           </button>
         </form>
       )}
