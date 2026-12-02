@@ -198,7 +198,7 @@ describe("usage environment selection", () => {
     expect(fixture.latest.isPartial).toBe(false);
   });
 
-  it("shows the last answered usage until the next window answers, for the same selection", async () => {
+  it("keeps the previous usage window only while a new window is pending for the same selection", async () => {
     await using fixture = await setup();
     const selected = new Set([EnvironmentId.make("a")]);
     await fixture.rerender({ selected });
@@ -214,8 +214,8 @@ describe("usage environment selection", () => {
     testState.environments = [{ ...environment("a", null), isPending: false, error: "Offline" }];
     await fixture.rerender({ selected, window: nextWindow });
     expect(fixture.latest.isPending).toBe(false);
-    expect(fixture.latest.shown?.window).toBe(input);
-    expect(fixture.latest.shown?.merged.costUsd).toBe(10);
+    expect(fixture.latest.shown?.window).toBe(nextWindow);
+    expect(fixture.latest.shown?.merged.costUsd).toBe(0);
 
     testState.environments = [environment("a", 30)];
     await fixture.rerender({ selected, window: nextWindow });

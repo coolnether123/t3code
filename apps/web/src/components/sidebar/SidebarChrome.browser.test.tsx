@@ -28,6 +28,7 @@ vi.mock("../ui/sidebar", () => ({
   useSidebarMobile: () => ({ isMobile: true, setOpenMobile: state.setOpenMobile }),
 }));
 vi.mock("../ui/tooltip", () => ({
+  useTooltipHoldPositionOnExit: () => false,
   useTooltipScrollTracker: () => null,
   Tooltip: "div",
   TooltipPopup: "span",
