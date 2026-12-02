@@ -1,12 +1,12 @@
 # Deploy the December 2 PC update
 
-Source `19f9072f14e` includes upstream `b65250713f2` and the native-parent composer fix `2e7aca027dab`. It retains the parent sidebar and lanes, worker replies, usage pricing, phone controls and provider settings. Antigravity uses upstream's managed-runtime update reporting alongside the fork's quota history. Web and mobile use upstream's translation format.
+Source `e2dcb7e6d84` includes the native-parent composer fix `2e7aca027dab` and upstream `2321fcf5f52`, the tip of `pingdotgg/t3code` main at the 3:45 a.m. CST fetch on December 2. It retains the parent sidebar and lanes, worker replies, usage pricing, phone controls and provider settings. Antigravity uses upstream's managed-runtime update reporting alongside the fork's quota history. Web and mobile use upstream's translation format.
 
 ## Verification
 
 - The web and server production bundles built. On Node 24.19.0, the packaged server reopened an isolated environment and served its descriptor, root page and JavaScript. A schema-only copy of the PC database migrated from 110 to 125 and passed SQLite `quick_check`.
-- All 43 packages passed typechecking, then all 40 affected by the final upstream merge passed. The final feature run passed 118 tests with 16 skipped. Chromium exercised native parent and worker replies, the sidebar, Plans and usage reset.
-- The broad Windows run had 8,015 passes and 148 failures. Of those, 145 test cases also failed on unmodified upstream, one passed alone, and two fork fixtures passed after updates. The final incremental run had 1,699 passes and 14 failures. Thirteen also failed on unmodified upstream. The image-editor test passed alone.
+- All 43 packages passed typechecking, followed by successful 40- and 38-package checks on the two upstream updates. The final feature run passed 118 tests with 16 skipped. Chromium exercised native parent and worker replies, the sidebar, Plans and usage reset.
+- The broad Windows run had 8,015 passes and 148 failures. Of those, 145 test cases also failed on unmodified upstream, one passed alone, and two fork fixtures passed after updates. The next run had 1,699 passes and 14 failures. Thirteen also failed on unmodified upstream. The image-editor test passed alone. All 599 tests passed for the final 33-file update.
 
 ## Release steps
 
