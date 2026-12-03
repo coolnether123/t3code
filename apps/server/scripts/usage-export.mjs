@@ -8,7 +8,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeReadline from "node:readline";
+import * as NodeStreamPromises from "node:stream/promises";
 import * as NodeZlib from "node:zlib";
 
 const CODEX_FIELDS = {
@@ -93,20 +93,34 @@ export function projectText(provider, text) {
 
 /** Streams one transcript, so rollouts larger than a JavaScript string still export. */
 async function projectFile(provider, file, destination) {
-  const input = NodeFS.createReadStream(file);
-  const lines = NodeReadline.createInterface({
-    input: file.endsWith(".zst") ? input.pipe(NodeZlib.createZstdDecompress()) : input,
-    crlfDelay: Infinity,
-  });
   const output = await NodeFSP.open(destination, "w");
   let kept = 0;
   try {
-    for await (const line of lines) {
-      const projected = line.trim() === "" ? null : projectLine(provider, line);
-      if (projected === null) continue;
+    const decompress = file.endsWith(".zst") ? NodeZlib.createZstdDecompress() : null;
+    const input = NodeFS.createReadStream(file);
+    (decompress ?? input).setEncoding("utf8");
+
+    async function writeLine(line) {
+      const projected = projectLine(provider, line);
+      if (projected === null) return;
       await output.write(projected + "\n");
       kept += 1;
     }
+
+    // Pipeline reports a close without EOF and tears down both streams on error.
+    await NodeStreamPromises.pipeline(
+      input,
+      ...(decompress ? [decompress] : []),
+      async (chunks) => {
+        let pending = "";
+        for await (const chunk of chunks) {
+          const lines = (pending + chunk).split(/\r\n|\r|\n/);
+          pending = lines.pop();
+          for (const line of lines) await writeLine(line);
+        }
+        if (pending.length > 0) await writeLine(pending);
+      },
+    );
   } finally {
     await output.close();
   }
@@ -159,17 +173,23 @@ async function exportSource({ provider, folder, dir }, out, cutoffMs) {
       const signature = `${stat.size}:${stat.mtimeMs}`;
       manifest[relative] = signature;
       if (previous[relative] === signature) continue;
+      const destination = NodePath.join(target, relative);
+      const temporary = `${destination}.tmp`;
       try {
-        const destination = NodePath.join(target, relative);
         await NodeFSP.mkdir(NodePath.dirname(destination), { recursive: true });
-        counts.lines += await projectFile(provider, file, `${destination}.tmp`);
-        await NodeFSP.rename(`${destination}.tmp`, destination);
+        const kept = await projectFile(provider, file, temporary);
+        await NodeFSP.rename(temporary, destination);
+        counts.lines += kept;
         counts.written += 1;
       } catch (error) {
+        await NodeFSP.rm(temporary, { force: true }).catch(() => {});
         counts.failed += 1;
-        if (counts.failures.length < 5)
-          counts.failures.push(`${relative}: ${error?.code ?? error?.message}`);
-        delete manifest[relative];
+        if (counts.failures.length < 5) {
+          const label = file.endsWith(".zst") ? `${relative}.zst` : relative;
+          counts.failures.push(`${label}: ${error?.message ?? String(error)}`);
+        }
+        if (previous[relative] === undefined) delete manifest[relative];
+        else manifest[relative] = previous[relative];
       }
     }
   }
@@ -214,6 +234,8 @@ function parseArgs(argv) {
 if (process.argv.includes("--out")) {
   const { out, cutoffMs, sources } = parseArgs(process.argv.slice(2));
   for (const source of sources) {
-    console.error(JSON.stringify(await exportSource(source, out, cutoffMs)));
+    const summary = await exportSource(source, out, cutoffMs);
+    console.error(JSON.stringify(summary));
+    if (summary.failed > 0) process.exitCode = 1;
   }
 }
