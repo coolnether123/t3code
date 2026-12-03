@@ -315,6 +315,47 @@ files are counted once by content; separate branches remain separate chats.
 Imported product chats are API-equivalent estimates, not proof of API charges. Unknown experimental
 models remain unpriced when no documented paid equivalent exists.
 
+### Count other machines and accounts
+
+`<T3 home>/userdata/usage-imports.json` lists extra folders for Usage to read, and which account
+each belongs to. When any folder has an account, Usage adds **Cost by account** (or **Tokens by
+account**) to the share bars, and usage reports split provider and model rows by account.
+
+```json
+{
+  "version": 1,
+  "defaultAccount": "me",
+  "sources": [
+    {
+      "provider": "codex",
+      "path": "C:/Users/me/AppData/Local/Other/codex-home",
+      "account": "partner"
+    },
+    { "provider": "codex", "path": "D:/usage-imports/laptop/partner-codex", "account": "partner" },
+    { "provider": "claude", "path": "D:/usage-imports/laptop/partner-claude", "account": "partner" }
+  ]
+}
+```
+
+A `codex` path is a Codex home; its `sessions` and `archived_sessions` are both read. A `claude`
+path is a projects folder. `defaultAccount` labels this machine's own homes and any usage read
+outside a listed folder, such as Antigravity. A source without `account` uses `defaultAccount`.
+Listing one of this machine's own homes relabels it instead of counting it twice.
+
+For a machine this server cannot read, run `apps/server/scripts/usage-export.mjs` there with plain
+Node 22.15 or newer. It needs no model, network or dependencies:
+
+```sh
+node usage-export.mjs --out ~/.t3/usage-export   codex=partner-codex=~/.codex claude=partner-claude=~/.claude/projects
+```
+
+The export keeps only the lines and fields that Usage reads: ids, timestamps, model, service tier
+and token counts. Prompts, replies, tool output and Claude project folder names stay on that
+machine. Copy each output folder to this server, for example with `tar`, and list it above.
+Reruns rewrite only changed files and drop files whose source moved or was deleted. Usage
+de-duplicates copied, moved and forked rollouts across all folders the same way as local ones, so a
+rollout that appears on two machines counts once.
+
 ## Monitor subscription limits
 
 Open **Limits & resets** from Usage, or **Limits & resets →** below the Codex or Claude row, which

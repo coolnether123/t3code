@@ -11,6 +11,7 @@ import {
   USAGE_CONTRACT_VERSION,
   CodexSettings,
   ClaudeSettings,
+  type UsageBucket,
   type UsageProviderKind,
   type UsageRepeatedInputCoverageGap,
   type UsageRepeatedInputCatalogItem,
@@ -444,13 +445,42 @@ const RatesCacheFile = Schema.Struct({
 });
 const UsageImportsFile = Schema.Struct({
   version: Schema.Literal(1),
+  /** Labels this machine's own provider homes when the report splits usage by account. */
+  defaultAccount: Schema.optional(Schema.String),
   sources: Schema.Array(
     Schema.Struct({
-      provider: Schema.Literals(["chatgpt", "aistudio"]),
+      /** A codex path is a Codex home; its sessions and archived_sessions are read. */
+      provider: Schema.Literals(["chatgpt", "aistudio", "codex", "claude", "gemini"]),
       path: Schema.String,
+      account: Schema.optional(Schema.String),
     }),
   ),
 });
+type UsageDir = {
+  readonly provider: UsageProviderKind;
+  readonly dir: string;
+  readonly account?: string;
+};
+
+/**
+ * Adds the configured account of each bucket's source directory. Usage read
+ * from this machine outside a listed directory, such as Antigravity's local
+ * stores, takes the machine's default account.
+ */
+function labelBucketAccounts(
+  buckets: readonly UsageBucket[],
+  dirs: readonly UsageDir[],
+  defaultAccount: string | undefined,
+): readonly UsageBucket[] {
+  const accounts = new Map(dirs.flatMap(({ dir, account }) => (account ? [[dir, account]] : [])));
+  if (accounts.size === 0 && defaultAccount === undefined) return buckets;
+  return buckets.map((bucket) => {
+    const account =
+      (bucket.sourcePath === undefined ? undefined : accounts.get(bucket.sourcePath)) ??
+      defaultAccount;
+    return account === undefined ? bucket : { ...bucket, account };
+  });
+}
 const decodeRatesCache = Schema.decodeUnknownEffect(
   Schema.fromJsonString(RatesCacheFile as unknown as Schema.Codec<typeof RatesCacheFile.Type>),
 );
@@ -761,6 +791,8 @@ export const make = Effect.gen(function* () {
   );
 
   /** Resolves the transcript directory for each provider. */
+  // The last usage-imports.json default account; resolved with the transcript directories.
+  let defaultAccountLabel: string | undefined;
   const resolveTranscriptDirs = Effect.fn("UsageService.resolveTranscriptDirs")(function* (
     settings: ServerSettingsValue,
   ) {
@@ -832,7 +864,20 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => null),
     );
 
-    const directories = [
+    const defaultAccount = imports?.defaultAccount?.trim() || undefined;
+    defaultAccountLabel = defaultAccount;
+    const imported = (imports?.sources ?? [])
+      .filter((source) => source.path.trim().length > 0)
+      .flatMap((source) => {
+        const account = source.account?.trim() || defaultAccount;
+        const dir = path.resolve(source.path);
+        return (
+          source.provider === "codex"
+            ? [path.join(dir, "sessions"), path.join(dir, "archived_sessions")]
+            : [dir]
+        ).map((dir) => ({ provider: source.provider, dir, ...(account ? { account } : {}) }));
+      });
+    const directories: UsageDir[] = [
       ...[...new Set(claudeDirs)].map((dir) => ({ provider: "claude" as const, dir })),
       ...[...codexHomes].flatMap((codexHome) => [
         { provider: "codex" as const, dir: path.join(codexHome, "sessions") },
@@ -840,29 +885,39 @@ export const make = Effect.gen(function* () {
       ]),
       { provider: "gemini" as const, dir: path.join(geminiHome, "tmp") },
       { provider: "gemini" as const, dir: path.join(geminiHome, "antigravity", "brain") },
-
-      ...(imports?.sources ?? [])
-        .filter((source) => source.path.trim().length > 0)
-        .map((source) => ({ provider: source.provider, dir: path.resolve(source.path) })),
-    ];
-    const seen = new Set<string>();
-    const resolved = yield* Effect.forEach(directories, ({ provider, dir }) =>
-      fileSystem.realPath(dir).pipe(
-        Effect.orElseSucceed(() => dir),
-        Effect.map((dir) => ({ provider, dir })),
+    ].map((source) => (defaultAccount ? { ...source, account: defaultAccount } : source));
+    directories.push(...imported);
+    const resolved = yield* Effect.forEach(directories, (source) =>
+      fileSystem.realPath(source.dir).pipe(
+        Effect.orElseSucceed(() => source.dir),
+        Effect.map((dir) => ({ ...source, dir })),
       ),
     );
-    return resolved.filter(({ provider, dir }) => {
-      const key = provider + "\0" + dir;
-      if (seen.has(key)) return false;
+    // An import that names one of this machine's own homes relabels it rather than adding a copy.
+    const importedAccounts = new Map(
+      resolved
+        .slice(resolved.length - imported.length)
+        .flatMap(({ provider, dir, account }) =>
+          account === undefined ? [] : [[provider + "\0" + dir, account] as const],
+        ),
+    );
+    const seen = new Set<string>();
+    return resolved.flatMap((source): UsageDir[] => {
+      const key = source.provider + "\0" + source.dir;
+      if (seen.has(key)) return [];
       seen.add(key);
-      return true;
+      const account = importedAccounts.get(key) ?? source.account;
+      return [
+        account === undefined
+          ? { provider: source.provider, dir: source.dir }
+          : { ...source, account },
+      ];
     });
   });
 
   type UsageReadContext = {
     readonly settings: ServerSettingsValue;
-    readonly dirs: readonly { readonly provider: UsageProviderKind; readonly dir: string }[];
+    readonly dirs: readonly UsageDir[];
   };
 
   type UsageReadProgress = {
@@ -2262,7 +2317,9 @@ export const make = Effect.gen(function* () {
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
       untilDay: input.untilDay,
-      buckets: aggregated.buckets.filter((bucket) => supportsProvider(bucket.provider)),
+      buckets: labelBucketAccounts(aggregated.buckets, dirs, defaultAccountLabel).filter((bucket) =>
+        supportsProvider(bucket.provider),
+      ),
       sources: sources.filter((source) => supportsProvider(source.fingerprint.provider)),
       pricing: scanPricing,
       scanDurationMs: Math.max(0, finishedAtMs - startedAtMs),
@@ -2295,7 +2352,7 @@ export const make = Effect.gen(function* () {
   const partialSummaryAtDeadline = Effect.fn("UsageService.partialSummaryAtDeadline")(function* (
     input: UsageSummaryInput,
     startedAtMs: number,
-    dirs: readonly { readonly provider: UsageProviderKind; readonly dir: string }[],
+    dirs: readonly UsageDir[],
     progress: UsageReadProgress,
   ) {
     const finishedAtMs = yield* Clock.currentTimeMillis;
@@ -2353,7 +2410,9 @@ export const make = Effect.gen(function* () {
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
       untilDay: input.untilDay,
-      buckets: buckets.filter((bucket) => supportsProvider(bucket.provider)),
+      buckets: labelBucketAccounts(buckets, dirs, defaultAccountLabel).filter((bucket) =>
+        supportsProvider(bucket.provider),
+      ),
       sources: [...completedSources, ...unfinishedSources].filter((source) =>
         supportsProvider(source.fingerprint.provider),
       ),
@@ -2380,8 +2439,7 @@ export const make = Effect.gen(function* () {
       const modelFilter = canonicalModelFilter(requestedFilter);
       const input = modelFilter === undefined ? unfiltered : { ...unfiltered, modelFilter };
       const startedAtMs = yield* Clock.currentTimeMillis;
-      let resolvedDirs: readonly { readonly provider: UsageProviderKind; readonly dir: string }[] =
-        [];
+      let resolvedDirs: readonly UsageDir[] = [];
       let progress: UsageReadProgress = {
         sources: [],
         pendingSources: [],

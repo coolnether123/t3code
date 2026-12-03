@@ -94,6 +94,7 @@ import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
 import {
+  accountSegments,
   costTypeSegments,
   modelShare,
   sortModelsByTokens,
@@ -974,6 +975,13 @@ function UsageOverview({
               ) : null}
             </>
           )}
+          {merged.accounts.some((entry) => entry.account !== null) ? (
+            <UsageShareBar
+              label={metric === "tokens" ? "Tokens by account" : "Cost by account"}
+              segments={accountSegments(merged.accounts, metric, "Unlabeled")}
+              format={metric === "tokens" ? formatTokens : formatUsd}
+            />
+          ) : null}
         </section>
       ) : null}
 

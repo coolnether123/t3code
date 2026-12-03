@@ -1,6 +1,7 @@
 import type { UsageTokenTotals } from "@t3tools/contracts";
 import {
   isModelCostUnknown,
+  type AccountTotals,
   type CategoryCost,
   type ModelTotals,
   type SpeedCost,
@@ -64,6 +65,19 @@ export function tokenTypeSegments(
     { label: "Cache write", value: tokens.cacheCreationTokens, color: TYPE_COLORS.cacheWrite },
     { label: "Output", value: tokens.outputTokens, color: TYPE_COLORS.output },
   ];
+}
+
+/** Account labels come from the server's usage-imports.json and are shown as written. */
+export function accountSegments(
+  accounts: readonly AccountTotals[],
+  metric: "cost" | "tokens",
+  unlabeled: string,
+): readonly ShareSegment[] {
+  return accounts.map((entry, index) => ({
+    label: entry.account ?? unlabeled,
+    value: metric === "tokens" ? entry.totalTokens : entry.costUsd,
+    color: ink(Math.max(24, 100 - index * 22)),
+  }));
 }
 
 export function speedCostSegments(cost: SpeedCost): readonly ShareSegment[] {

@@ -25,6 +25,17 @@ export interface ProviderTotals {
   readonly tokenShare: number;
 }
 
+/** Usage per configured account; `account` is null for unlabeled sources. */
+export interface AccountTotals {
+  readonly account: string | null;
+  readonly costUsd: number;
+  readonly totalTokens: number;
+  readonly records: number;
+  readonly unpricedRecords: number;
+  readonly costShare: number;
+  readonly tokenShare: number;
+}
+
 export interface ModelTotals {
   readonly model: string;
   readonly provider: UsageProviderKind;
@@ -113,6 +124,7 @@ export interface MergedUsage {
   readonly records: number;
   readonly sessions: number;
   readonly providers: readonly ProviderTotals[];
+  readonly accounts: readonly AccountTotals[];
   readonly models: readonly ModelTotals[];
   readonly daily: readonly DailyTotals[];
   readonly hourly: readonly HourlyTotals[];
@@ -301,6 +313,7 @@ const EMPTY_MERGED: MergedUsage = {
   records: 0,
   sessions: 0,
   providers: [],
+  accounts: [],
   models: [],
   daily: [],
   hourly: [],
@@ -372,6 +385,10 @@ export function mergeUsage(
   const providerAccumulator = new Map<
     UsageProviderKind,
     { costUsd: number; totalTokens: number; records: number; sessions: number }
+  >();
+  const accountAccumulator = new Map<
+    string | null,
+    { costUsd: number; totalTokens: number; records: number; unpricedRecords: number }
   >();
   const modelAccumulator = new Map<
     string,
@@ -481,6 +498,18 @@ export function mergeUsage(
       provider.records += bucket.records;
       providerAccumulator.set(bucket.provider, provider);
 
+      const account = accountAccumulator.get(bucket.account ?? null) ?? {
+        costUsd: 0,
+        totalTokens: 0,
+        records: 0,
+        unpricedRecords: 0,
+      };
+      account.costUsd += bucket.costUsd;
+      account.totalTokens += tokens;
+      account.records += bucket.records;
+      account.unpricedRecords += bucket.unpricedRecords;
+      accountAccumulator.set(bucket.account ?? null, account);
+
       const modelKey = `${bucket.provider} ${bucket.model}`;
       const model = modelAccumulator.get(modelKey) ?? {
         provider: bucket.provider,
@@ -576,6 +605,15 @@ export function mergeUsage(
     }))
     .sort((a, b) => b.costUsd - a.costUsd);
 
+  const accounts: AccountTotals[] = [...accountAccumulator.entries()]
+    .map(([account, totals]) => ({
+      account,
+      ...totals,
+      costShare: costUsd === 0 ? 0 : totals.costUsd / costUsd,
+      tokenShare: totalTokens === 0 ? 0 : totals.totalTokens / totalTokens,
+    }))
+    .sort((a, b) => b.costUsd - a.costUsd || b.totalTokens - a.totalTokens);
+
   const models: ModelTotals[] = [...modelAccumulator.entries()]
     .map(([key, totals]) => ({
       model: key.slice(key.indexOf(" ") + 1),
@@ -616,6 +654,7 @@ export function mergeUsage(
     records,
     sessions,
     providers,
+    accounts,
     models,
     daily,
     hourly,
