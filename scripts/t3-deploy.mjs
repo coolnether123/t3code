@@ -18,11 +18,19 @@ function run(exe, args, input) {
       output += chunk;
     });
     child.on("error", reject);
-    child.on("exit", (code) =>
+    child.on("close", (code) =>
       code === 0 ? resolve(output) : reject(new Error(`Command failed with exit ${code}`)),
     );
     child.stdin.end(input);
   });
+}
+export function decodeAgentOutput(output) {
+  // The agent command writes its compact JSON reply after startup diagnostics.
+  try {
+    return JSON.parse(output.trimEnd().split(/\r?\n/).at(-1));
+  } catch {
+    throw new Error("Agent command did not return a JSON reply");
+  }
 }
 const readJson = (file) => JSON.parse(NodeFS.readFileSync(file, "utf8"));
 const writeJson = (file, value) => {
@@ -77,7 +85,7 @@ export function productionAdapter(config, io = {}) {
           config.baseDir,
         ],
         JSON.stringify(request),
-      ).then(JSON.parse));
+      ).then(decodeAgentOutput));
   const currentCli = (request) => cli(readReleaseState(config.releaseRoot).current, request);
   const owners =
     io.owners ??

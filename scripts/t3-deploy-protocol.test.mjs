@@ -1,7 +1,19 @@
 import { it } from "vite-plus/test";
 import * as NodeAssert from "node:assert/strict";
 import { decodeAgentRequest } from "../apps/server/src/cli/agentProtocol.ts";
-import { productionAdapter } from "./t3-deploy.mjs";
+import { decodeAgentOutput, productionAdapter } from "./t3-deploy.mjs";
+
+it("reads the agent reply after stdout startup diagnostics", () => {
+  const snapshot = { runtime: { pid: 42 }, threads: [] };
+  NodeAssert.deepEqual(
+    decodeAgentOutput(`[07:48:13.857] WARN: startup diagnostic\r\n${JSON.stringify(snapshot)}\r\n`),
+    snapshot,
+  );
+  NodeAssert.throws(
+    () => decodeAgentOutput("[07:48:13.857] WARN: no reply\n"),
+    /Agent command did not return a JSON reply/,
+  );
+});
 
 function fixture({ wrongReply = false, runtimePid = 42 } = {}) {
   const commands = [];
