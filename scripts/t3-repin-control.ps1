@@ -31,6 +31,23 @@ function Wait-T3Ports([bool]$Up) {
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Ports 3774 and 6803 did not reach requested state up=$Up"
 }
+function Wait-T3Http([string[]]$Urls, [int]$TimeoutSeconds = 330) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    do {
+        $unhealthy = @()
+        foreach ($url in $Urls) {
+            try {
+                $response = Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 10
+                if ($response.StatusCode -ne 200) { $unhealthy += $url }
+            } catch {
+                $unhealthy += $url
+            }
+        }
+        if (-not $unhealthy.Count) { return }
+        Start-Sleep -Seconds 2
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "T3 HTTP health timed out: $($unhealthy -join ', ')"
+}
 function Restart-T3Tasks {
     $startFailures = @()
     foreach ($name in $tasks) {
@@ -38,9 +55,7 @@ function Restart-T3Tasks {
     }
     if ($startFailures.Count) { throw "Task restart errors: $startFailures" }
     Wait-T3Ports $true
-    foreach ($url in $settings.healthUrls[0..1]) {
-        if ((Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 15).StatusCode -ne 200) { throw "Unhealthy T3 URL $url" }
-    }
+    Wait-T3Http $settings.healthUrls[0..1]
 }
 function Test-T3Idle {
     $operation = if ($DryRun) { 'idle-preview' } else { 'idle' }
