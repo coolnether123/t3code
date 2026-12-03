@@ -24,6 +24,8 @@ import type {
   UsageTokenTotals,
 } from "@t3tools/contracts";
 
+import { weeklyBeneficiaryTotals } from "@t3tools/shared/usageMerge";
+
 import { addTotals, EMPTY_TOTALS } from "./usageTranscripts.ts";
 
 const DEFAULT_PROVIDER_LIMIT = 16;
@@ -409,47 +411,73 @@ function compareRollups(
 
 /** Rows stay one per key when no source is labeled; a labeled account adds its own rows. */
 const withAccount = (account: string) => (account === "" ? {} : { account });
+const beneficiaryOf = (bucket: UsageBucket) => bucket.beneficiary ?? "unattributed";
 
 function modelRows(summary: UsageSummary): UsageReportModelRow[] {
   const rows = new Map<string, MutableRollup>();
   for (const bucket of summary.buckets)
-    addToMap(rows, `${bucket.provider}\u0000${bucket.model}\u0000${bucket.account ?? ""}`, bucket);
+    addToMap(
+      rows,
+      `${bucket.provider}\u0000${bucket.model}\u0000${bucket.account ?? ""}\u0000${beneficiaryOf(bucket)}`,
+      bucket,
+    );
   return [...rows.entries()]
     .map(([key, rollup]) => {
-      const [provider = "", model = "", account = ""] = key.split("\u0000");
+      const [provider = "", model = "", account = "", beneficiary = "unattributed"] =
+        key.split("\u0000");
       return {
         provider: provider as UsageProviderKind,
         model,
         ...withAccount(account),
+        beneficiary,
         ...toTotals(rollup),
       } as UsageReportModelRow;
     })
-    .sort((left, right) =>
-      compareRollups(
-        { key: `${left.provider}\u0000${left.model}\u0000${left.account ?? ""}`, rollup: left },
-        { key: `${right.provider}\u0000${right.model}\u0000${right.account ?? ""}`, rollup: right },
-      ),
+    .sort(
+      (left, right) =>
+        compareRollups(
+          {
+            key: `${left.provider}\u0000${left.model}\u0000${left.account ?? ""}`,
+            rollup: left,
+          },
+          {
+            key: `${right.provider}\u0000${right.model}\u0000${right.account ?? ""}`,
+            rollup: right,
+          },
+        ) || left.beneficiary.localeCompare(right.beneficiary),
     );
 }
 
 function providerRows(summary: UsageSummary) {
   const rows = new Map<string, MutableRollup>();
   for (const bucket of summary.buckets)
-    addToMap(rows, `${bucket.provider}\u0000${bucket.account ?? ""}`, bucket);
+    addToMap(
+      rows,
+      `${bucket.provider}\u0000${bucket.account ?? ""}\u0000${beneficiaryOf(bucket)}`,
+      bucket,
+    );
   return [...rows.entries()]
     .map(([key, rollup]) => {
-      const [provider = "", account = ""] = key.split("\u0000");
+      const [provider = "", account = "", beneficiary = "unattributed"] = key.split("\u0000");
       return {
         provider: provider as UsageProviderKind,
         ...withAccount(account),
+        beneficiary,
         ...toTotals(rollup),
       };
     })
-    .sort((left, right) =>
-      compareRollups(
-        { key: `${left.provider}\u0000${left.account ?? ""}`, rollup: left },
-        { key: `${right.provider}\u0000${right.account ?? ""}`, rollup: right },
-      ),
+    .sort(
+      (left, right) =>
+        compareRollups(
+          {
+            key: `${left.provider}\u0000${left.account ?? ""}`,
+            rollup: left,
+          },
+          {
+            key: `${right.provider}\u0000${right.account ?? ""}`,
+            rollup: right,
+          },
+        ) || left.beneficiary.localeCompare(right.beneficiary),
     );
 }
 
@@ -593,7 +621,12 @@ export function projectUsageReport(
         summary.sources.length === 0
           ? total.sessions
           : summary.sources.reduce((sum, source) => sum + source.distinctSessions, 0);
-      return { ...envelope, mode: "overview", totals: toTotals(total) };
+      return {
+        ...envelope,
+        mode: "overview",
+        totals: toTotals(total),
+        weeklyBeneficiaries: weeklyBeneficiaryTotals(summary.buckets),
+      };
     }
     case "providers": {
       const rows = providerRows(summary);

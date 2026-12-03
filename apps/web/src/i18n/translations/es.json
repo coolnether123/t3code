@@ -13498,5 +13498,9 @@
   "8afc255009e3f76b": "Stop these worker runs? This interrupts their current work and keeps their chat history.\n\n{names}",
   "dfd222c4d58e39f5": "Could not complete the sidebar action",
   "987dc6b9898eff50": "Ejecución del flujo de trabajo",
-  "cc33fdbe7deb587e": "Selecciona primero una ejecución"
+  "cc33fdbe7deb587e": "Selecciona primero una ejecución",
+  "fcc9eb8f7cc28fe1": "Sin atribuir",
+  "adb923bfa7d7bb39": "Uso semanal por beneficiario",
+  "be0924ec906b3351": "Semana del",
+  "4d7921470f7d97fb": "Beneficiario"
 }

@@ -1006,6 +1006,44 @@ function UsageOverview({
         </section>
       ) : null}
 
+      {merged.weeklyBeneficiaries.length ? (
+        <section className="flex flex-col gap-3">
+          <h2 className="text-sm font-medium text-foreground">
+            <T>Weekly usage by beneficiary</T>
+          </h2>
+          <table className="w-full text-sm">
+            <thead className="text-left text-muted-foreground">
+              <tr>
+                <th scope="col" className="pb-2">
+                  <T>Week of</T>
+                </th>
+                <th scope="col" className="pb-2">
+                  <T>Beneficiary</T>
+                </th>
+                <th scope="col" className="pb-2 text-right">
+                  {metric === "tokens" ? gt("Tokens") : gt("Cost")}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {merged.weeklyBeneficiaries.map((row) => (
+                <tr key={JSON.stringify([row.weekStart, row.beneficiary])} className="border-t">
+                  <td className="py-2">{formatDayShort(row.weekStart, locale)}</td>
+                  <td className="py-2">
+                    {row.beneficiary === "unattributed" ? gt("Unattributed") : row.beneficiary}
+                  </td>
+                  <td className="py-2 text-right tabular-nums">
+                    {metric === "tokens"
+                      ? formatTokens(row.totalTokens)
+                      : formatUsd(row.costUsd, locale)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
+
       <section className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-sm font-medium text-foreground">

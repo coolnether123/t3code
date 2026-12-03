@@ -15,6 +15,20 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
 - **Custom data directories**: Honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `ANTIGRAVITY_DATA_DIR`, and `XDG_DATA_HOME` (Muse). Use absolute or `~/` paths. Set `T3CODE_HOST_ID` to pin a container's host identity.
 - **Exclusions**: Codex and Claude Code 2.0.63+ text-generation runs (titles, commits, PR text, review guides) are not included.
 
+## Beneficiary totals
+
+The web Usage page shows weekly beneficiary totals for the selected date range.
+Weeks start Monday in the report's time zone. The account totals show who pays.
+Provider and model reports retain the beneficiary alongside the account.
+
+A server can read `<t3-home>/userdata/usage-beneficiaries.json` with
+`version: 1`, `sessions` entries (`provider`, `sessionId`, `beneficiary`), and
+`sources` entries (`provider`, scan directory `path`, `beneficiary`). For
+Codex, the scan directories are `sessions` and `archived_sessions`. A session
+match takes precedence over its source directory. An optional
+`defaultLocalBeneficiary` covers built-in local sources. Unmatched usage appears
+as **Unattributed**.
+
 ## Custom model prices and filtering
 
 - **Custom prices & model mapping**: Open the environment dropdown on **Usage → Model prices** (or click **Set price** on an unpriced model) to set USD per million input/output/cache tokens, or set **Map to** to merge a preview/alias model ID into a target model's totals.

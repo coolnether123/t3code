@@ -1,3 +1,4 @@
+import * as NodeCrypto from "node:crypto";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
@@ -11,7 +12,7 @@ import {
   CodexSettings,
   ClaudeSettings,
   type UsageBucket,
-  type UsageProviderKind,
+  UsageProviderKind,
   type UsageRepeatedInputCoverageGap,
   type UsageRepeatedInputCatalogItem,
   type UsageRepeatedInputSummary,
@@ -461,11 +462,40 @@ const UsageImportsFile = Schema.Struct({
   ),
 });
 
+const UsageBeneficiaryLabel = Schema.String.check(Schema.isPattern(/^[^\x00-\x1f]{1,128}$/));
+const UsageBeneficiariesFile = Schema.Struct({
+  version: Schema.Literal(1),
+  defaultLocalBeneficiary: Schema.optional(UsageBeneficiaryLabel),
+  sources: Schema.Array(
+    Schema.Struct({
+      provider: UsageProviderKind,
+      path: Schema.String,
+      beneficiary: UsageBeneficiaryLabel,
+    }),
+  ),
+  sessions: Schema.Array(
+    Schema.Struct({
+      provider: UsageProviderKind,
+      sessionId: Schema.String,
+      beneficiary: UsageBeneficiaryLabel,
+    }),
+  ),
+});
+const decodeUsageBeneficiaries = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(UsageBeneficiariesFile),
+);
+
 type UsageDir = {
   readonly provider: UsageProviderKind;
   readonly dir: string;
   readonly account?: string;
+  readonly beneficiary?: string;
 };
+
+function recordBeneficiary(map: Map<string, string>, key: string, label: string) {
+  const previous = map.get(key);
+  map.set(key, previous === undefined || previous === label ? label : "unattributed");
+}
 
 /**
  * Adds the configured account of each bucket's source directory. Usage read
@@ -852,6 +882,8 @@ export const make = Effect.gen(function* () {
   let defaultAccountLabel: string | undefined;
   const resolveTranscriptDirs = Effect.fn("UsageService.resolveTranscriptDirs")(function* (
     settings: ServerSettingsValue,
+    sourceBeneficiaries: ReadonlyMap<string, string>,
+    defaultLocalBeneficiary: string | undefined,
   ) {
     const permitted = Object.entries(settings.providerInstances).filter(
       ([, instance]) =>
@@ -925,7 +957,11 @@ export const make = Effect.gen(function* () {
           source.provider === "codex"
             ? [path.join(dir, "sessions"), path.join(dir, "archived_sessions")]
             : [dir]
-        ).map((dir) => ({ provider: source.provider, dir, ...(account ? { account } : {}) }));
+        ).map((dir) => ({
+          provider: source.provider,
+          dir,
+          ...(account ? { account } : {}),
+        }));
       });
     const directories: UsageDir[] = [
       ...(claudeDesktopLocalAgentDir === null ||
@@ -954,23 +990,29 @@ export const make = Effect.gen(function* () {
       ),
     );
     // An import that names one of this machine's own homes relabels it rather than adding a copy.
+    const importedSources = resolved.slice(resolved.length - imported.length);
+    const importedKeys = new Set(importedSources.map(({ provider, dir }) => provider + "\0" + dir));
     const importedAccounts = new Map(
-      resolved
-        .slice(resolved.length - imported.length)
-        .flatMap(({ provider, dir, account }) =>
-          account === undefined ? [] : [[provider + "\0" + dir, account] as const],
-        ),
+      importedSources.flatMap(({ provider, dir, account }) =>
+        account === undefined ? [] : [[provider + "\0" + dir, account] as const],
+      ),
     );
     const seen = new Set<string>();
     return resolved.flatMap((source): UsageDir[] => {
       const key = source.provider + "\0" + source.dir;
       if (seen.has(key)) return [];
       seen.add(key);
+      const beneficiary =
+        sourceBeneficiaries.get(key) ??
+        (importedKeys.has(key) ? "unattributed" : defaultLocalBeneficiary);
       const account = importedAccounts.get(key) ?? source.account;
       return [
-        account === undefined
-          ? { provider: source.provider, dir: source.dir }
-          : { ...source, account },
+        {
+          provider: source.provider,
+          dir: source.dir,
+          ...(account === undefined ? {} : { account }),
+          ...(beneficiary === undefined ? {} : { beneficiary }),
+        },
       ];
     });
   });
@@ -978,6 +1020,10 @@ export const make = Effect.gen(function* () {
   type UsageReadContext = {
     readonly settings: ServerSettingsValue;
     readonly dirs: readonly UsageDir[];
+    readonly sessionBeneficiaries: ReadonlyMap<string, string>;
+    readonly sourceBeneficiaries: ReadonlyMap<string, string>;
+    readonly defaultLocalBeneficiary: string | undefined;
+    readonly attributionVersion: string;
   };
 
   type UsageReadProgress = {
@@ -991,11 +1037,43 @@ export const make = Effect.gen(function* () {
 
   const resolveReadContext = Effect.fn("UsageService.resolveReadContext")(function* () {
     const settings = yield* readSettings;
-    const dirs = yield* resolveTranscriptDirs(settings).pipe(
+    const raw = yield* fileSystem
+      .readFileString(path.join(config.stateDir, "usage-beneficiaries.json"))
+      .pipe(Effect.orElseSucceed(() => ""));
+    const attribution = yield* decodeUsageBeneficiaries(raw).pipe(Effect.orElseSucceed(() => null));
+    const sessionBeneficiaries = new Map<string, string>();
+    for (const { provider, sessionId, beneficiary } of attribution?.sessions ?? []) {
+      recordBeneficiary(sessionBeneficiaries, provider + "\0" + sessionId, beneficiary);
+    }
+    const attributionVersion =
+      attribution === null ? "" : NodeCrypto.createHash("sha256").update(raw).digest("hex");
+    const beneficiaryDirectories = yield* Effect.forEach(attribution?.sources ?? [], (source) =>
+      fileSystem.realPath(path.resolve(source.path)).pipe(
+        Effect.orElseSucceed(() => path.resolve(source.path)),
+        Effect.map((dir) => ({ ...source, dir })),
+      ),
+    );
+    const sourceBeneficiaries = new Map<string, string>();
+    for (const { dir, provider, beneficiary } of beneficiaryDirectories) {
+      recordBeneficiary(sourceBeneficiaries, provider + "\0" + dir, beneficiary);
+    }
+    const defaultLocalBeneficiary = attribution?.defaultLocalBeneficiary;
+    const dirs = yield* resolveTranscriptDirs(
+      settings,
+      sourceBeneficiaries,
+      defaultLocalBeneficiary,
+    ).pipe(
       Effect.provideService(Path.Path, path),
       Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
     );
-    return { settings, dirs } satisfies UsageReadContext;
+    return {
+      settings,
+      dirs,
+      sessionBeneficiaries,
+      sourceBeneficiaries,
+      defaultLocalBeneficiary,
+      attributionVersion,
+    } satisfies UsageReadContext;
   });
 
   // Yield to Node's I/O queue between synchronous SQLite writes.
@@ -1611,7 +1689,20 @@ export const make = Effect.gen(function* () {
       entry?.codexState?.providerState?.malformedRecords ??
       entry?.malformedRecords ??
       0;
+    const sourceBeneficiaries = new Map(
+      dirs.map(({ provider, dir, beneficiary }) => [provider + "\0" + dir, beneficiary]),
+    );
     const aggregator = new UsageAggregator({
+      beneficiaryFor: (record) =>
+        (record.nativeSessionId === undefined
+          ? undefined
+          : context.sessionBeneficiaries.get(record.provider + "\0" + record.nativeSessionId)) ??
+        (record.sourcePath === undefined
+          ? undefined
+          : (context.sourceBeneficiaries.get(record.provider + "\0" + record.sourcePath) ??
+            sourceBeneficiaries.get(record.provider + "\0" + record.sourcePath))) ??
+        (record.provider === "antigravity" ? context.defaultLocalBeneficiary : undefined) ??
+        "unattributed",
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
       untilDay: input.untilDay,
@@ -2785,6 +2876,7 @@ export const make = Effect.gen(function* () {
           const key = encodeBatchKey([
             permissions,
             context.dirs,
+            context.attributionVersion,
             repeatedAwareSummaryCacheKey(
               input,
               context.settings.usagePriceOverrides,
@@ -2904,6 +2996,7 @@ export const make = Effect.gen(function* () {
             context.settings.usageModelAliases,
             ratesRevision,
             context.dirs,
+            context.attributionVersion,
           ]);
           let shared = inFlightSummaries.get(batchKey);
           if (shared?.started) {

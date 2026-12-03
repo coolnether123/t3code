@@ -241,6 +241,48 @@ describe("agent usage report projections", () => {
     expect(decodeUsageReport(providers)).toEqual(providers);
   });
 
+  it("reconciles weekly beneficiary totals with accounts and retains unmatched usage", () => {
+    const codex = summary.buckets[0]!;
+    const labeled: UsageSummary = {
+      ...summary,
+      buckets: [
+        { ...codex, account: "jared", beneficiary: "Jared" },
+        { ...codex, account: "christine", beneficiary: "Jared", costUsd: 4 },
+        { ...codex, account: "christine", beneficiary: "Christine", costUsd: 8 },
+        { ...codex, account: "christine", costUsd: 0, unpricedRecords: codex.records },
+        {
+          ...codex,
+          account: "jared",
+          beneficiary: "Jared for Christine (billable)",
+          day: UsageDay.make("2026-08-03"),
+          costUsd: 1,
+        },
+      ],
+    };
+    const overview = projectUsageReport(labeled, input("overview"), calculation);
+    const accounts = projectUsageReport(labeled, input("providers"), calculation);
+    const models = projectUsageReport(labeled, input("models"), calculation);
+    if (overview.mode !== "overview" || accounts.mode !== "providers" || models.mode !== "models") {
+      throw new Error("wrong mode");
+    }
+    const weeks = overview.weeklyBeneficiaries ?? [];
+    expect(weeks.map((row) => [row.weekStart, row.beneficiary, row.costUsd])).toEqual([
+      ["2026-08-03", "Jared for Christine (billable)", 1],
+      ["2026-07-27", "Christine", 8],
+      ["2026-07-27", "Jared", 6],
+      ["2026-07-27", "unattributed", 0],
+    ]);
+    for (const field of ["costUsd", "records", "unpricedRecords"] as const) {
+      expect(weeks.reduce((sum, row) => sum + row[field], 0)).toBe(
+        accounts.rows.reduce((sum, row) => sum + row[field], 0),
+      );
+    }
+    expect(models.rows.find((row) => row.beneficiary === "unattributed")?.account).toBe(
+      "christine",
+    );
+    expect(decodeUsageReport(overview)).toEqual(overview);
+  });
+
   it("rolls buckets into a bounded day/hour series", () => {
     const daily = projectUsageReport(summary, input("series", 1), calculation);
     if (daily.mode !== "series") throw new Error("wrong mode");

@@ -928,7 +928,7 @@ describe("UsageService", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("labels accounts and counts an exported copy of a local rollout once", () =>
+  it.live("labels beneficiaries independently of accounts and counts an exported copy once", () =>
     Effect.gen(function* () {
       const { settings, home } = yield* setup;
       yield* Effect.gen(function* () {
@@ -960,8 +960,18 @@ describe("UsageService", () => {
           ),
         );
 
+        const beneficiaryFile = NodePath.join(serverConfig.stateDir, "usage-beneficiaries.json");
+        const attribution = {
+          version: 1,
+          sources: [],
+          sessions: [{ provider: "codex", sessionId: remote, beneficiary: "Jared" }],
+        };
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(beneficiaryFile, JSON.stringify(attribution)),
+        );
+
         const service = yield* UsageService.make;
-        const summary = yield* service.readSummary(WINDOW);
+        const summary = yield* service.readSummary({ ...WINDOW, groupBy: "session" });
         // The copied rollout counts once, under whichever folder held it first.
         assert.strictEqual(totalOutputTokens(summary), 35);
         const byAccount = new Map<string | undefined, number>();
@@ -974,6 +984,35 @@ describe("UsageService", () => {
         assert.deepStrictEqual([...byAccount.keys()].toSorted(), ["christine", "jared"]);
         assert.isAtLeast(byAccount.get("christine") ?? 0, 20);
         assert.isAtLeast(byAccount.get("jared") ?? 0, 5);
+        const remoteBucket = summary.buckets.find((bucket) => bucket.sessionId === remote);
+        assert.strictEqual(remoteBucket?.account, "christine");
+        assert.strictEqual(remoteBucket?.beneficiary, "Jared");
+        assert.strictEqual(
+          summary.buckets.find((bucket) => bucket.sessionId === local)?.beneficiary,
+          "unattributed",
+        );
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(
+            beneficiaryFile,
+            JSON.stringify({
+              ...attribution,
+              defaultLocalBeneficiary: "Jared",
+              sources: [
+                {
+                  provider: "codex",
+                  path: NodePath.join(imported, "sessions"),
+                  beneficiary: "Christine",
+                },
+              ],
+            }),
+          ),
+        );
+        const refreshed = yield* service.readSummary({ ...WINDOW, groupBy: "session" });
+        assert.strictEqual(
+          refreshed.buckets.find((bucket) => bucket.sessionId === local)?.beneficiary,
+          "Jared",
+        );
+        assert.strictEqual(totalOutputTokens(refreshed), 35);
       }).pipe(
         Effect.scoped,
         Effect.provide(serviceLayers({ prefix: "usage-service-accounts-test", home, settings })),

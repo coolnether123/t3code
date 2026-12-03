@@ -2,6 +2,8 @@ import {
   USAGE_MERGE_COMPATIBLE_SINCE,
   type EnvironmentId,
   type UsageBucket,
+  type UsageDay,
+  type UsageWeeklyBeneficiaryTotal,
   type UsageProviderKind,
   type UsageSource,
   type UsageSourceFingerprint,
@@ -125,6 +127,7 @@ export interface MergedUsage {
   readonly sessions: number;
   readonly providers: readonly ProviderTotals[];
   readonly accounts: readonly AccountTotals[];
+  readonly weeklyBeneficiaries: readonly UsageWeeklyBeneficiaryTotal[];
   readonly models: readonly ModelTotals[];
   readonly daily: readonly DailyTotals[];
   readonly hourly: readonly HourlyTotals[];
@@ -249,15 +252,15 @@ function claimSources(
       }
       const supplemental =
         supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set<UsageBucket>();
-      let added = false;
+      const addedCells = new Set<string>();
       for (const bucket of bucketsForSource(environment.summary, source)) {
         const cell = bucketKey(bucket);
         if (seen.has(cell)) continue;
-        seen.add(cell);
+        addedCells.add(cell);
         supplemental.add(bucket);
-        added = true;
       }
-      if (!added) continue;
+      if (addedCells.size === 0) continue;
+      for (const cell of addedCells) seen.add(cell);
       supplementalBucketsByEnvironment.set(environment.environmentId, supplemental);
       sessionsByFingerprint.set(
         key,
@@ -320,6 +323,39 @@ function ownedContribution(
   };
 }
 
+export function weeklyBeneficiaryTotals(
+  buckets: Iterable<UsageBucket>,
+): UsageWeeklyBeneficiaryTotal[] {
+  const rows = new Map<string, UsageWeeklyBeneficiaryTotal>();
+  const weeks = new Map<UsageDay, UsageDay>();
+  for (const bucket of buckets) {
+    let weekStart = weeks.get(bucket.day);
+    if (weekStart === undefined) {
+      const day = new Date(`${bucket.day}T00:00:00Z`);
+      day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+      weekStart = day.toISOString().slice(0, 10) as UsageDay;
+      weeks.set(bucket.day, weekStart);
+    }
+    const beneficiary = bucket.beneficiary ?? "unattributed";
+    const key = JSON.stringify([weekStart, beneficiary]);
+    const previous = rows.get(key);
+    rows.set(key, {
+      weekStart,
+      beneficiary,
+      costUsd: (previous?.costUsd ?? 0) + bucket.costUsd,
+      totalTokens: (previous?.totalTokens ?? 0) + bucketTokens(bucket),
+      records: (previous?.records ?? 0) + bucket.records,
+      unpricedRecords: (previous?.unpricedRecords ?? 0) + bucket.unpricedRecords,
+    });
+  }
+  return [...rows.values()].sort(
+    (a, b) =>
+      b.weekStart.localeCompare(a.weekStart) ||
+      b.costUsd - a.costUsd ||
+      a.beneficiary.localeCompare(b.beneficiary),
+  );
+}
+
 function bucketTokens(bucket: UsageBucket): number {
   // reasoningTokens is a subset of outputTokens and must not be added again.
   return (
@@ -346,6 +382,7 @@ const EMPTY_MERGED: MergedUsage = {
   sessions: 0,
   providers: [],
   accounts: [],
+  weeklyBeneficiaries: [],
   models: [],
   daily: [],
   hourly: [],
@@ -423,6 +460,7 @@ export function mergeUsage(
     UsageProviderKind,
     { costUsd: number; totalTokens: number; records: number; sessions: number }
   >();
+  const ownedBuckets: UsageBucket[] = [];
   const accountAccumulator = new Map<
     string | null,
     { costUsd: number; totalTokens: number; records: number; unpricedRecords: number }
@@ -493,6 +531,7 @@ export function mergeUsage(
     }
 
     for (const bucket of buckets) {
+      ownedBuckets.push(bucket);
       const tokens = bucketTokens(bucket);
       if (bucket.provider === "codex") {
         if (bucket.serviceTier === "priority" || bucket.serviceTier === "fast") {
@@ -695,6 +734,7 @@ export function mergeUsage(
     sessions,
     providers,
     accounts,
+    weeklyBeneficiaries: weeklyBeneficiaryTotals(ownedBuckets),
     models,
     daily,
     hourly,

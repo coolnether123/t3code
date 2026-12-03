@@ -300,7 +300,15 @@ describe("mergeUsage", () => {
         bucket({
           day: "2026-08-08" as UsageDay,
           sourcePath: source.homePath,
-          costUsd: 3,
+          beneficiary: "Jared",
+          costUsd: 2,
+          records: 1,
+        }),
+        bucket({
+          day: "2026-08-08" as UsageDay,
+          sourcePath: source.homePath,
+          beneficiary: "unattributed",
+          costUsd: 1,
           records: 1,
         }),
       ],
@@ -318,8 +326,14 @@ describe("mergeUsage", () => {
     ]) {
       const merged = mergeUsage(ordered, USAGE_CONTRACT_VERSION);
       expect(merged.costUsd).toBe(13);
-      expect(merged.records).toBe(6);
+      expect(merged.records).toBe(7);
       expect(merged.sessions).toBe(2);
+      expect(
+        merged.weeklyBeneficiaries.map(({ beneficiary, costUsd }) => [beneficiary, costUsd]),
+      ).toEqual([
+        ["unattributed", 11],
+        ["Jared", 2],
+      ]);
       expect(merged.daily.map(({ day, costUsd }) => [day, costUsd])).toEqual([
         ["2026-08-07", 10],
         ["2026-08-08", 3],

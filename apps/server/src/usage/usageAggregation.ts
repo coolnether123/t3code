@@ -181,6 +181,7 @@ export interface AggregateOptions {
   readonly sinceTimeMs?: number;
   readonly untilTimeMs?: number;
   readonly providers?: readonly UsageRecord["provider"][];
+  readonly beneficiaryFor?: (record: BucketDimensions) => string;
   readonly sessionIds?: readonly string[];
   readonly runIds?: readonly string[];
   readonly turnIds?: readonly string[];
@@ -510,7 +511,8 @@ export class UsageAggregator {
       this.#options.groupBy === "session" || this.#options.groupBy === "turn" ? safeSessionId : "";
     const turnId = this.#options.groupBy === "turn" ? (record.turnId ?? "") : "";
     const runId = this.#options.groupBy === "run" ? safeRunId : "";
-    const key = `${day}\u0000${hourStart}\u0000${record.provider}\u0000${record.model}\u0000${record.serviceTier ?? "unknown"}\u0000${record.serviceTierSource ?? "unknown"}\u0000${sessionId}\u0000${turnId}\u0000${runId}\u0000${record.sourcePath ?? ""}`;
+    const beneficiary = this.#options.beneficiaryFor?.(record) ?? "";
+    const key = `${day}\u0000${hourStart}\u0000${record.provider}\u0000${record.model}\u0000${record.serviceTier ?? "unknown"}\u0000${record.serviceTierSource ?? "unknown"}\u0000${sessionId}\u0000${turnId}\u0000${runId}\u0000${record.sourcePath ?? ""}\u0000${beneficiary}`;
     let bucket = this.#buckets.get(key);
     if (bucket === undefined) {
       bucket = {
@@ -565,6 +567,7 @@ export class UsageAggregator {
         turnId = "",
         runId = "",
         sourcePath = "",
+        beneficiary = "",
       ] = key.split("\u0000");
       buckets.push({
         day: day as UsageDay,
@@ -587,6 +590,7 @@ export class UsageAggregator {
             }
           : {}),
         ...(sourcePath === "" ? {} : { sourcePath }),
+        ...(beneficiary === "" ? {} : { beneficiary }),
         categoryCostUsd: bucket.categoryCostUsd,
         fastCostUsd: bucket.fastCostUsd,
         ultrafastCostUsd: bucket.ultrafastCostUsd,

@@ -91,6 +91,7 @@ export const UsageBucket = Schema.Struct({
   sourcePath: Schema.optional(TrimmedNonEmptyString),
   /** Configured account of the source directory; absent when the server labels none. */
   account: Schema.optional(TrimmedNonEmptyString),
+  beneficiary: Schema.optional(TrimmedNonEmptyString),
   totals: UsageTokenTotals,
   costUsd: Schema.Number,
   cacheSavingsUsd: Schema.Number,
@@ -612,6 +613,7 @@ export const UsageReportProviderRow = Schema.Struct({
   provider: UsageProviderKind,
   /** Rows split by account when the server labels its sources; see usage-imports.json. */
   account: Schema.optional(TrimmedNonEmptyString),
+  beneficiary: Schema.optional(TrimmedNonEmptyString),
   ...UsageReportTotals.fields,
 });
 export type UsageReportProviderRow = typeof UsageReportProviderRow.Type;
@@ -620,6 +622,7 @@ export const UsageReportModelRow = Schema.Struct({
   provider: UsageProviderKind,
   model: TrimmedNonEmptyString,
   account: Schema.optional(TrimmedNonEmptyString),
+  beneficiary: Schema.optional(TrimmedNonEmptyString),
   ...UsageReportTotals.fields,
 });
 export type UsageReportModelRow = typeof UsageReportModelRow.Type;
@@ -752,10 +755,21 @@ export const UsageReportRuns = Schema.Struct({
 });
 export type UsageReportRuns = typeof UsageReportRuns.Type;
 
+export const UsageWeeklyBeneficiaryTotal = Schema.Struct({
+  weekStart: UsageDay,
+  beneficiary: TrimmedNonEmptyString,
+  costUsd: Schema.Number,
+  totalTokens: NonNegativeInt,
+  records: NonNegativeInt,
+  unpricedRecords: NonNegativeInt,
+});
+export type UsageWeeklyBeneficiaryTotal = typeof UsageWeeklyBeneficiaryTotal.Type;
+
 export const UsageReportOverview = Schema.Struct({
   ...UsageReportEnvelope,
   mode: Schema.Literal("overview"),
   totals: UsageReportTotals,
+  weeklyBeneficiaries: Schema.optional(Schema.Array(UsageWeeklyBeneficiaryTotal)),
 });
 export type UsageReportOverview = typeof UsageReportOverview.Type;
 
