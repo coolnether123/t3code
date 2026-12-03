@@ -376,37 +376,49 @@ function compareRollups(
   );
 }
 
+/** Rows stay one per key when no source is labeled; a labeled account adds its own rows. */
+const withAccount = (account: string) => (account === "" ? {} : { account });
+
 function modelRows(summary: UsageSummary): UsageReportModelRow[] {
   const rows = new Map<string, MutableRollup>();
   for (const bucket of summary.buckets)
-    addToMap(rows, `${bucket.provider}\u0000${bucket.model}`, bucket);
+    addToMap(rows, `${bucket.provider}\u0000${bucket.model}\u0000${bucket.account ?? ""}`, bucket);
   return [...rows.entries()]
     .map(([key, rollup]) => {
-      const [provider = "", model = ""] = key.split("\u0000");
+      const [provider = "", model = "", account = ""] = key.split("\u0000");
       return {
         provider: provider as UsageProviderKind,
         model,
+        ...withAccount(account),
         ...toTotals(rollup),
       } as UsageReportModelRow;
     })
     .sort((left, right) =>
       compareRollups(
-        { key: `${left.provider}\u0000${left.model}`, rollup: left },
-        { key: `${right.provider}\u0000${right.model}`, rollup: right },
+        { key: `${left.provider}\u0000${left.model}\u0000${left.account ?? ""}`, rollup: left },
+        { key: `${right.provider}\u0000${right.model}\u0000${right.account ?? ""}`, rollup: right },
       ),
     );
 }
 
 function providerRows(summary: UsageSummary) {
   const rows = new Map<string, MutableRollup>();
-  for (const bucket of summary.buckets) addToMap(rows, bucket.provider, bucket);
+  for (const bucket of summary.buckets)
+    addToMap(rows, `${bucket.provider}\u0000${bucket.account ?? ""}`, bucket);
   return [...rows.entries()]
-    .map(([provider, rollup]) => ({
-      provider: provider as UsageProviderKind,
-      ...toTotals(rollup),
-    }))
+    .map(([key, rollup]) => {
+      const [provider = "", account = ""] = key.split("\u0000");
+      return {
+        provider: provider as UsageProviderKind,
+        ...withAccount(account),
+        ...toTotals(rollup),
+      };
+    })
     .sort((left, right) =>
-      compareRollups({ key: left.provider, rollup: left }, { key: right.provider, rollup: right }),
+      compareRollups(
+        { key: `${left.provider}\u0000${left.account ?? ""}`, rollup: left },
+        { key: `${right.provider}\u0000${right.account ?? ""}`, rollup: right },
+      ),
     );
 }
 

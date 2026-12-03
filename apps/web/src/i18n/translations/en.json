@@ -11847,6 +11847,41 @@
   "273c1532c1786aa0": "Cost by type",
   "30381966430dcfa2": "Tokens by type",
   "0391cf3cac1a9fdb": "Cost by speed",
+  "f408de0ac0219576": "Tokens by account",
+  "1e6f3af13bd9e9d4": "Cost by account",
+  "749ca7edb4f6539e": "Unlabeled",
+  "ce0b2dfd2530e7db": "Codex Fast Mode accounting",
+  "8c546aba5b424328": "Limits & resets",
+  "70d91358ed51a1d8": "Codex Fast Mode",
+  "feca5b9e55a54dfc": {
+    "t": "p",
+    "i": 1,
+    "c": [
+      { "i": 2, "k": "_gt_value_2", "v": "v" },
+      " across",
+      " ",
+      { "i": 3, "k": "_gt_value_3", "v": "v" },
+      " responses."
+    ]
+  },
+  "c6e30c5801c18c09": {
+    "t": "p",
+    "i": 1,
+    "c": [
+      { "i": 2, "k": "_gt_value_2", "v": "v" },
+      " responses use user-reported windows.",
+      " ",
+      { "i": 3, "k": "_gt_value_3", "v": "v" },
+      " responses have no speed metadata."
+    ]
+  },
+  "19b31b404f653c4d": [
+    "Saved Codex reset value: ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    " across closed windows in this range. The transcript total below is still counting."
+  ],
+  "a6152fa71c9303cb": "120 days",
+  "6f8d4d7274376cf6": "1 year",
   "5ab44a24beb33aa7": "{tokens} tokens have no known price",
   "bdd13272e8285146": "Set price",
   "8b7b761c81db9e5c": [

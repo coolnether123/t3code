@@ -11836,6 +11836,41 @@
   "273c1532c1786aa0": "Custo por tipo",
   "30381966430dcfa2": "Tokens por tipo",
   "0391cf3cac1a9fdb": "Custo por velocidade",
+  "f408de0ac0219576": "Tokens por conta",
+  "1e6f3af13bd9e9d4": "Custo por conta",
+  "749ca7edb4f6539e": "Sem rótulo",
+  "ce0b2dfd2530e7db": "Contabilização do Codex Fast Mode",
+  "8c546aba5b424328": "Limites e redefinições",
+  "70d91358ed51a1d8": "Codex Fast Mode",
+  "feca5b9e55a54dfc": {
+    "t": "p",
+    "i": 1,
+    "c": [
+      { "i": 2, "k": "_gt_value_2", "v": "v" },
+      " em",
+      " ",
+      { "i": 3, "k": "_gt_value_3", "v": "v" },
+      " respostas."
+    ]
+  },
+  "c6e30c5801c18c09": {
+    "t": "p",
+    "i": 1,
+    "c": [
+      { "i": 2, "k": "_gt_value_2", "v": "v" },
+      " respostas usam janelas informadas pelo usuário.",
+      " ",
+      { "i": 3, "k": "_gt_value_3", "v": "v" },
+      " respostas não têm dados de velocidade."
+    ]
+  },
+  "19b31b404f653c4d": [
+    "Valor de redefinição do Codex salvo: ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    " em janelas encerradas neste período. O total das transcrições abaixo ainda está sendo contado."
+  ],
+  "a6152fa71c9303cb": "120 dias",
+  "6f8d4d7274376cf6": "1 ano",
   "5ab44a24beb33aa7": "{tokens} tokens não têm preço conhecido",
   "bdd13272e8285146": "Definir preço",
   "8b7b761c81db9e5c": [

@@ -213,6 +213,34 @@ describe("agent usage report projections", () => {
     expect(models.rows[0]?.provider).toBe("codex");
   });
 
+  it("splits provider and model rows by labeled account", () => {
+    const codex = summary.buckets[0]!;
+    const labeled: UsageSummary = {
+      ...summary,
+      buckets: [
+        { ...codex, account: "jared" },
+        { ...codex, account: "christine", costUsd: 5, records: 3 },
+        { ...codex, account: "christine", day: UsageDay.make("2026-08-02"), costUsd: 1 },
+        codex,
+      ],
+    };
+    const providers = projectUsageReport(labeled, input("providers"), calculation);
+    const models = projectUsageReport(labeled, input("models"), calculation);
+    if (providers.mode !== "providers" || models.mode !== "models") throw new Error("wrong mode");
+    expect(providers.rows.map((row) => [row.account ?? null, row.costUsd, row.records])).toEqual([
+      ["christine", 6, 5],
+      [null, 2, 2],
+      ["jared", 2, 2],
+    ]);
+    expect(providers.rows[1]).not.toHaveProperty("account");
+    expect(models.rows.map((row) => [row.model, row.account ?? null])).toEqual([
+      ["gpt-5.6-sol", "christine"],
+      ["gpt-5.6-sol", null],
+      ["gpt-5.6-sol", "jared"],
+    ]);
+    expect(decodeUsageReport(providers)).toEqual(providers);
+  });
+
   it("rolls buckets into a bounded day/hour series", () => {
     const daily = projectUsageReport(summary, input("series", 1), calculation);
     if (daily.mode !== "series") throw new Error("wrong mode");

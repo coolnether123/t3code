@@ -89,6 +89,7 @@ import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
 import {
+  accountSegments,
   costTypeSegments,
   modelShare,
   sortModelsByTokens,
@@ -538,7 +539,7 @@ export function UsagePage() {
             <BirthdayGreeting />
             <div className="mb-5 flex justify-end">
               <Link to="/usage-resets" className="text-sm underline">
-                Limits &amp; resets
+                <T>Limits &amp; resets</T>
               </Link>
             </div>
             {!showingLimits ? (
@@ -559,24 +560,29 @@ export function UsagePage() {
             {!showingLimits && merged.codexServiceTiers ? (
               <div
                 className="mb-4 text-xs text-muted-foreground"
-                aria-label="Codex Fast Mode accounting"
+                aria-label={gt("Codex Fast Mode accounting")}
               >
                 <CodexUsageButton
                   onOpen={() => {
                     void navigate({ to: "/usage-resets" });
                   }}
                 >
-                  Codex Fast Mode
+                  <T>Codex Fast Mode</T>
                 </CodexUsageButton>
-                <p>
-                  {formatUsd(merged.codexServiceTiers.fastCostUsd)} across{" "}
-                  {formatCount(merged.codexServiceTiers.fastRecords)} responses.
-                </p>
-                <p>
-                  {formatCount(merged.codexServiceTiers.userReportedRecords)} responses use
-                  user-reported windows. {formatCount(merged.codexServiceTiers.unknownRecords)}{" "}
-                  responses have no speed metadata.
-                </p>
+                <T>
+                  <p>
+                    <Var>{formatUsd(merged.codexServiceTiers.fastCostUsd)}</Var> across{" "}
+                    <Var>{formatCount(merged.codexServiceTiers.fastRecords)}</Var> responses.
+                  </p>
+                </T>
+                <T>
+                  <p>
+                    <Var>{formatCount(merged.codexServiceTiers.userReportedRecords)}</Var> responses
+                    use user-reported windows.{" "}
+                    <Var>{formatCount(merged.codexServiceTiers.unknownRecords)}</Var> responses have
+                    no speed metadata.
+                  </p>
+                </T>
               </div>
             ) : null}
             {selectedEnvironments.length === 0 ? (
@@ -749,8 +755,10 @@ function UsageOverview({
       !hiddenProviders.has("codex") &&
       savedCodexValue > 0 ? (
         <p className="text-sm text-muted-foreground">
-          Saved Codex reset value: {formatUsd(savedCodexValue)} across closed windows in this range.{" "}
-          The transcript total below is still counting.
+          <T>
+            Saved Codex reset value: <Var>{formatUsd(savedCodexValue)}</Var> across closed windows
+            in this range. The transcript total below is still counting.
+          </T>
         </p>
       ) : null}
       {sourceMessages.map((message) => (
@@ -966,6 +974,15 @@ function UsageOverview({
               ) : null}
             </>
           )}
+          {merged.accounts.some((entry) => entry.account !== null) ? (
+            <UsageShareBar
+              label={metric === "tokens" ? gt("Tokens by account") : gt("Cost by account")}
+              segments={accountSegments(merged.accounts, metric, gt("Unlabeled"))}
+              format={
+                metric === "tokens" ? formatTokens : (value: number) => formatUsd(value, locale)
+              }
+            />
+          ) : null}
         </section>
       ) : null}
 

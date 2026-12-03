@@ -11837,6 +11837,41 @@
   "273c1532c1786aa0": "Coût par type",
   "30381966430dcfa2": "Tokens par type",
   "0391cf3cac1a9fdb": "Coût par vitesse",
+  "f408de0ac0219576": "Jetons par compte",
+  "1e6f3af13bd9e9d4": "Coût par compte",
+  "749ca7edb4f6539e": "Sans libellé",
+  "ce0b2dfd2530e7db": "Comptabilité Codex Fast Mode",
+  "8c546aba5b424328": "Limites et réinitialisations",
+  "70d91358ed51a1d8": "Codex Fast Mode",
+  "feca5b9e55a54dfc": {
+    "t": "p",
+    "i": 1,
+    "c": [
+      { "i": 2, "k": "_gt_value_2", "v": "v" },
+      " sur",
+      " ",
+      { "i": 3, "k": "_gt_value_3", "v": "v" },
+      " réponses."
+    ]
+  },
+  "c6e30c5801c18c09": {
+    "t": "p",
+    "i": 1,
+    "c": [
+      { "i": 2, "k": "_gt_value_2", "v": "v" },
+      " réponses utilisent des fenêtres signalées par l’utilisateur.",
+      " ",
+      { "i": 3, "k": "_gt_value_3", "v": "v" },
+      " réponses n’ont pas de données de vitesse."
+    ]
+  },
+  "19b31b404f653c4d": [
+    "Valeur de réinitialisation Codex enregistrée : ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    " sur les fenêtres closes de cette période. Le total des transcriptions ci-dessous est encore en cours de calcul."
+  ],
+  "a6152fa71c9303cb": "120 jours",
+  "6f8d4d7274376cf6": "1 an",
   "5ab44a24beb33aa7": "{tokens} tokens n’ont pas de prix connu",
   "bdd13272e8285146": "Définir le prix",
   "8b7b761c81db9e5c": [

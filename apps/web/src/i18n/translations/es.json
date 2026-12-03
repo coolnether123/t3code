@@ -11832,6 +11832,41 @@
   "273c1532c1786aa0": "Coste por tipo",
   "30381966430dcfa2": "Tokens por tipo",
   "0391cf3cac1a9fdb": "Coste por velocidad",
+  "f408de0ac0219576": "Tokens por cuenta",
+  "1e6f3af13bd9e9d4": "Coste por cuenta",
+  "749ca7edb4f6539e": "Sin etiqueta",
+  "ce0b2dfd2530e7db": "Contabilidad de Codex Fast Mode",
+  "8c546aba5b424328": "Límites y reinicios",
+  "70d91358ed51a1d8": "Codex Fast Mode",
+  "feca5b9e55a54dfc": {
+    "t": "p",
+    "i": 1,
+    "c": [
+      { "i": 2, "k": "_gt_value_2", "v": "v" },
+      " en",
+      " ",
+      { "i": 3, "k": "_gt_value_3", "v": "v" },
+      " respuestas."
+    ]
+  },
+  "c6e30c5801c18c09": {
+    "t": "p",
+    "i": 1,
+    "c": [
+      { "i": 2, "k": "_gt_value_2", "v": "v" },
+      " respuestas usan ventanas indicadas por el usuario.",
+      " ",
+      { "i": 3, "k": "_gt_value_3", "v": "v" },
+      " respuestas no tienen datos de velocidad."
+    ]
+  },
+  "19b31b404f653c4d": [
+    "Valor de reinicio de Codex guardado: ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    " en ventanas cerradas de este periodo. El total de transcripciones de abajo aún se está contando."
+  ],
+  "a6152fa71c9303cb": "120 días",
+  "6f8d4d7274376cf6": "1 año",
   "5ab44a24beb33aa7": "{tokens} tokens no tienen precio conocido",
   "bdd13272e8285146": "Definir precio",
   "8b7b761c81db9e5c": [

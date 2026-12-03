@@ -11839,6 +11839,41 @@
   "273c1532c1786aa0": "Kosten nach Typ",
   "30381966430dcfa2": "Tokens nach Typ",
   "0391cf3cac1a9fdb": "Kosten nach Geschwindigkeit",
+  "f408de0ac0219576": "Tokens nach Konto",
+  "1e6f3af13bd9e9d4": "Kosten nach Konto",
+  "749ca7edb4f6539e": "Ohne Kennzeichnung",
+  "ce0b2dfd2530e7db": "Codex-Fast-Mode-Abrechnung",
+  "8c546aba5b424328": "Limits und Zurücksetzungen",
+  "70d91358ed51a1d8": "Codex Fast Mode",
+  "feca5b9e55a54dfc": {
+    "t": "p",
+    "i": 1,
+    "c": [
+      { "i": 2, "k": "_gt_value_2", "v": "v" },
+      " über",
+      " ",
+      { "i": 3, "k": "_gt_value_3", "v": "v" },
+      " Antworten."
+    ]
+  },
+  "c6e30c5801c18c09": {
+    "t": "p",
+    "i": 1,
+    "c": [
+      { "i": 2, "k": "_gt_value_2", "v": "v" },
+      " Antworten nutzen vom Nutzer gemeldete Zeitfenster.",
+      " ",
+      { "i": 3, "k": "_gt_value_3", "v": "v" },
+      " Antworten haben keine Geschwindigkeitsangabe."
+    ]
+  },
+  "19b31b404f653c4d": [
+    "Gespeicherter Codex-Reset-Wert: ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    " über abgeschlossene Zeitfenster in diesem Zeitraum. Die Transkriptsumme unten wird noch gezählt."
+  ],
+  "a6152fa71c9303cb": "120 Tage",
+  "6f8d4d7274376cf6": "1 Jahr",
   "5ab44a24beb33aa7": "{tokens} Tokens haben keinen bekannten Preis",
   "bdd13272e8285146": "Preis festlegen",
   "8b7b761c81db9e5c": [
