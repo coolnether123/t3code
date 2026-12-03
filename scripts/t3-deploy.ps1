@@ -3,9 +3,10 @@ param([string]$Commit = 'HEAD', [string]$Config = 'A:/Runtime/T3CodeReleases/dep
 $ErrorActionPreference = 'Stop'
 $node = 'A:/Dev/Tooling/t3-node-v24.19.0/node.exe'
 $settings = Get-Content -LiteralPath $Config -Raw | ConvertFrom-Json
+$deployer = Join-Path (Split-Path -Parent $settings.supervisorScript) 't3-deploy.mjs'
 if ($Status -or $Recover) {
     $operation = if ($Status) { 'status' } else { 'recover' }
-    & $node (Join-Path $PSScriptRoot 't3-deploy.mjs') $operation $Config
+    & $node $deployer $operation $Config
     exit $LASTEXITCODE
 }
 $sha = & git -C (Split-Path $PSScriptRoot) rev-parse --verify "$Commit^{commit}"
@@ -21,5 +22,5 @@ if (-not (Test-Path -LiteralPath $candidate)) {
 }
 $proofArguments = @()
 if ($ProofModel) { $proofArguments += $ProofModel }
-& $node (Join-Path $PSScriptRoot 't3-deploy.mjs') deploy $Config $candidate @proofArguments
+& $node $deployer deploy $Config $candidate @proofArguments
 exit $LASTEXITCODE

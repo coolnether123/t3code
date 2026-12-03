@@ -1,17 +1,14 @@
 # Windows versioned deployment
 
 The Windows maintenance scripts prepare an exact commit in a separate release
-folder. Deployment pauses both supervisor owners, copies offline userdata,
-switches the durable release state, and checks all three HTTP surfaces, the new
-runtime, projection reads after startup migrations, and a labelled Sol reply.
-The proof thread is archived. A failed candidate restores the offline snapshot
-and starts the previous release. An unfinished transaction is recovered by the
-server supervisor on its next start. Recovery failure is recorded in
-`last-recovery.json`; both owners then start `state.current` without clearing the
-pending journal. The web owner waits up to ten minutes for the recovery result.
-A pending journal does not suppress restarting an unpaused crashed child. Explicit
-stop commands still pause owners for offline snapshots. `-Status` exposes
-`stuckPending` and the recovery receipt so fallback is visible.
+folder. Deployment checks for zero active turns, pending requests and calls
+before pausing both supervisor owners and switching the release pointer.
+Manual deployment checks all three HTTP surfaces, the new runtime, projection
+reads after startup migrations and a labelled Sol reply. The proof thread is
+archived. A failed candidate starts the previous release with the existing
+userdata. The server supervisor recovers an unfinished transaction on its
+next start. After a recovery failure, both owners start `state.current` with the
+transaction still pending. `-Status` exposes `stuckPending` and the recovery receipt.
 
 The supervisor pipe uses Node's `readableAll` and `writableAll` listen options to
 permit clients from other Windows sessions. Node has no per-SID DACL option.
@@ -37,8 +34,8 @@ return, followed by HTTP and owner identity checks. Failure restores the old
 config and restarts both tasks, with another full startup wait. No task XML or
 principal is changed. Backups remain under the configured artifact root.
 
-Run this only in the parent's idle window. The synthetic fixture proves restore
-behavior; it does not prove the live scheduled-task or cross-session path.
+Run this only in the parent's idle window. The synthetic fixture covers configuration recovery. Verify the scheduled tasks
+and their owner identities after the live re-pin.
 
 Preparation uses the existing launcher build module. It never runs the candidate
 CLI against live data. Dependency installation and build commands enter the
@@ -69,14 +66,11 @@ Use `-Status` to read the current state and last receipt. Use `-Recover` to fini
 rollback of a pending transaction with both new supervisor owners running.
 Do not manually clear `pending` or edit the release pointer during recovery.
 
-Rollback restores the pre-switch userdata snapshot, including database WAL and
-SHM files. Data created during the unsuccessful candidate is retained in a
-separate `userdata.failed-*` directory for diagnosis. Treat those copies as
-private data. Retention deletes only receipted SHA release directories outside
-the last three good releases. After a newer verified good deployment, snapshot
-retention removes older successful snapshots outside those releases. Failed,
-pending and unrecognized snapshots remain available for recovery. Failed builds
-are retained.
+Rollback switches code while keeping the userdata junction and its contents
+in place. Verify that the previous release can open the candidate's schema
+before deploying a release with migrations. Retention deletes only receipted
+SHA release directories outside the last three good releases. Existing
+userdata snapshots and failed builds are kept.
 
 `state.json`, `last-deploy.json`, `last-recovery.json` and `last-idle.json` under the
 release root expose the current release, checks and fallback evidence. A new

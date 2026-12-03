@@ -272,10 +272,11 @@ export async function runNightly(configFile, io = {}) {
   const deployPc = (sha) => {
     if (!NodeFS.existsSync(NodePath.join(config.releaseRoot, "auto-deploy-enabled")))
       return skip("deploy-disabled", "Windows release auto-deploy marker is missing");
+    const { supervisorScript } = JSON.parse(NodeFS.readFileSync(config.deployConfig, "utf8"));
     const deployment = run(
       config.node,
       [
-        NodePath.join(import.meta.dirname, "t3-deploy.mjs"),
+        NodePath.join(NodePath.dirname(supervisorScript), "t3-deploy.mjs"),
         "nightly",
         config.deployConfig,
         NodePath.join(config.releaseRoot, sha),

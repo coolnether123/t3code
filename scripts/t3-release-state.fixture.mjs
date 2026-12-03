@@ -15,7 +15,11 @@ function fixture(t) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-release-fixture-"));
   t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
   initializeReleaseState(root, "old");
-  const data = NodePath.join(root, "synthetic-data");
+  const userdata = NodePath.join(root, "userdata");
+  const target = NodePath.join(root, "persistent-data");
+  NodeFS.mkdirSync(target);
+  NodeFS.symlinkSync(target, userdata, "junction");
+  const data = NodePath.join(userdata, "synthetic-data");
   NodeFS.writeFileSync(data, "old-schema");
   const calls = [];
   let child;
@@ -35,14 +39,6 @@ function fixture(t) {
         child = undefined;
       }
     },
-    async backup(id) {
-      const file = NodePath.join(root, `${id}.backup`);
-      NodeFS.copyFileSync(data, file);
-      return file;
-    },
-    async restore(backup) {
-      NodeFS.copyFileSync(backup, data);
-    },
     async start(candidate) {
       calls.push(`start:${candidate}`);
       child = NodeChildProcess.spawn(
@@ -58,7 +54,15 @@ function fixture(t) {
     },
   };
   t.after(async () => adapter.stop());
-  return { root, data, calls, adapter, transaction: new ReleaseTransaction(root, adapter) };
+  return {
+    root,
+    data,
+    userdata,
+    target,
+    calls,
+    adapter,
+    transaction: new ReleaseTransaction(root, adapter),
+  };
 }
 
 NodeTest.test(
@@ -76,21 +80,24 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "broken candidate stops, restores offline data, and proves the old process healthy",
+  "broken candidate rolls back code and keeps the userdata junction and candidate writes",
   async (t) => {
     const f = fixture(t);
     const receipt = await f.transaction.switchTo("broken");
     NodeAssert.equal(receipt.result, "rolled-back");
     NodeAssert.notEqual(receipt.rollback.checks.pid, undefined);
-    NodeAssert.equal(NodeFS.readFileSync(f.data, "utf8"), "old-schema");
+    NodeAssert.equal(NodeFS.readFileSync(f.data, "utf8"), "candidate-schema");
+    NodeAssert.ok(NodeFS.lstatSync(f.userdata).isSymbolicLink());
+    NodeAssert.equal(NodeFS.realpathSync(f.userdata), NodeFS.realpathSync(f.target));
     NodeAssert.equal(readReleaseState(f.root).current, "old");
     NodeAssert.deepEqual(f.calls, ["idle", "stop", "start:broken", "stop", "start:old"]);
   },
 );
 
-NodeTest.test("unfinished switch restores its snapshot and recovery is idempotent", async (t) => {
+NodeTest.test("recovery ignores a legacy backup and is idempotent", async (t) => {
   const f = fixture(t);
-  const backup = await f.adapter.backup("interrupted");
+  const backup = NodePath.join(f.root, "legacy-backup");
+  NodeFS.writeFileSync(backup, "old-schema");
   NodeFS.writeFileSync(f.data, "candidate-schema");
   f.transaction.save({
     version: 1,
@@ -99,7 +106,8 @@ NodeTest.test("unfinished switch restores its snapshot and recovery is idempoten
     pending: { previous: "old", candidate: "broken", phase: "switching", backup },
   });
   NodeAssert.equal((await f.transaction.recover()).ok, true);
-  NodeAssert.equal(NodeFS.readFileSync(f.data, "utf8"), "old-schema");
+  NodeAssert.equal(NodeFS.readFileSync(f.data, "utf8"), "candidate-schema");
+  NodeAssert.equal(NodeFS.readFileSync(backup, "utf8"), "old-schema");
   NodeAssert.equal(readReleaseState(f.root).current, "old");
   NodeAssert.deepEqual(await f.transaction.recover(), { recovered: false });
 });
@@ -116,8 +124,7 @@ NodeTest.test(
     const root = process.argv[1];
     const adapter = {
       validate: async () => {}, waitForIdle: async () => {}, stop: async () => {},
-      backup: async () => { const p=NodePath.join(root,'crash.backup'); NodeFS.copyFileSync(NodePath.join(root,'synthetic-data'),p); return p; },
-      start: async () => { NodeFS.writeFileSync(NodePath.join(root,'synthetic-data'),'new-schema'); process.send('switched'); await new Promise(()=>{}); },
+      start: async () => { NodeFS.writeFileSync(NodePath.join(root,'userdata','synthetic-data'),'new-schema'); process.send('switched'); await new Promise(()=>{}); },
     };
     process.on('message',()=>{});
     await new ReleaseTransaction(root,adapter).switchTo('broken');
@@ -143,7 +150,7 @@ NodeTest.test(
     owner.kill();
     await exited;
     NodeAssert.equal((await f.transaction.recover()).ok, true);
-    NodeAssert.equal(NodeFS.readFileSync(f.data, "utf8"), "old-schema");
+    NodeAssert.equal(NodeFS.readFileSync(f.data, "utf8"), "new-schema");
     NodeAssert.equal(readReleaseState(f.root).current, "old");
   },
 );

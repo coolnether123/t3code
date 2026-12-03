@@ -19,9 +19,10 @@ using it. The default path still requires every package typecheck.
 
 Before removing `-DryRun`, back up the deployment's actual files, service
 configuration, and database. A live database needs a consistent SQLite backup,
-not a plain file copy. Check all pages of `t3 agent snapshot` for active turns
-and pending requests. Preparation changes served files even though it keeps
-processes running.
+not a plain file copy. Check all pages of `t3 agent snapshot` for zero active
+turns, pending requests and calls before restarting. The thread count includes
+saved threads. Preparation changes served files even though it keeps processes
+running.
 
 After preparation, restart the verified service owner during an idle window.
 Keep its existing T3 home, environment identity, authentication, and remote

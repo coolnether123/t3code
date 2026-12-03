@@ -27,7 +27,7 @@ export function initializeReleaseState(root, release) {
   writeJson(file, { version: 1, current: release, good: [release], pending: null });
 }
 
-// The adapter owns service shutdown, offline data snapshots, and runtime proof.
+// The adapter owns service shutdown, release startup, and runtime proof.
 // Keeping the journal separate permits the supervisor to recover without a CLI.
 export class ReleaseTransaction {
   constructor(root, adapter) {
@@ -87,13 +87,10 @@ export class ReleaseTransaction {
         throw error;
       }
       const previousGood = [...state.good];
-      let backupForRollback = null;
-      state.pending = { ...receipt, phase: "stopping", backup: null };
+      state.pending = { ...receipt, phase: "stopping" };
       this.save(state);
       try {
         await this.adapter.stop();
-        state.pending.backup = await this.adapter.backup(receipt.id);
-        backupForRollback = state.pending.backup;
         state.pending.phase = "switching";
         this.save(state);
         state.current = candidate;
@@ -108,8 +105,8 @@ export class ReleaseTransaction {
         state.pending = null;
         this.save(state);
       } catch (error) {
-        // A failed final state write must still have the previous snapshot.
-        state.pending ??= { ...receipt, phase: "rolling-back", backup: backupForRollback };
+        // Keep the previous release in the journal if the final state write fails.
+        state.pending ??= { ...receipt, phase: "rolling-back" };
         state.good = previousGood;
         receipt.failure = String(error);
         receipt.rollback = await this.rollback(state);
@@ -124,15 +121,14 @@ export class ReleaseTransaction {
   async rollback(state) {
     const pending = state.pending;
     try {
-      // Persist before touching data. A repeated recovery restores the same snapshot.
+      // Recovery switches the release pointer and leaves persistent data in place.
       pending.phase = "rolling-back";
       this.save(state);
       await this.adapter.stop();
-      if (pending.backup !== null) await this.adapter.restore(pending.backup);
       state.current = pending.previous;
       this.save(state);
       await this.adapter.start(state.current);
-      const checks = await this.adapter.health(state.current);
+      const checks = await this.adapter.health(state.current, { passive: true });
       if (checks.ok !== true) throw new Error("Previous release health failed");
       state.pending = null;
       this.save(state);

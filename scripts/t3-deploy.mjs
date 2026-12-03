@@ -5,7 +5,6 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeTimersPromises from "node:timers/promises";
 import { ReleaseTransaction, readReleaseState } from "./t3-release-state.mjs";
 import { supervisorCommand } from "./t3-supervisor.mjs";
-import { restoreOfflineUserdata } from "./t3-restore-userdata.mjs";
 import { idleEvidence } from "./t3-deploy-idle.mjs";
 
 function run(exe, args, input) {
@@ -61,65 +60,6 @@ export function retainReleases(root) {
   }
   return deleted;
 }
-// Unknown and unsuccessful snapshots are retained for recovery and diagnosis.
-export function retainSnapshots(config) {
-  const state = readReleaseState(config.releaseRoot);
-  if (state.pending) return [];
-  const lastFile = NodePath.join(config.releaseRoot, "last-deploy.json");
-  if (!NodeFS.existsSync(lastFile)) return [];
-  const latest = readJson(lastFile);
-  const verifiedAt = Date.parse(latest.finishedAt);
-  if (
-    latest.result !== "healthy" ||
-    latest.candidate !== state.current ||
-    !Number.isFinite(verifiedAt)
-  )
-    return [];
-  if (!NodeFS.existsSync(config.backupRoot)) return [];
-  const root = NodePath.resolve(config.backupRoot);
-  if (
-    NodeFS.lstatSync(root).isSymbolicLink() ||
-    NodeFS.realpathSync(root).toLowerCase() !== root.toLowerCase()
-  )
-    throw new Error("Snapshot retention root escapes configured path");
-  const keep = new Set(
-    [state.current, ...state.good.slice(0, 3)].map((p) => NodePath.resolve(p).toLowerCase()),
-  );
-  const targets = [];
-  for (const entry of NodeFS.readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const target = NodePath.join(root, entry.name);
-    const receiptFile = NodePath.join(config.releaseRoot, `receipt-${entry.name}.json`);
-    if (!NodeFS.existsSync(receiptFile)) continue;
-    const receipt = readJson(receiptFile);
-    const finishedAt = Date.parse(receipt.finishedAt);
-    if (
-      receipt.result !== "healthy" ||
-      !Number.isFinite(finishedAt) ||
-      finishedAt >= verifiedAt ||
-      typeof receipt.previous !== "string"
-    )
-      continue;
-    if (keep.has(NodePath.resolve(receipt.previous).toLowerCase())) continue;
-    const manifest = readJson(NodePath.join(target, "snapshot.json"));
-    if (
-      receipt.id !== entry.name ||
-      manifest.id !== entry.name ||
-      manifest.source !== config.baseDir ||
-      manifest.offline !== true
-    )
-      throw new Error("Snapshot retention identity mismatch");
-    if (
-      NodeFS.lstatSync(target).isSymbolicLink() ||
-      NodePath.dirname(NodeFS.realpathSync(target)).toLowerCase() !== root.toLowerCase()
-    )
-      throw new Error("Snapshot retention target escapes backup root");
-    targets.push(target);
-  }
-  // Validate the complete deletion set before removing any private snapshot.
-  for (const target of targets) NodeFS.rmSync(target, { recursive: true });
-  return targets.map((target) => NodePath.basename(target));
-}
 export function productionAdapter(config, io = {}) {
   let oldRuntime;
   let switchAt;
@@ -172,7 +112,6 @@ export function productionAdapter(config, io = {}) {
     } while (offset !== null);
     return pages;
   };
-  const liveUserdata = () => NodeFS.realpathSync(NodePath.join(config.baseDir, "userdata"));
   return {
     async validate(candidate) {
       if (io.expectedCurrent) {
@@ -234,7 +173,10 @@ export function productionAdapter(config, io = {}) {
       idle = io.checkIdleOnce
         ? await confirmIdle()
         : await until(confirmIdle, config.idleTimeoutSeconds ?? 3600);
-      if (!idle) throw new Error("Nightly deployment requires zero active turns and calls");
+      if (!idle)
+        throw new Error(
+          "Nightly deployment requires zero active turns, pending requests and calls",
+        );
       oldRuntime = idle.runtime;
       if (io.recordIdle !== false)
         writeJson(NodePath.join(config.releaseRoot, "last-idle.json"), {
@@ -252,43 +194,10 @@ export function productionAdapter(config, io = {}) {
       if (statuses.some((s) => !s.paused || s.pid !== null))
         throw new Error("Both owners must acknowledge shutdown");
     },
-    async backup(id) {
-      const root = NodePath.join(config.backupRoot, id);
-      NodeFS.mkdirSync(root, { recursive: true });
-      // The live userdata may itself be a junction to another volume; only nested links are refused.
-      NodeFS.cpSync(liveUserdata(), NodePath.join(root, "userdata"), {
-        recursive: true,
-        dereference: false,
-        errorOnExist: true,
-        filter: (source) => {
-          if (NodeFS.lstatSync(source).isSymbolicLink())
-            throw new Error("Offline snapshot cannot contain junctions or symlinks");
-          return true;
-        },
-      });
-      // WAL and SHM are copied together with every database while both owners are stopped.
-      writeJson(NodePath.join(root, "snapshot.json"), {
-        id,
-        source: config.baseDir,
-        offline: true,
-      });
-      return root;
-    },
-    async restore(root) {
-      const manifest = readJson(NodePath.join(root, "snapshot.json"));
-      if (
-        manifest.source !== config.baseDir ||
-        manifest.offline !== true ||
-        manifest.id !== NodePath.basename(root) ||
-        NodePath.dirname(NodePath.resolve(root)) !== NodePath.resolve(config.backupRoot)
-      )
-        throw new Error("Offline snapshot identity mismatch");
-      restoreOfflineUserdata(NodePath.join(root, "userdata"), liveUserdata(), io.renameUserdata);
-    },
     async start(release) {
       await owners("start", release);
     },
-    async health(release) {
+    async health(release, { passive = false } = {}) {
       const observed = await until(async () => {
         const statuses = await owners("status");
         if (
@@ -319,7 +228,7 @@ export function productionAdapter(config, io = {}) {
           migrations: "authenticated-projection-readable",
         };
       }, 300);
-      if (io.passiveHealth) return { ok: true, ...observed, idle };
+      if (passive || io.passiveHealth) return { ok: true, ...observed, idle };
       const threadId = NodeCrypto.randomUUID();
       const nonce = `deploy-proof-${NodeCrypto.randomUUID()}`;
       const act = async (command) => {
@@ -450,8 +359,11 @@ async function main() {
                     throw new Error("Unknown operation");
                   })();
   if (result.result === "healthy") {
-    result.deletedReleases = retainReleases(config.releaseRoot);
-    result.deletedSnapshots = retainSnapshots(config);
+    try {
+      result.deletedReleases = retainReleases(config.releaseRoot);
+    } catch (error) {
+      result.retentionFailure = String(error);
+    }
   }
   console.log(JSON.stringify(result));
   if (result.ok === false || (result.result && result.result !== "healthy")) process.exitCode = 1;
