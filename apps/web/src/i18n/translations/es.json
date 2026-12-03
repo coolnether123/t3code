@@ -12414,6 +12414,9 @@
   "273c1532c1786aa0": "Coste por tipo",
   "30381966430dcfa2": "Tokens por tipo",
   "0391cf3cac1a9fdb": "Coste por velocidad",
+  "f408de0ac0219576": "Tokens por cuenta",
+  "1e6f3af13bd9e9d4": "Coste por cuenta",
+  "749ca7edb4f6539e": "Sin etiqueta",
   "cffe50b67bd844b7": "{n, plural, one {{tokens} token no tiene precio conocido} other {{tokens} tokens no tienen precio conocido}}",
   "bdd13272e8285146": "Definir precio",
   "8b7b761c81db9e5c": [

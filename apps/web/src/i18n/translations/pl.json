@@ -12391,6 +12391,9 @@
   "273c1532c1786aa0": "Koszt według typu",
   "30381966430dcfa2": "Tokeny według typu",
   "0391cf3cac1a9fdb": "Koszt według szybkości",
+  "f408de0ac0219576": "Tokeny według konta",
+  "1e6f3af13bd9e9d4": "Koszt według konta",
+  "749ca7edb4f6539e": "Bez etykiety",
   "cffe50b67bd844b7": "Tokeny: {tokens} bez znanej ceny",
   "bdd13272e8285146": "Ustaw cenę",
   "8b7b761c81db9e5c": [

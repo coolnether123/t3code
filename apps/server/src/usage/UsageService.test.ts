@@ -48,6 +48,7 @@ import { vi } from "vite-plus/test";
 import * as UsageService from "./UsageService.ts";
 import { UsageScanStore } from "./usageScanStore.ts";
 import { initialCodexScanState } from "./usageTranscripts.ts";
+import { projectText } from "../../scripts/usage-export.mjs";
 
 const isUsageSummary = Schema.is(UsageSummarySchema);
 const isUsageReport = Schema.is(UsageReportSchema);
@@ -923,6 +924,59 @@ describe("UsageService", () => {
         Effect.provide(
           serviceLayers({ prefix: "usage-service-codex-isolation-test", home, settings }),
         ),
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("labels accounts and counts an exported copy of a local rollout once", () =>
+    Effect.gen(function* () {
+      const { settings, home } = yield* setup;
+      yield* Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const rollout = (root: string, id: string) =>
+          NodePath.join(root, "sessions", "2026", "08", `rollout-2026-08-01T10-00-00-${id}.jsonl`);
+        const shared = "019e487f-1234-7abc-8def-0123456789ab";
+        const remote = "019e487f-1234-7abc-8def-0123456789ac";
+        const local = "019e487f-1234-7abc-8def-0123456789ad";
+        const imported = NodePath.join(home, "imports", "elora-christine-codex");
+        const files = [
+          [rollout(NodePath.join(home, "codex"), shared), codexTranscript(shared, 10)],
+          [rollout(NodePath.join(home, "codex"), local), codexTranscript(local, 5)],
+          [rollout(imported, shared), projectText("codex", codexTranscript(shared, 10))],
+          [rollout(imported, remote), projectText("codex", codexTranscript(remote, 20))],
+        ] as const;
+        for (const [file, contents] of files) {
+          yield* Effect.promise(() => NodeFSP.mkdir(NodePath.dirname(file), { recursive: true }));
+          yield* Effect.promise(() => NodeFSP.writeFile(file, contents));
+        }
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(
+            NodePath.join(serverConfig.stateDir, "usage-imports.json"),
+            JSON.stringify({
+              version: 1,
+              defaultAccount: "jared",
+              sources: [{ provider: "codex", path: imported, account: "christine" }],
+            }),
+          ),
+        );
+
+        const service = yield* UsageService.make;
+        const summary = yield* service.readSummary(WINDOW);
+        // The copied rollout counts once, under whichever folder held it first.
+        assert.strictEqual(totalOutputTokens(summary), 35);
+        const byAccount = new Map<string | undefined, number>();
+        for (const bucket of summary.buckets) {
+          byAccount.set(
+            bucket.account,
+            (byAccount.get(bucket.account) ?? 0) + bucket.totals.outputTokens,
+          );
+        }
+        assert.deepStrictEqual([...byAccount.keys()].toSorted(), ["christine", "jared"]);
+        assert.isAtLeast(byAccount.get("christine") ?? 0, 20);
+        assert.isAtLeast(byAccount.get("jared") ?? 0, 5);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(serviceLayers({ prefix: "usage-service-accounts-test", home, settings })),
       );
     }).pipe(Effect.scoped),
   );
