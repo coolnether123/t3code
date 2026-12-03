@@ -36,7 +36,7 @@ export async function recoverStartup(config, recover, start, waitForLock = true)
   try {
     await recover();
   } catch (error) {
-    // An active restore owns the same lock; do not start against its partial snapshot.
+    // An active release transaction owns the same lock until the journal is settled.
     for (;;) {
       try {
         await new ReleaseTransaction(config.releaseRoot, {}).exclusive(async () => {
@@ -281,7 +281,7 @@ async function supervise(configFile, mode) {
     serial = serial
       .then(async () => {
         const state = readReleaseState(config.releaseRoot);
-        // Offline snapshots and rollback deliberately keep both owners paused.
+        // The release transaction deliberately keeps both owners paused during the switch.
         if (paused) return;
         if (shouldRestartChild(paused, child)) {
           await start(state.current);

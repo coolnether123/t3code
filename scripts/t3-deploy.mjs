@@ -326,13 +326,25 @@ async function main() {
           ? await Promise.all(
               ["server", "web"].map(async (mode) => {
                 const owner = await supervisorCommand(config, mode, "status");
+                const current = readReleaseState(config.releaseRoot).current;
+                const samePath = (actual, expected) => {
+                  if (!actual) return false;
+                  const resolved = NodePath.resolve(actual);
+                  const expectedPath = NodePath.resolve(expected);
+                  return NodePath.sep === "\\"
+                    ? resolved.toLowerCase() === expectedPath.toLowerCase()
+                    : resolved === expectedPath;
+                };
                 if (
                   !owner.pid ||
                   owner.paused ||
-                  owner.release !== readReleaseState(config.releaseRoot).current ||
-                  NodePath.resolve(owner.script ?? "") !== NodePath.resolve(config.supervisorScript)
-                )
-                  throw new Error(`Invalid ${mode} owner after re-pin`);
+                  !samePath(owner.release, current) ||
+                  !samePath(owner.script, config.supervisorScript)
+                ) {
+                  throw new Error(
+                    `Invalid ${mode} owner after re-pin: ${JSON.stringify({ owner, current, expectedScript: config.supervisorScript })}`,
+                  );
+                }
                 return owner;
               }),
             )
