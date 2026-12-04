@@ -32,6 +32,11 @@ export async function supervisorCommand(config, mode, command, release) {
 export const shouldRestartChild = (paused, child) =>
   !paused && (!child || child.exitCode !== null || child.signalCode !== null);
 
+// HTTP depends on the same event loop that runs provider work. A missed probe
+// cannot establish that a server process has died or that its turns are idle.
+export const shouldRestartAfterHealthMiss = (mode, ready, inStartupGrace, failedChecks) =>
+  mode === "web" && (ready ? failedChecks >= 6 : !inStartupGrace);
+
 export async function recoverStartup(config, recover, start, waitForLock = true) {
   try {
     await recover();
@@ -81,6 +86,20 @@ async function supervise(configFile, mode) {
   let lastProbe = 0;
   let failedChecks = 0;
   let serial = Promise.resolve();
+  const logs = NodePath.join(config.releaseRoot, "supervisor-logs");
+  const logSupervisor = (event, details) => {
+    const line = JSON.stringify({
+      at: new Date().toISOString(),
+      event,
+      pid: child?.pid,
+      ...details,
+    });
+    try {
+      NodeFS.appendFileSync(NodePath.join(logs, `${mode}-supervisor.ndjson`), line + "\n");
+    } catch {
+      console.error(line);
+    }
+  };
   const stop = async () => {
     paused = true;
     if (child && child.exitCode === null && child.signalCode === null) {
@@ -134,7 +153,6 @@ async function supervise(configFile, mode) {
             "--port",
             "6803",
           ]);
-    const logs = NodePath.join(config.releaseRoot, "supervisor-logs");
     NodeFS.mkdirSync(logs, { recursive: true });
     const log = NodeFS.openSync(NodePath.join(logs, `${mode}.log`), "a");
     try {
@@ -165,6 +183,7 @@ async function supervise(configFile, mode) {
     }
     await NodeEvents.once(child, "spawn");
     startedAt = new Date().toISOString();
+    logSupervisor("child-started", { release });
     ready = false;
     startupDeadline = Date.now() + 300000;
     lastProbe = 0;
@@ -284,6 +303,10 @@ async function supervise(configFile, mode) {
         // The release transaction deliberately keeps both owners paused during the switch.
         if (paused) return;
         if (shouldRestartChild(paused, child)) {
+          logSupervisor("restart-after-child-exit", {
+            exitCode: child?.exitCode,
+            signal: child?.signalCode,
+          });
           await start(state.current);
           return;
         }
@@ -295,13 +318,17 @@ async function supervise(configFile, mode) {
           () => false,
         );
         if (healthy) {
+          if (failedChecks > 0) logSupervisor("health-recovered", { failedChecks });
           ready = true;
           failedChecks = 0;
           return;
         }
-        if (!ready && Date.now() < startupDeadline) return;
         failedChecks++;
-        if (!ready || failedChecks >= 6) await start(state.current);
+        if (failedChecks === 1) logSupervisor("health-missed", { ready });
+        if (shouldRestartAfterHealthMiss(mode, ready, Date.now() < startupDeadline, failedChecks)) {
+          logSupervisor("restart-after-health-misses", { ready, failedChecks });
+          await start(state.current);
+        }
       })
       .catch(() => {});
   }, 5000);

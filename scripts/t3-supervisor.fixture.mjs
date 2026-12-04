@@ -6,9 +6,25 @@ import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeNet from "node:net";
 import * as NodeEvents from "node:events";
-import { supervisorCommand } from "./t3-supervisor.mjs";
+import { shouldRestartAfterHealthMiss, supervisorCommand } from "./t3-supervisor.mjs";
 import { initializeReleaseState } from "./t3-release-state.mjs";
 import { retainReleases } from "./t3-deploy.mjs";
+
+NodeTest.test(
+  "HTTP failures do not recycle a live server during startup or after readiness",
+  () => {
+    NodeAssert.equal(shouldRestartAfterHealthMiss("server", false, false, 1), false);
+    NodeAssert.equal(shouldRestartAfterHealthMiss("server", true, false, 6), false);
+  },
+);
+
+NodeTest.test("web watchdog still honors startup grace and consecutive misses", () => {
+  NodeAssert.equal(shouldRestartAfterHealthMiss("web", false, true, 1), false);
+  NodeAssert.equal(shouldRestartAfterHealthMiss("web", false, false, 1), true);
+  NodeAssert.equal(shouldRestartAfterHealthMiss("web", true, false, 5), false);
+  NodeAssert.equal(shouldRestartAfterHealthMiss("web", true, false, 6), true);
+});
+
 NodeTest.test(
   "both supervisors acknowledge pause and replace only their captured children",
   async (t) => {
