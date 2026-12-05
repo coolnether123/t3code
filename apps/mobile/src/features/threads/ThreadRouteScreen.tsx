@@ -1,3 +1,7 @@
+import {
+  deriveLatestContextWindowSnapshot,
+  latestProviderTurnTokenUsage,
+} from "@t3tools/client-runtime/state/context-window";
 import * as Dialog from "../../components/ui/Dialog";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useRememberThreadProject } from "./useRememberThreadProject";
@@ -635,6 +639,20 @@ function ThreadRouteContent(
   );
   const selectedThreadDetailState = props.selectedThreadDetailState;
   const selectedThreadDetail = Option.getOrNull(selectedThreadDetailState.data);
+  const contextProviderThread = selectedThreadDetail?.providerThreads.find(
+    (provider) => provider.id === selectedThreadDetail.thread.activeProviderThreadId,
+  );
+  const contextWindow = selectedThreadDetail
+    ? deriveLatestContextWindowSnapshot(
+        selectedThreadDetail.visibleTurnItems,
+        latestProviderTurnTokenUsage(
+          selectedThreadDetail.providerTurns,
+          selectedThreadDetail,
+          contextProviderThread,
+        ),
+        contextProviderThread ?? null,
+      )
+    : null;
   const { selectedThreadCwd, selectedThreadWorktreePath } = useSelectedThreadWorktree();
   const startSideChat = useStartSideChat();
   const missingWorkspace = useMissingWorkspace(selectedThread);
@@ -1355,6 +1373,7 @@ function ThreadRouteContent(
         header={
           props.inspectorPresentation ? null : (
             <ThreadRouteHeader
+              contextWindow={contextWindow}
               title={selectedThread.title}
               project={selectedThreadProject}
               statusLabel={threadStatusLabel}

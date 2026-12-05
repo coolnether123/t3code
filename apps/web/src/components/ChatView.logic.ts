@@ -39,6 +39,9 @@ import {
   type ModelSelection,
   type OrchestrationMessageContext,
   type PreviewAnnotationPayload,
+  type CallOptions,
+  type RuntimeMode,
+  type ProviderInteractionMode,
   ProviderDriverKind,
   type ProviderInstanceId,
   type ProviderThreadId,
@@ -110,6 +113,7 @@ import type { DesktopPreviewOverlay } from "../previewStateStore";
 import type { RightPanelSurface } from "../rightPanelStore";
 import {
   NO_PROVIDER_MODEL_SELECTION,
+  canKeepExplicitProviderInstanceSelection,
   resolveSelectableProviderInstanceEntry,
   type ProviderInstanceEntry,
 } from "../providerInstances";
@@ -121,6 +125,31 @@ export const LAST_INVOKED_SCRIPT_BY_PROJECT_KEY = "t3code:last-invoked-script-by
 export const MAX_HIDDEN_MOUNTED_TERMINAL_THREADS = 10;
 
 export const ENVIRONMENT_RECONNECT_WARNING_GRACE_MS = 2_000;
+
+/** Reuse the ordinary create command with the draft's identity and call voice selection. */
+export function buildVoiceThreadCreateInput(input: {
+  thread: Thread;
+  projectId: ProjectId;
+  options: CallOptions;
+  runtimeMode: RuntimeMode;
+  interactionMode: ProviderInteractionMode;
+  branch: string | null;
+}) {
+  return {
+    environmentId: input.thread.environmentId,
+    input: {
+      threadId: input.thread.id,
+      projectId: input.projectId,
+      title: input.thread.title,
+      modelSelection: input.options.modelSelection,
+      runtimeMode: input.runtimeMode,
+      interactionMode: input.interactionMode,
+      branch: input.branch,
+      worktreePath: input.thread.worktreePath,
+      createdAt: input.thread.createdAt,
+    },
+  };
+}
 
 export function agentControlledBrowserCloseConfirmation(
   surfaces: readonly RightPanelSurface[],
@@ -287,6 +316,61 @@ export function shouldDockDraftHeroForSubmission(input: {
   );
 }
 
+export function shouldQueueFollowUp(input: {
+  phase: SessionPhase;
+  followUpBehavior: "queue" | "steer";
+  hasThread: boolean;
+  hasContent: boolean;
+  hasPendingRequest: boolean;
+  hasDirectAnnotation: boolean;
+}): boolean {
+  return (
+    input.phase === "running" &&
+    input.followUpBehavior === "queue" &&
+    input.hasThread &&
+    input.hasContent &&
+    !input.hasPendingRequest &&
+    !input.hasDirectAnnotation
+  );
+}
+
+export function resolveFollowUpSubmission(input: {
+  phase: SessionPhase;
+  followUpBehavior: "queue" | "steer";
+  hasThread: boolean;
+  hasContent: boolean;
+  hasPendingRequest: boolean;
+  hasDirectAnnotation: boolean;
+  hasQueuedFollowUps: boolean;
+  isSendBusy: boolean;
+  isConnecting: boolean;
+  isThreadLoading: boolean;
+  isEnvironmentUnavailable: boolean;
+}): "steer" | "queue" | "send" {
+  if (
+    input.phase === "running" &&
+    input.followUpBehavior === "steer" &&
+    input.hasThread &&
+    input.hasContent &&
+    !input.hasDirectAnnotation
+  ) {
+    return "steer";
+  }
+  if (shouldQueueFollowUp(input)) return "queue";
+  if (
+    input.hasQueuedFollowUps &&
+    input.hasContent &&
+    !input.hasPendingRequest &&
+    !input.hasDirectAnnotation &&
+    (input.phase === "running" || (!input.isSendBusy && !input.isConnecting)) &&
+    !input.isThreadLoading &&
+    !input.isEnvironmentUnavailable
+  ) {
+    return "queue";
+  }
+  return "send";
+}
+
 export function shouldReleaseTimelineAnchorForToolActivity(input: {
   anchorMessageId: MessageId | null;
   liveFollowEnabled: boolean;
@@ -363,6 +447,8 @@ export function resolveDraftHeroState(input: {
 export type HeldThreadTimeline<T extends readonly unknown[]> = {
   threadKey: string | null;
   entries: T;
+  markdownCwd?: string | null;
+  workspaceRoot?: string | null;
 };
 
 const MAX_REMEMBERED_THREAD_TIMELINES = 16;
@@ -415,6 +501,7 @@ export function resolveThreadSwitchTimeline<T extends readonly unknown[]>(input:
   activeThreadKey: string | null;
   nextEntries: T;
   rememberedForActive?: T | null;
+  lastReady?: HeldThreadTimeline<T> | null;
 }): T {
   if (input.nextEntries.length > 0) {
     return input.nextEntries;
@@ -539,7 +626,8 @@ export function resolveComposerProviderSelection(input: {
     input.candidateInstanceIds
       .map((candidate) =>
         compatibleEntries.find(
-          (entry) => entry.instanceId === candidate && entry.enabled && entry.isAvailable,
+          (entry) =>
+            entry.instanceId === candidate && canKeepExplicitProviderInstanceSelection(entry),
         ),
       )
       .find((entry) => entry !== undefined) ??

@@ -871,7 +871,7 @@ it.effect("keeps the pre-rewind snapshot of a folder a failed rewind could not p
             input.checkpointRef === targets[1]!.checkpoint.ref ||
             input.checkpointRef === preRewindRefs.get("/repo/first")
               ? Effect.fail(failure)
-              : Effect.succeed(true),
+              : Effect.succeed({ restored: true as const, commitOid: "a".repeat(40) }),
           deleteCheckpointRefs: (input) =>
             Effect.sync(() => {
               for (const ref of input.checkpointRefs) {

@@ -472,7 +472,8 @@ export interface AcpAdapterV2Flavor {
    */
   readonly watchPromptOutcome?: (
     sessionId: string,
-    turnStart?: AcpPromptOutcomeCheck,
+    turnStart: AcpPromptOutcomeCheck | undefined,
+    model: string,
   ) => Effect.Effect<AcpPromptOutcomeCheck>;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /**
@@ -490,6 +491,7 @@ export interface AcpAdapterV2Flavor {
     EffectAcpSchema.InitializeRequest["clientCapabilities"]
   >["_meta"];
   readonly mcpOverHttp?: boolean;
+  readonly additionalMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   /**
    * The agent has no tool search of its own, so T3 lists optional tools on demand.
    * `"proxy"` keeps a fixed core set plus `tool_search` and `tool_call` for agents that freeze tools per turn.
@@ -1262,16 +1264,30 @@ function acpMcpContext(
   mcpOverHttp: boolean | undefined,
   deferMcpTools: boolean | "proxy" | undefined,
   callLauncher: string | undefined,
+  configuredServers: ReadonlyArray<EffectAcpSchema.McpServer> = [],
   resolveCommand: (server: string, command: string) => string = (_server, command) => command,
 ): AcpMcpContext {
+  const servers = [
+    ...new Map(
+      configuredServers
+        .filter((server) => server.name !== "t3-code")
+        .map((server) => [server.name, server]),
+    ).values(),
+  ];
   if (session === undefined) {
-    return { servers: [], acpServers: [], httpServers: [] };
+    return { servers, acpServers: [], httpServers: [] };
   }
   const exposure = mcpToolExposureMode(deferMcpTools);
   const bridgeToolExposure = exposure === "deferred-proxy" ? exposure : undefined;
   // Both lists carry them: an agent that takes T3's server over ACP or HTTP
   // gets only that list, so the user's servers would otherwise be lost.
-  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
+  const userServers = [
+    ...new Map(
+      [...servers, ...acpUserMcpServers(session.tools?.servers ?? [], resolveCommand)].map(
+        (server) => [server.name, server],
+      ),
+    ).values(),
+  ];
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
   return {
     servers: [
@@ -2159,7 +2175,7 @@ function acpRootSessionUpdateIngestsOutput(
   }
 }
 
-/** Monitor wakes arrive as their own chunk led by a tagged `<monitor-event task_id=…>`; bare mentions are content. */
+/** Monitor wakes arrive as their own chunk led by a tagged `<monitor-event task_id=â€¦>`; bare mentions are content. */
 const acpIsMonitorChatter = (text: string) =>
   /^\s*(?:<monitor-event\s|Monitor\s+["']?[0-9a-f-]{8,}["']?\s+ended)/i.test(text);
 
@@ -2670,7 +2686,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const readMcpContext = (threadId: ThreadId | null) =>
     threadId === null
       ? Effect.succeed(
-          acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
+          acpMcpContext(
+            undefined,
+            self,
+            flavor.mcpOverHttp,
+            flavor.deferMcpTools,
+            callLauncher,
+            flavor.additionalMcpServers,
+          ),
         )
       : Effect.gen(function* () {
           const session = yield* mcpSessions.read(threadId);
@@ -2681,6 +2704,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             flavor.mcpOverHttp,
             flavor.deferMcpTools,
             callLauncher,
+            flavor.additionalMcpServers,
             (server, command) => commands.get(server) ?? command,
           );
         });
@@ -3337,12 +3361,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         // Grok re-prompts on stale monitor notices; suppress output until a genuine terminal or app turn.
         const suppressPostSettleMonitorPrompt = yield* Ref.make(false);
         const runningBackgroundTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
-        // Background command task id → the completed turn that owns its row. Ended commands stay,
+        // Background command task id â†’ the completed turn that owns its row. Ended commands stay,
         // bounded, so a later authoritative terminal still corrects the row on its run.
         const detachedBackgroundCommands = yield* Ref.make<ReadonlyMap<string, ActiveAcpTurn>>(
           new Map(),
         );
-        // Released outliving tool calls without a background task id → the completed turn that owns their row.
+        // Released outliving tool calls without a background task id â†’ the completed turn that owns their row.
         const detachedUnawaitedTools = yield* Ref.make<ReadonlyMap<string, ActiveAcpTurn>>(
           new Map(),
         );
@@ -11759,7 +11783,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const checkPromptOutcome =
               flavor.watchPromptOutcome === undefined
                 ? undefined
-                : yield* flavor.watchPromptOutcome(requestedSessionId);
+                : yield* flavor.watchPromptOutcome(
+                    requestedSessionId,
+                    undefined,
+                    turnInput.modelSelection.model,
+                  );
             context.turnOutcomeCheck = checkPromptOutcome;
             const promptGeneration = yield* Ref.get(runtimeCallbackGeneration);
             const promptOptions = {
@@ -11873,6 +11901,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   : yield* flavor.watchPromptOutcome(
                       context.nativeThreadId,
                       context.turnOutcomeCheck,
+                      context.input.modelSelection.model,
                     );
               const dispatched = yield* Deferred.make<void, never>();
               let pendingSteer: PendingPromptSteer | undefined;

@@ -1,3 +1,7 @@
+import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
+import { LegacyUsageRpcGroup } from "@t3tools/contracts";
+import { otisRpcHandlers } from "./otis/otisRpc.ts";
+import * as UsageResetCheck from "./usage/UsageResetCheck.ts";
 import {
   AgentToolsListError,
   GitCommandError,
@@ -325,7 +329,7 @@ const resolveDiscoveryForConfig = <A, E, R>(
     Effect.map(Option.getOrElse(onTimeout)),
   );
 
-const resolveAvailableEditorsForConfig = <A, E, R>(
+export const resolveAvailableEditorsForConfig = <A, E, R>(
   discovery: Effect.Effect<ReadonlyArray<A>, E, R>,
 ) => resolveDiscoveryForConfig(discovery, () => []);
 
@@ -781,6 +785,8 @@ const isOtherWsRpc = (rpc: ServerWsRpc): rpc is Exclude<ServerWsRpc, SplitWsRpc>
 const serverWsRpcs = Array.from(ServerWsRpcGroup.requests.values());
 const SplitWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isSplitWsRpc));
 const OtherWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isOtherWsRpc));
+const ServerUsageRpcGroup = LegacyUsageRpcGroup.middleware(RpcInstrumentation);
+
 function toAuthAccessStreamEvent(
   change: Exclude<
     PairingGrantStore.BootstrapCredentialChange | SessionStore.SessionCredentialChange,
@@ -834,7 +840,11 @@ const MAX_CLIENT_APP_VERSION_LENGTH = 64;
 const MAX_CLIENT_BROWSER_LENGTH = 64;
 const MAX_CLIENT_DEVICE_MODEL_LENGTH = 80;
 
-function hasCompatibleOrchestrationProtocol(url: URL): boolean {
+export function isLegacyUsageProtocol(url: URL): boolean {
+  return !url.searchParams.has(ORCHESTRATION_PROTOCOL_QUERY_PARAM);
+}
+
+export function hasCompatibleOrchestrationProtocol(url: URL): boolean {
   return (
     url.searchParams.get(ORCHESTRATION_PROTOCOL_QUERY_PARAM) ===
     String(ORCHESTRATION_PROTOCOL_VERSION)
@@ -849,7 +859,7 @@ function readSettingsClient(url: URL) {
   };
 }
 
-function shouldUseBoundedThreadSnapshot(input: {
+export function shouldUseBoundedThreadSnapshot(input: {
   readonly acceptBoundedSnapshot?: boolean;
   readonly acceptDeferredWork?: boolean;
 }): boolean {
@@ -1490,6 +1500,7 @@ export const layerWsRpc = (
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
   settingsClient: ServerSettings.SettingsClient,
+  fleet = otisRpcHandlers,
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
@@ -1577,6 +1588,8 @@ export const layerWsRpc = (
               Effect.orElseSucceed(() => null),
             );
       const usage = yield* UsageService.UsageService;
+      const resetCheck = yield* UsageResetCheck.UsageResetCheck;
+      const communityCheck = yield* UsageResetCheck.UsageCommunityCheck;
       const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
       const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
@@ -1602,6 +1615,7 @@ export const layerWsRpc = (
         threadManagement.getThreadShell,
       );
       const previewManager = yield* PreviewManager.PreviewManager;
+      const previewAutomationBroker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
       const portDiscovery = yield* PortScanner.PortDiscovery;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -2092,6 +2106,7 @@ export const layerWsRpc = (
       });
 
       const handlers = ServerWsRpcGroup.of({
+        ...(yield* fleet),
         [WS_METHODS.issuesList]: (input) => issues.list(input),
         [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
         [WS_METHODS.issuesComments]: (input) => issues.comments(input),
@@ -3027,6 +3042,14 @@ export const layerWsRpc = (
         [WS_METHODS.serverGetResourceTelemetryHistory]: (input) =>
           resourceTelemetry.readHistory(input),
         [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
+        [WS_METHODS.serverGetUsageReport]: (input) => usage.readReport(input),
+        [WS_METHODS.serverGetResetCheck]: () => resetCheck.read,
+        [WS_METHODS.serverStartResetCheck]: () => resetCheck.start,
+        [WS_METHODS.serverCancelResetCheck]: () => resetCheck.cancel,
+        [WS_METHODS.serverGetCommunityCheck]: () => communityCheck.read,
+        [WS_METHODS.serverStartCommunityCheck]: () => communityCheck.start,
+        [WS_METHODS.serverCancelCommunityCheck]: () => communityCheck.cancel,
+
         [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
         [WS_METHODS.serverRetryResourceTelemetry]: (_input) => resourceTelemetry.retry,
         [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
@@ -3655,6 +3678,13 @@ export const layerWsRpc = (
         [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
         [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),
         [WS_METHODS.previewClose]: (input) => previewManager.close(input),
+        [WS_METHODS.previewAutomationConnect]: (input) =>
+          previewAutomationBroker
+            .connect(input)
+            .pipe(Effect.flatMap((stream) => Stream.toQueue(stream, { capacity: "unbounded" }))),
+        [WS_METHODS.previewAutomationRespond]: (input) => previewAutomationBroker.respond(input),
+        [WS_METHODS.previewAutomationFocusHost]: (input) =>
+          previewAutomationBroker.focusHost(input),
         [WS_METHODS.previewList]: (input) => previewManager.list(input),
         [WS_METHODS.previewClearProfile]: (input) => serverBrowser.clearProfile(input.profileId),
         [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
@@ -4004,6 +4034,8 @@ export const WS_RPC_SERVER_OPTIONS = {
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
+    const fleet = Effect.succeed(yield* otisRpcHandlers);
+    const previewAutomationBroker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
@@ -4025,7 +4057,11 @@ export const layer = Layer.unwrap(
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const url = requestUrl(request);
-        if (Option.isNone(url) || !hasCompatibleOrchestrationProtocol(url.value)) {
+        const legacyUsage = Option.isSome(url) && isLegacyUsageProtocol(url.value);
+        if (
+          Option.isNone(url) ||
+          (!legacyUsage && !hasCompatibleOrchestrationProtocol(url.value))
+        ) {
           return HttpServerResponse.jsonUnsafe(
             {
               code: "orchestration_protocol_incompatible",
@@ -4060,7 +4096,11 @@ export const layer = Layer.unwrap(
         const reportProfiles = yield* serverBrowser.profileReporter;
         const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
           const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
-          yield* RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
+          yield* (
+            legacyUsage
+              ? RpcServer.make(ServerUsageRpcGroup, WS_RPC_SERVER_OPTIONS)
+              : RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS)
+          ).pipe(
             Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol)),
             Effect.provide(
               Layer.merge(
@@ -4093,7 +4133,14 @@ export const layer = Layer.unwrap(
               serverBrowser,
               reportProfiles,
               readSettingsClient(url.value),
+              fleet,
             ).pipe(
+              Layer.provide(
+                Layer.succeed(
+                  PreviewAutomationBroker.PreviewAutomationBroker,
+                  previewAutomationBroker,
+                ),
+              ),
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),

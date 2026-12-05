@@ -56,6 +56,7 @@ import * as Schema from "effect/Schema";
 import { useAtomValue } from "@effect/atom-react";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
 import { useThreadRouteTarget } from "./useThreadRouteTarget";
+import { useSidebarEnvironmentScope } from "./useSidebarEnvironmentScope";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -465,6 +466,7 @@ export function resolveDefaultProjectRef(
 }
 
 export function useHandleNewThread() {
+  const { selectedEnvironmentId } = useSidebarEnvironmentScope();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const [lastUsedProjectKey] = useLocalStorage(
     LAST_USED_PROJECT_STORAGE_KEY,
@@ -490,7 +492,10 @@ export function useHandleNewThread() {
   const handleNewThread = useNewThreadHandler();
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const defaultProjectRef = resolveDefaultProjectRef(
-    projects,
+    projects.filter(
+      (project) =>
+        selectedEnvironmentId === null || project.environmentId === selectedEnvironmentId,
+    ),
     projectOrder,
     lastUsedProjectKey,
     defaultProjectFallbackReady,
@@ -501,6 +506,7 @@ export function useHandleNewThread() {
     activeDraftThread,
     activeThread,
     defaultProjectRef,
+    selectedEnvironmentId,
     defaultProjectFallbackReady,
     handleNewThread,
     routeDraftId,

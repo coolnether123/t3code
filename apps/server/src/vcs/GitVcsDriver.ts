@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - Git checkpoint names require native path handling and a synchronous content digest.
+import * as NodePath from "node:path";
 import * as NodeBuffer from "node:buffer";
 
 import * as Arr from "effect/Array";
@@ -898,7 +900,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     return {
       kind: "git" as const,
       rootPath: lines[1]!,
-      metadataPath: lines[2] || null,
+      metadataPath: lines[2] ? path.resolve(cwd, lines[2]) : null,
       freshness: yield* nowFreshness(),
     };
   });
@@ -1099,6 +1101,32 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         }
         const commit = result.stdout.trim();
         return Effect.succeed(commit.length > 0 ? commit : null);
+      }),
+    );
+
+  const checkpointRefExists = (cwd: string, checkpointRef: string) =>
+    execute({
+      operation: "GitVcsDriver.checkpoints.checkpointRefExists",
+      cwd,
+      args: ["show-ref", "--verify", "--quiet", checkpointRef],
+      allowNonZeroExit: true,
+    }).pipe(Effect.map((result) => result.exitCode === 0));
+
+  const normalizedPath = (value: string, base: string) =>
+    NodePath.normalize(NodePath.resolve(base, value))
+      .replace(/[\\/]$/, "")
+      .toLowerCase();
+
+  const resolveBranch = (cwd: string) =>
+    execute({
+      operation: "GitVcsDriver.checkpoints.resolveBranch",
+      cwd,
+      args: ["symbolic-ref", "--short", "--quiet", "HEAD"],
+      allowNonZeroExit: true,
+    }).pipe(
+      Effect.map((result) => {
+        const branch = result.stdout.trim();
+        return result.exitCode === 0 && branch.length > 0 ? branch : null;
       }),
     );
 
@@ -2402,14 +2430,69 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (input) {
       const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
 
-      let commitOid = yield* resolveCheckpointCommit(input.cwd, input.checkpointRef);
-
-      if (!commitOid && input.fallbackToHead === true) {
-        commitOid = yield* resolveHeadCommit(input.cwd);
+      const repository = yield* detectRepository(input.cwd).pipe(Effect.orElseSucceed(() => null));
+      if (!repository) {
+        return {
+          restored: false,
+          reason: "workspace-unavailable",
+          detail: "The configured workspace is not an available Git worktree.",
+        } satisfies VcsDriver.VcsCheckpointRestoreResult;
+      }
+      const expectedRootRepository = input.expectedRepositoryRoot
+        ? yield* detectRepository(input.expectedRepositoryRoot).pipe(
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
+      const repositoryMatchesExpectedRoot = input.expectedRepositoryRoot
+        ? expectedRootRepository !== null &&
+          (repository.metadataPath && expectedRootRepository.metadataPath
+            ? normalizedPath(repository.metadataPath, input.cwd) ===
+              normalizedPath(expectedRootRepository.metadataPath, input.expectedRepositoryRoot)
+            : normalizedPath(repository.rootPath, input.cwd) ===
+              normalizedPath(expectedRootRepository.rootPath, input.expectedRepositoryRoot))
+        : true;
+      const repositoryMatchesExpectedIdentity = input.expectedRepository
+        ? repository.metadataPath && input.expectedRepository.metadataPath
+          ? normalizedPath(repository.metadataPath, input.cwd) ===
+            normalizedPath(input.expectedRepository.metadataPath, input.cwd)
+          : normalizedPath(repository.rootPath, input.cwd) ===
+            normalizedPath(input.expectedRepository.rootPath, input.cwd)
+        : true;
+      const repositoryMatchesExpected =
+        repositoryMatchesExpectedRoot && repositoryMatchesExpectedIdentity;
+      if (!repositoryMatchesExpected) {
+        return {
+          restored: false,
+          reason: "repository-mismatch",
+          detail: "The configured workspace belongs to a different repository.",
+        } satisfies VcsDriver.VcsCheckpointRestoreResult;
       }
 
+      if (input.expectedBranch !== undefined && input.expectedBranch !== null) {
+        const branch = yield* resolveBranch(input.cwd);
+        if (branch !== input.expectedBranch) {
+          return {
+            restored: false,
+            reason: "branch-mismatch",
+            detail: `The workspace is on '${branch ?? "detached HEAD"}', not '${input.expectedBranch}'.`,
+          } satisfies VcsDriver.VcsCheckpointRestoreResult;
+        }
+      }
+
+      const targetRefExists = yield* checkpointRefExists(input.cwd, input.checkpointRef);
+      const commitOid = targetRefExists
+        ? yield* resolveCheckpointCommit(input.cwd, input.checkpointRef)
+        : input.fallbackToHead === true
+          ? yield* resolveHeadCommit(input.cwd)
+          : null;
       if (!commitOid) {
-        return false;
+        return {
+          restored: false,
+          reason: targetRefExists ? "checkpoint-invalid" : "checkpoint-missing",
+          detail: targetRefExists
+            ? `Checkpoint ref '${input.checkpointRef}' does not resolve to a commit.`
+            : `Checkpoint ref '${input.checkpointRef}' is missing.`,
+        } satisfies VcsDriver.VcsCheckpointRestoreResult;
       }
       // Folders with checkpoints of their own are another restore's to change.
       const scope = [".", ...excludedPathspecs(input.excludePaths)];
@@ -2555,6 +2638,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         onSpawn,
       });
       let cleaned = yield* clean;
+      let workspaceEmpty = false;
       // Removing a new .gitignore exposes the files it hid; clean again until nothing is left.
       for (
         let pass = 1;
@@ -2562,9 +2646,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         pass++
       ) {
         yield* recreateWorkspace;
+        workspaceEmpty = yield* fileSystem.readDirectory(input.cwd).pipe(
+          Effect.map((entries) => entries.length === 0),
+          Effect.orElseSucceed(() => false),
+        );
+        if (workspaceEmpty) break;
         cleaned = yield* clean;
       }
-      if (cleaned.exitCode === 0 && /^Removing /m.test(cleaned.stdout)) {
+      if (!workspaceEmpty && cleaned.exitCode === 0 && /^Removing /m.test(cleaned.stdout)) {
         yield* recreateWorkspace;
         const remaining = yield* execute({
           operation,
@@ -2631,7 +2720,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         ),
       );
 
-      return true;
+      return { restored: true, commitOid } satisfies VcsDriver.VcsCheckpointRestoreResult;
     }, Effect.scoped),
 
     diffCheckpoints: Effect.fn("GitVcsDriver.checkpoints.diffCheckpoints")(function* (input) {

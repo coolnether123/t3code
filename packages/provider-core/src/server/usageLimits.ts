@@ -73,13 +73,21 @@ export function applyUsageLimitsUpdate(input: {
         ? { windowDurationMins: existing.windowDurationMins }
         : {}),
     };
+    merged.set(window.id, next);
     if (existing === undefined || !usageWindowEquals(existing, next)) {
-      merged.set(window.id, next);
       changed = true;
     }
   }
   if (!changed && previous !== undefined) {
     return previous;
+  }
+  if (previous !== undefined) {
+    const reportedIds = new Set(update.windows.map((window) => window.id));
+    for (const window of previous.windows) {
+      if (!reportedIds.has(window.id) && window.reportedAt === undefined) {
+        merged.set(window.id, { ...window, reportedAt: previous.checkedAt });
+      }
+    }
   }
   const unavailable =
     previous === undefined ? { reason: "probeFailed" as const } : previous.unavailable;
