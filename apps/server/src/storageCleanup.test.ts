@@ -2588,6 +2588,7 @@ describe("orphan worktree reports", () => {
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const clock = yield* Clock.Clock;
+          const fixturePaths = yield* Path.Path;
           let now = NOW_MS;
           let parent: string | undefined;
           let slowDirectory: string | undefined;
@@ -2609,21 +2610,21 @@ describe("orphan worktree reports", () => {
             }),
           );
           fixture.setThreads([]);
-          parent = `${fixture.config.worktreesDir}/repository`;
-          const cached = `${parent}/a-cached`;
-          const later = `${parent}/b-cached`;
-          const discovered = `${parent}/c-discovered`;
+          parent = fixturePaths.join(fixture.config.worktreesDir, "repository");
+          const cached = fixturePaths.join(parent, "a-cached");
+          const later = fixturePaths.join(parent, "b-cached");
+          const discovered = fixturePaths.join(parent, "c-discovered");
           for (const directory of [cached, later]) {
-            yield* fs.makeDirectory(`${directory}/build`, { recursive: true });
+            yield* fs.makeDirectory(fixturePaths.join(directory, "build"), { recursive: true });
             yield* fs.utimes(directory, 1, 1);
           }
-          const bundle = `${later}/build/bundle.js`;
+          const bundle = fixturePaths.join(later, "build", "bundle.js");
           yield* fs.writeFileString(bundle, "x".repeat(64 * 1024));
           const size = yield* allocatedBytes(fs, bundle);
           const first = yield* fixture.service.runNow;
           expect(first.entries.find((entry) => entry.path === later)?.bytes).toBe(size);
 
-          slowDirectory = `${cached}/build`;
+          slowDirectory = fixturePaths.join(cached, "build");
           yield* fs.remove(bundle);
           yield* fs.makeDirectory(discovered);
           yield* fs.utimes(discovered, 1, 1);
@@ -2642,6 +2643,7 @@ describe("orphan worktree reports", () => {
     runCleanupTest(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
+        const fixturePaths = yield* Path.Path;
         let unreadable: string | undefined;
         const fixture = yield* cleanupFixture().pipe(
           Effect.provideService(FileSystem.FileSystem, {
@@ -2654,9 +2656,9 @@ describe("orphan worktree reports", () => {
           }),
         );
         fixture.setThreads([]);
-        const orphan = `${fixture.config.worktreesDir}/repository/orphan`;
-        const build = `${orphan}/build`;
-        const bundle = `${build}/bundle.js`;
+        const orphan = fixturePaths.join(fixture.config.worktreesDir, "repository", "orphan");
+        const build = fixturePaths.join(orphan, "build");
+        const bundle = fixturePaths.join(build, "bundle.js");
         yield* fs.makeDirectory(build, { recursive: true });
         yield* fs.writeFileString(bundle, "build output");
         yield* fs.utimes(orphan, 1, 1);

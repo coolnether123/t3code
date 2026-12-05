@@ -14,7 +14,8 @@ async function scenario(kind) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-nightly-synthetic-"));
   const repository = NodePath.join(root, "Worktrees/owner");
   const artifacts = NodePath.join(root, "artifacts");
-  const followsMain = ["main", "dry-run"].includes(kind);
+  const followsMain = ["main", "main-without-nightly", "dry-run"].includes(kind);
+  const hasNightly = kind !== "main-without-nightly";
   NodeFS.mkdirSync(repository, { recursive: true });
   NodeFS.mkdirSync(artifacts);
   const git = (args, cwd = repository, allowFailure = false) => {
@@ -97,8 +98,10 @@ async function scenario(kind) {
       );
     git(["add", "."], upstream);
     git(["-c", "core.hooksPath=NUL", "commit", "-m", "upstream fixture"], upstream);
-    git(["tag", tag], upstream);
-    git(["push", "upstream", tag], upstream);
+    if (hasNightly) {
+      git(["tag", tag], upstream);
+      git(["push", "upstream", tag], upstream);
+    }
     if (followsMain) {
       write(upstream, "src/efficiency.ts", "export const compact = true;\n");
       git(["add", "src/efficiency.ts"], upstream);
@@ -193,7 +196,13 @@ async function scenario(kind) {
           );
           NodeAssert.equal(
             args[3],
-            git(["rev-parse", `refs/t3-sync/upstream/${tag}^{commit}`], cwd).text,
+            git(
+              [
+                "rev-parse",
+                hasNightly ? `refs/t3-sync/upstream/${tag}^{commit}` : "refs/remotes/upstream/main",
+              ],
+              cwd,
+            ).text,
           );
           const message = git(["log", "-1", "--format=%B"], cwd).text;
           NodeAssert.equal(message.match(/Otis-Task:/g)?.length, 1);
@@ -230,7 +239,7 @@ async function scenario(kind) {
       NodeAssert.equal(git(["ls-remote", "origin", "refs/heads/main"]).text.split(/\s/)[0], fork);
       NodeAssert.equal(git(["ls-remote", "origin", `refs/heads/${result.branch}`]).text, "");
       NodeAssert.equal(NodeFS.existsSync(result.worktree), false);
-    } else if (["green", "inherited", "main", "budget"].includes(kind)) {
+    } else if (["green", "inherited", "main", "main-without-nightly", "budget"].includes(kind)) {
       if (kind === "budget") NodeAssert.deepEqual(result.contextBudget.resolved, { tools: 28 });
       NodeAssert.equal(
         result.result,
@@ -249,10 +258,19 @@ async function scenario(kind) {
           git(["ls-remote", "origin", "refs/heads/main"]).text.split(/\s/)[0],
           result.commit,
         );
-        NodeAssert.match(
-          git(["show", `${result.commit}:src/efficiency.ts`]).text,
-          /compact = true/,
-        );
+        if (hasNightly) {
+          NodeAssert.equal(result.sourceRef, `refs/tags/${tag}`);
+          NodeAssert.notEqual(
+            git(["cat-file", "-e", `${result.commit}:src/efficiency.ts`], repository, true).code,
+            0,
+          );
+        } else {
+          NodeAssert.equal(result.sourceRef, "refs/heads/main");
+          NodeAssert.match(
+            git(["show", `${result.commit}:src/efficiency.ts`]).text,
+            /compact = true/,
+          );
+        }
       }
       await runNightly(file, io);
       NodeAssert.equal(
@@ -292,6 +310,7 @@ it.each([
   "inherited",
   "unavailable",
   "main",
+  "main-without-nightly",
   "build-failure",
   "install-failure",
   "dry-run",

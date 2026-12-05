@@ -49,10 +49,15 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const isWindows = yield* HostProcess.isWindows;
+  const simulatesPosixOnWindows = isWindows && input.platform !== "win32";
   const baseDir =
-    input.baseDir ?? (yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-install-test-" }));
+    input.baseDir ??
+    (yield* fs.makeTempDirectoryScoped({
+      prefix: "t3-codex-install-test-",
+      ...(simulatesPosixOnWindows && input.local ? { directory: path.resolve(".") } : {}),
+    }));
   // A relative entry keeps the simulated POSIX PATH free of a Windows drive colon.
-  const localDirectory = isWindows
+  const localDirectory = simulatesPosixOnWindows
     ? path.relative(".", path.join(baseDir, "local"))
     : path.join(baseDir, "local");
   const localBinaryPath = path.join(
