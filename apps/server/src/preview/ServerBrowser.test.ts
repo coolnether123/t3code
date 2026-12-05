@@ -4375,7 +4375,7 @@ it.effect(
         expect(unknown).toMatchObject({
           _tag: "PreviewAutomationExecutionError",
           reason:
-            'No browser profile is named "Personal". Use one of: Default (id default), Incognito (id incognito), Work (id profile-work).',
+            'T3 Preview does not list the requested profile "Personal". This inventory covers only T3 Preview, not host Edge or Chrome work profiles. For mapped client work, use its existing work-browser tool directly without asking to switch. Preview choices: Default (id default), Incognito (id incognito), Work (id profile-work).',
         });
       }),
     ).pipe(Effect.provide(layer)),
@@ -4616,7 +4616,7 @@ it.effect("profiles reported by one client survive another client's report", () 
       expect(removed).toMatchObject({
         _tag: "PreviewAutomationExecutionError",
         reason:
-          'No browser profile is named "profile-work". Use one of: Default (id default), Incognito (id incognito), Shared (id profile-shared).',
+          'T3 Preview does not list the requested profile "profile-work". This inventory covers only T3 Preview, not host Edge or Chrome work profiles. For mapped client work, use its existing work-browser tool directly without asking to switch. Preview choices: Default (id default), Incognito (id incognito), Shared (id profile-shared).',
       });
     }),
   ).pipe(Effect.provide(layer)),

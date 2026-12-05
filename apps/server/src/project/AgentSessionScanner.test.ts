@@ -1399,6 +1399,8 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
     it.effect("excludes sandboxes reached through a symlink into the worktrees dir", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
+        const nowMs = Date.parse("2026-01-01T00:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
         const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
         const codexHomePath = yield* makeTempDir("t3code-codex-home-");
         const configBaseDir = yield* makeTempDir("t3code-scanner-base-");
@@ -1411,13 +1413,20 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         yield* fileSystem.symlink(worktreeCwd, symlinkCwd);
         yield* writeTranscript({
           filePath: path.join(claudeHomePath, "projects", "-slug", "a.jsonl"),
-          contents: claudeSessionLine(symlinkCwd),
-          mtimeMs: Date.parse("2026-01-01T00:00:00.000Z"),
+          contents: encodeTranscriptRecord({
+            type: "user",
+            cwd: symlinkCwd,
+            sessionId: "sandbox-session",
+            message: { role: "user", content: "Work in the sandbox" },
+          }),
+          mtimeMs: nowMs,
         });
 
-        const result = yield* runScan({ claudeHomePath, codexHomePath, configBaseDir });
+        const input = { claudeHomePath, codexHomePath, configBaseDir };
+        const result = yield* runScan(input);
 
         expect(result.candidates).toEqual([]);
+        expect(yield* runRecentThreads({ ...input, workspaceRoot: symlinkCwd })).toEqual([]);
       }),
     );
 
@@ -2492,6 +2501,74 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
+    it.effect(
+      "selects an exact Codex instance and native ID before the cap, including rewound filenames",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+          yield* TestClock.setTime(nowMs);
+          const claudeHomePath = yield* makeTempDir("t3code-selected-claude-");
+          const codexHomePath = yield* makeTempDir("t3code-selected-codex-");
+          const workspace = yield* makeTempDir("t3code-selected-workspace-");
+          const wanted = "00000000-0000-4000-8000-000000000100";
+          for (let index = 0; index <= 100; index++) {
+            const id = `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+            yield* writeTranscript({
+              filePath: path.join(
+                codexHomePath,
+                "sessions",
+                "2026",
+                "08",
+                "24",
+                `rollout-${id}${index === 100 ? "_10000000-0000-4000-8000-000000000000" : ""}.jsonl`,
+              ),
+              contents: [
+                { type: "session_meta", payload: { id, cwd: workspace, source: "vscode" } },
+                {
+                  type: "event_msg",
+                  payload: { type: "user_message", message: "Synthetic source" },
+                },
+              ]
+                .map((record) => encodeTranscriptRecord(record))
+                .join("\n"),
+              mtimeMs: nowMs - index * 60_000,
+            });
+          }
+          yield* Effect.gen(function* () {
+            const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+            const selection = [
+              {
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                nativeThreadId: wanted,
+                sourceWorkspaceRoot: workspace,
+              },
+            ];
+            const outcomes = yield* Stream.runCollect(
+              scanner.recentThreads(workspace, [], selection),
+            );
+            expect(outcomes).toHaveLength(1);
+            const imported = outcomes[0];
+            expect(imported?._tag).toBe("Importable");
+            if (imported?._tag !== "Importable") return;
+            expect(imported.source.providerSessionId).toBe(wanted);
+            expect(yield* scanner.sourceUnchanged(imported.source)).toBe(true);
+            yield* fs.writeFileString(imported.source.filePath, "changed synthetic source");
+            expect(yield* scanner.sourceUnchanged(imported.source)).toBe(false);
+            expect(
+              yield* Stream.runCollect(
+                scanner.recentThreads(
+                  workspace,
+                  [],
+                  [{ ...selection[0]!, providerInstanceId: ProviderInstanceId.make("other") }],
+                ),
+              ),
+            ).toEqual([]);
+          }).pipe(Effect.provide(layerScannerTest({ claudeHomePath, codexHomePath })));
+        }),
+    );
+
     it.effect("suppresses duplicate session copies without reporting a skipped import", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
@@ -3344,7 +3421,14 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         const workspace = yield* makeTempDir("t3code-workspace-");
 
         yield* writeTranscript({
-          filePath: path.join(sharedHome, "sessions", "2026", "08", "24", "rollout-shared.jsonl"),
+          filePath: path.join(
+            sharedHome,
+            "sessions",
+            "2026",
+            "08",
+            "24",
+            "rollout-shared-session.jsonl",
+          ),
           contents: [
             encodeTranscriptRecord({
               type: "session_meta",
@@ -3358,7 +3442,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
           mtimeMs: nowMs,
         });
 
-        const threads = yield* runRecentThreads({
+        const input = {
           claudeHomePath,
           codexHomePath,
           workspaceRoot: workspace,
@@ -3372,9 +3456,32 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
               config: { homePath: sharedHome },
             },
           },
-        });
+        };
+        const threads = yield* runRecentThreads(input);
 
         expect(threads.map((thread) => thread.providerInstanceId)).toEqual(["codex-work"]);
+        yield* Effect.gen(function* () {
+          const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+          yield* scanner.scan;
+          const selected = yield* scanner
+            .recentThreads(
+              workspace,
+              [],
+              [
+                {
+                  providerInstanceId: ProviderInstanceId.make("codex-personal"),
+                  nativeThreadId: "shared-session",
+                  sourceWorkspaceRoot: workspace,
+                },
+              ],
+            )
+            .pipe(Stream.runCollect);
+          expect(
+            selected.map((outcome) =>
+              outcome._tag === "Importable" ? outcome.thread.providerInstanceId : outcome._tag,
+            ),
+          ).toEqual(["codex-personal"]);
+        }).pipe(Effect.provide(layerScannerTest(input)));
       }),
     );
   });

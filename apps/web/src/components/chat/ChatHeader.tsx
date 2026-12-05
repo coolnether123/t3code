@@ -5,14 +5,15 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { contextMenuSourceOf } from "~/contextMenuSource";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon } from "lucide-react";
+import { ArchiveIcon, ChevronDownIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -24,6 +25,7 @@ import {
 import { flushSync } from "react-dom";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
@@ -33,6 +35,7 @@ import { canShareWithGuestAtom } from "./guestShareAvailability";
 import { useAtomValue } from "@effect/atom-react";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { useQuietThreadShell } from "../../state/entities";
 import { ProjectFavicon } from "../ProjectFavicon";
 import {
   WorkspaceBreadcrumb,
@@ -44,14 +47,21 @@ import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
+import { ComputerBadge } from "../ComputerBadge";
+import { AgentBrowserBadge } from "../AgentBrowserBadge";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { connectClientForSection } from "../../connectLinks";
+import { SeeInConnectButton, SendToConnectButton } from "../ConnectButtons";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
+  activeThreadPaused?: boolean;
   activeThreadLinkOrigin?: string | null | undefined;
+  activeThreadSectionId?: string | null | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
   parentThreadLink: { threadId: ThreadId; title: string } | null;
@@ -76,7 +86,9 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
+  activeThreadPaused = false,
   activeThreadLinkOrigin,
+  activeThreadSectionId,
   isServerThread,
   activeProject,
   parentThreadLink,
@@ -89,10 +101,20 @@ export const ChatHeader = memo(function ChatHeader({
   const gt = useGT();
   const activeProjectName = activeProject?.isScratch ? gt`No project` : activeProject?.title;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
+  const activeSection = activeProject?.sections?.find(
+    (section) => section.id === activeThreadSectionId,
+  );
+  const parentSection = activeProject?.sections?.find(
+    (section) => section.id === activeSection?.parentSectionId,
+  );
+  const connectClient = activeSection
+    ? connectClientForSection(activeProject?.sections ?? [], activeSection.id)
+    : null;
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
+  const activeThread = useQuietThreadShell(isServerThread ? activeThreadRef : null);
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
@@ -202,7 +224,7 @@ export const ChatHeader = memo(function ChatHeader({
       }
     });
   };
-  const { openMenu, closeMenu } = useThreadActionMenu({
+  const { openMenu, closeMenu, archive } = useThreadActionMenu({
     threadRef: isServerThread ? activeThreadRef : null,
     projectCwd: activeProjectCwd,
     onStartRename: startRename,
@@ -262,6 +284,8 @@ export const ChatHeader = memo(function ChatHeader({
       )}
       onContextMenu={handleHeaderContextMenu}
     >
+      <ComputerBadge environmentId={activeThreadEnvironmentId} className="max-w-36 shrink-0" />
+      <AgentBrowserBadge threadRef={activeThreadRef} />
       <WorkspaceBreadcrumb
         ariaLabel={gt`Thread breadcrumb`}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
@@ -411,6 +435,74 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {activeProject && activeSection ? (
+        <div className="w-24 min-w-0 shrink sm:w-auto sm:max-w-48">
+          <Button
+            variant="outline"
+            size="xs"
+            className="max-w-full"
+            aria-label={`Open ${activeSection.name} section`}
+            onClick={() =>
+              useRightPanelStore
+                .getState()
+                .openSection(
+                  activeThreadRef,
+                  scopeProjectRef(activeThreadEnvironmentId, activeProject.id),
+                  activeSection.id,
+                  activeSection.name,
+                )
+            }
+          >
+            <span className="truncate">
+              {parentSection ? `${parentSection.name} › ` : ""}
+              {activeSection.name}
+            </span>
+          </Button>
+        </div>
+      ) : null}
+      {connectClient || isServerThread ? (
+        <div className="flex shrink-0 items-center gap-1">
+          {connectClient ? <SeeInConnectButton client={connectClient} /> : null}
+          {isServerThread ? (
+            <SendToConnectButton
+              client={connectClient}
+              environmentId={activeThreadEnvironmentId}
+              threadId={activeThreadId}
+              title={activeThreadTitle}
+            />
+          ) : null}
+        </div>
+      ) : null}
+      {isServerThread && canOperateThread ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={activeThreadPaused ? "Resume thread" : "Pause thread"}
+          title="Pause holds the next work. The current turn may finish. Resume releases waiting work."
+          onClick={() =>
+            void updateThreadMetadata({
+              environmentId: activeThreadEnvironmentId,
+              input: { threadId: activeThreadId, paused: !activeThreadPaused },
+            })
+          }
+        >
+          {activeThreadPaused ? "Resume" : "Pause"}
+        </Button>
+      ) : null}
+      {activeThread && canOperateThread ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="shrink-0 sm:hidden"
+          aria-label="Archive thread"
+          title="Archive thread"
+          disabled={!threadRuntimeCanArchive(activeThread.runtime)}
+          onClick={() => void archive()}
+        >
+          <ArchiveIcon aria-hidden />
+        </Button>
+      ) : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );

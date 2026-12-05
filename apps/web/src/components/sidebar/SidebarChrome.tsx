@@ -1,4 +1,11 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  BotIcon,
+  ChartNoAxesColumnIcon,
+  LayersIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
@@ -263,6 +270,15 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/usage" });
   };
 
+  const handleCodexClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/codex", search: { thread: undefined } });
+  };
+  const handleRepeatedInputClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/repeated-input" });
+  };
+
   const handleBackClick = () => {
     closeMobileSidebar();
     void navigateToMainApp();
@@ -305,6 +321,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             label={gt`Usage`}
             onClick={handleUsageClick}
           />
+          <SidebarUtilityItem
+            icon={<LayersIcon />}
+            label="Skills & repeated input"
+            onClick={handleRepeatedInputClick}
+          />
+          <SidebarUtilityItem icon={<BotIcon />} label="Codex chats" onClick={handleCodexClick} />
         </>
       )}
       <SidebarThreadUndoNotice />

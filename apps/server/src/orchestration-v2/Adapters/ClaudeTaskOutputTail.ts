@@ -17,10 +17,10 @@ const MAX_READ_BYTES = 256 * 1024;
 export function claudeTaskOutputRoot(
   environment: Readonly<Record<string, string | undefined>> | undefined,
   path: Path.Path,
-  cwd: string | null,
-  platform: NodeJS.Platform,
+  uid: number | undefined,
+  cwd: string | null = null,
+  platform: NodeJS.Platform = "linux",
 ): string | undefined {
-  const uid = process.getuid?.();
   if (uid === undefined) return undefined;
   // Claude Code's macOS build falls back to /tmp and ignores the TMPDIR that
   // launchd always sets. Its other builds use `os.tmpdir()`, which reads these

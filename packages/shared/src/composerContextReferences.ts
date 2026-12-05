@@ -114,8 +114,16 @@ export function threadLinkContextReferences(
 ): { readonly text: string; readonly records: ReadonlyArray<ThreadContextRecord> } {
   const records = new Map<ComposerContextId, ThreadContextRecord>();
   const rewritten = replaceThreadLinks(text, (link, label) => {
-    if (link.environmentId === null) return undefined;
-    const candidates = threadLinkCandidates(link, link.environmentId);
+    const copiedMatches = copied.filter(
+      (candidate): candidate is ThreadContextRecord =>
+        candidate.kind === "thread" &&
+        "threadId" in candidate &&
+        candidate.threadId === link.threadId,
+    );
+    const environmentId =
+      link.environmentId ?? (copiedMatches.length === 1 ? copiedMatches[0]!.environmentId : null);
+    if (environmentId === null) return undefined;
+    const candidates = threadLinkCandidates(link, environmentId);
     const found =
       copied.find(
         (candidate): candidate is ThreadContextRecord =>

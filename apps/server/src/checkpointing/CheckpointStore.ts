@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import type { CheckpointStoreError } from "./Errors.ts";
 import type { VcsCheckpointOps, VcsCheckpointRange } from "../vcs/VcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import type { VcsCheckpointRestoreResult, VcsRestoreCheckpointInput } from "../vcs/VcsDriver.ts";
 
 export interface CaptureCheckpointInput {
   readonly cwd: string;
@@ -30,13 +31,7 @@ export interface CaptureHeadCheckpointInput {
   readonly seenAt?: number;
 }
 
-export interface RestoreCheckpointInput {
-  readonly cwd: string;
-  readonly checkpointRef: CheckpointRef;
-  readonly fallbackToHead?: boolean;
-  /** Folders below `cwd` the restore leaves as they are, as in a capture. */
-  readonly excludePaths?: ReadonlyArray<string>;
-}
+export type RestoreCheckpointInput = VcsRestoreCheckpointInput;
 
 export interface DiffCheckpointsInput {
   readonly cwd: string;
@@ -90,7 +85,7 @@ export class CheckpointStore extends Context.Service<
     ) => Effect.Effect<void, CheckpointStoreError>;
 
     readonly hasCheckpointRef: (
-      input: Omit<RestoreCheckpointInput, "fallbackToHead">,
+      input: Pick<RestoreCheckpointInput, "cwd" | "checkpointRef">,
     ) => Effect.Effect<boolean, CheckpointStoreError>;
 
     readonly copyCheckpointRef: VcsCheckpointOps["copyCheckpointRef"];
@@ -99,7 +94,7 @@ export class CheckpointStore extends Context.Service<
 
     readonly restoreCheckpoint: (
       input: RestoreCheckpointInput,
-    ) => Effect.Effect<boolean, CheckpointStoreError>;
+    ) => Effect.Effect<VcsCheckpointRestoreResult, CheckpointStoreError>;
 
     readonly diffCheckpoints: (
       input: DiffCheckpointsInput,

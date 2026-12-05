@@ -13,6 +13,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
   applyPreferredCodexDefaultModel,
+  codexDefaultReasoningEffortOverride,
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
@@ -147,36 +148,39 @@ it.effect("reuses one Codex skills helper per launch until it idles out", () =>
 );
 
 it("maps current Codex model capability fields", () => {
-  const capabilities = mapCodexModelCapabilities({
-    additionalSpeedTiers: [],
-    defaultReasoningEffort: "super-high",
-    description: "Test model",
-    displayName: "GPT Test",
-    hidden: false,
-    id: "gpt-test",
-    isDefault: true,
-    model: "gpt-test",
-    availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] },
-    defaultServiceTier: "flex",
-    serviceTiers: [
-      {
-        id: "priority",
-        name: "Fast",
-        description: "Lower latency responses.",
-      },
-      {
-        id: "flex",
-        name: "Flex",
-        description: "Lower-cost asynchronous routing.",
-      },
-    ],
-    supportedReasoningEfforts: [
-      {
-        description: "Maximum reasoning",
-        reasoningEffort: "super-high",
-      },
-    ],
-  });
+  const capabilities = mapCodexModelCapabilities(
+    {
+      additionalSpeedTiers: [],
+      defaultReasoningEffort: "super-high",
+      description: "Test model",
+      displayName: "GPT Test",
+      hidden: false,
+      id: "gpt-test",
+      isDefault: true,
+      model: "gpt-test",
+      availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] },
+      defaultServiceTier: "flex",
+      serviceTiers: [
+        {
+          id: "priority",
+          name: "Fast",
+          description: "Lower latency responses.",
+        },
+        {
+          id: "flex",
+          name: "Flex",
+          description: "Lower-cost asynchronous routing.",
+        },
+      ],
+      supportedReasoningEfforts: [
+        {
+          description: "Maximum reasoning",
+          reasoningEffort: "super-high",
+        },
+      ],
+    },
+    [],
+  );
 
   assert.deepStrictEqual(capabilities.optionDescriptors, [
     {
@@ -220,30 +224,33 @@ it("maps current Codex model capability fields", () => {
 });
 
 it("uses standard routing when the catalog has no default service tier", () => {
-  const capabilities = mapCodexModelCapabilities({
-    additionalSpeedTiers: ["fast"],
-    defaultReasoningEffort: "medium",
-    defaultServiceTier: null,
-    description: "Test model",
-    displayName: "GPT Test",
-    hidden: false,
-    id: "gpt-test",
-    isDefault: true,
-    model: "gpt-test",
-    serviceTiers: [
-      {
-        id: "priority",
-        name: "Fast",
-        description: "1.5x speed, increased usage",
-      },
-      {
-        id: "ultrafast",
-        name: "Ultrafast",
-        description: "The fastest available responses for latency-sensitive work.",
-      },
-    ],
-    supportedReasoningEfforts: [],
-  });
+  const capabilities = mapCodexModelCapabilities(
+    {
+      additionalSpeedTiers: ["fast"],
+      defaultReasoningEffort: "medium",
+      defaultServiceTier: null,
+      description: "Test model",
+      displayName: "GPT Test",
+      hidden: false,
+      id: "gpt-test",
+      isDefault: true,
+      model: "gpt-test",
+      serviceTiers: [
+        {
+          id: "priority",
+          name: "Fast",
+          description: "1.5x speed, increased usage",
+        },
+        {
+          id: "ultrafast",
+          name: "Ultrafast",
+          description: "The fastest available responses for latency-sensitive work.",
+        },
+      ],
+      supportedReasoningEfforts: [],
+    },
+    [],
+  );
 
   assert.deepStrictEqual(capabilities.optionDescriptors, [
     {
@@ -268,7 +275,7 @@ it("uses standard routing when the catalog has no default service tier", () => {
   ]);
 });
 
-it("marks the most preferred available model as default", () => {
+it("does not automatically fall back to Terra when Sol is absent", () => {
   const models = applyPreferredCodexDefaultModel([
     { slug: "gpt-5.6-terra", name: "GPT-5.6-Terra", isCustom: false, capabilities: null },
     { slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, isDefault: true, capabilities: null },
@@ -277,11 +284,34 @@ it("marks the most preferred available model as default", () => {
   assert.deepStrictEqual(
     models.map((model) => ({ slug: model.slug, isDefault: model.isDefault })),
     [
-      { slug: "gpt-5.6-terra", isDefault: true },
-      { slug: "gpt-5.4", isDefault: undefined },
+      { slug: "gpt-5.6-terra", isDefault: undefined },
+      { slug: "gpt-5.4", isDefault: true },
     ],
   );
 });
+
+it.each(["gpt-6.1-sol", "openai.gpt-6.1-sol"])("defaults %s to medium effort", (model) => {
+  assert.strictEqual(codexDefaultReasoningEffortOverride(model), "medium");
+});
+
+it.each(["gpt-6-astra", "gpt-5.6-terra", "openai.gpt-6-astra"])(
+  "does not make %s the automatic fallback when Sol is absent",
+  (slug) => {
+    const unsafe = { slug, name: slug, isCustom: false, isDefault: true, capabilities: null };
+    const available = applyPreferredCodexDefaultModel([
+      unsafe,
+      { slug: "gpt-6-luna", name: "Luna", isCustom: false, capabilities: null },
+    ]);
+    assert.deepStrictEqual(
+      available.filter((model) => model.isDefault).map((model) => model.slug),
+      ["gpt-6-luna"],
+    );
+    assert.deepStrictEqual(
+      applyPreferredCodexDefaultModel([unsafe]).some((model) => model.isDefault),
+      false,
+    );
+  },
+);
 
 it("ranks qualified Codex models while preserving their wire ids", () => {
   const models = applyPreferredCodexDefaultModel([
@@ -307,6 +337,23 @@ it("ignores custom models that shadow a preferred slug", () => {
   ]);
 
   assert.deepStrictEqual(models.find((model) => model.isDefault)?.slug, "gpt-5.4");
+});
+
+it("keeps Sol as the discovered default when the catalog defaults to Astra", () => {
+  const models = applyPreferredCodexDefaultModel([
+    { slug: "gpt-6-astra", name: "Astra", isCustom: false, isDefault: true, capabilities: null },
+    { slug: "gpt-6-luna", name: "Luna", isCustom: false, capabilities: null },
+    { slug: "gpt-6.1-sol", name: "Older Sol", isCustom: false, capabilities: null },
+    { slug: "gpt-6.2-sol", name: "Sol", isCustom: false, capabilities: null },
+  ]);
+  assert.deepStrictEqual(
+    models.filter((model) => model.isDefault).map((model) => model.slug),
+    ["gpt-6.2-sol"],
+  );
+  assert.deepStrictEqual(
+    models.map((model) => model.slug),
+    ["gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.2-sol"],
+  );
 });
 
 it("reports native quota only for an OpenAI login on a native route", () => {

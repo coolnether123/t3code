@@ -60,6 +60,7 @@ function routesList(routes: ReadonlyArray<ConnectionRoute>) {
   const environment: EnvironmentPresentation = {
     environmentId: ENVIRONMENT_ID,
     label: "Desk",
+    color: "#6366f1",
     displayUrl: null,
     relayManaged: false,
     entry,

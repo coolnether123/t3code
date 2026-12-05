@@ -258,6 +258,7 @@ export const ScheduledTask = Schema.Struct({
   enabled: Schema.Boolean,
   schedule: ScheduledTaskSchedule,
   projectId: ProjectId,
+  sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   threadId: Schema.NullOr(ThreadId),
   threadMode: Schema.optional(ScheduledTaskThreadMode),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -301,6 +302,8 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   enabled: Schema.Boolean,
   schedule: ScheduledTaskUpsertSchedule,
   projectId: ProjectId,
+  /** Omit to keep the stored section; null leaves the task without a section. */
+  sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Omitted or null: keep the stored thread, which a first run may have bound since the form opened. */
   threadId: Schema.optional(Schema.NullOr(ThreadId)),
   /** True with no `threadId`: the user cleared the thread, so the next run starts one. */

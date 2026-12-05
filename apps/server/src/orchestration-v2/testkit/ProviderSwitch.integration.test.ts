@@ -1932,8 +1932,8 @@ describe("orchestration v2 provider switching", () => {
     ),
   );
 
-  it.live.each(["native", "legacy"] as const)(
-    "starts a replacement native thread as new after the resume fallback with %s attempts",
+  it.live.each(["native", "legacy", "guarded recovery refusal", "guarded same native"] as const)(
+    "keeps the native resume fallback isolated by continuation policy (%s)",
     (attempts) =>
       Effect.gen(function* () {
         const cwd = yield* checkpointWorkspace("resume-fallback-native-turns");
@@ -2025,7 +2025,54 @@ describe("orchestration v2 provider switching", () => {
               ),
             });
           }
-          yield* Ref.set(failResumeOnce, true);
+          const sameNative = attempts === "guarded same native";
+          yield* Ref.set(failResumeOnce, !sameNative);
+          if (sameNative || attempts === "guarded recovery refusal") {
+            const source = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+            const receipt = yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("resume-fallback:guarded"),
+              threadId,
+              messageId: MessageId.make("resume-fallback:guarded"),
+              createdBy: "agent",
+              creationSource: "server",
+              text: "Continue the original task.",
+              attachments: [],
+              dispatchMode: {
+                type: "start_guarded_continuation",
+                expectedLatestRunId: source.id,
+                expectedLatestUserMessageId: source.userMessageId,
+              },
+            });
+            yield* orchestrator
+              .streamStoredEventsFrom({
+                threadId,
+                afterSequence: receipt.sequence,
+                eventType: "run.updated",
+              })
+              .pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "run.updated" &&
+                    event.payload.ordinal === 2 &&
+                    (event.payload.status === "completed" || event.payload.status === "failed"),
+                ),
+                Stream.runHead,
+              );
+            yield* worker.drain();
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            assert.equal(projection.runs.at(-1)?.status, sameNative ? "completed" : "failed");
+            const turns = yield* Ref.get(capturedTurns);
+            assert.lengthOf(turns, sameNative ? 2 : 1);
+            if (sameNative) assert.equal(turns[1]?.nativeThreadId, turns[0]?.nativeThreadId);
+            assert.equal(yield* Ref.get(generation), 1);
+            assert.equal(
+              projection.providerThreads[0]?.nativeThreadRef?.nativeId,
+              providerThread.nativeThreadRef?.nativeId,
+            );
+            assert.isEmpty(projection.contextHandoffs);
+            return;
+          }
           yield* runToCompletion(2);
           yield* runToCompletion(3);
 

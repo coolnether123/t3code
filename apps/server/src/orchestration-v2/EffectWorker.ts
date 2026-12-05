@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - release admission reads host load without spawning a process.
+import * as NodeOS from "node:os";
 import { CommandId, type RunId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -11,6 +13,7 @@ import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as SqlError from "effect/sql/SqlError";
 
 import {
@@ -33,6 +36,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
+import { makeUpdateCheckpointAccess } from "./UpdateCheckpoint.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -122,6 +126,8 @@ export const layerExecutor: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const updateCheckpoint = yield* makeUpdateCheckpointAccess;
+    const restartAdmission = yield* Semaphore.make(1);
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -164,15 +170,17 @@ export const layerExecutor: Layer.Layer<
         const willRetry = options?.willRetry ?? false;
         switch (effect.request.type) {
           case "provider-runtime.continue": {
-            const sourceRunId = effect.request.sourceRunId;
-            return continueRestartedRun({
-              threadId: effect.threadId,
-              sourceRunId,
-              ...(effect.request.processLossCount === undefined
-                ? {}
-                : { processLossCount: effect.request.processLossCount }),
-              ...(effect.request.cause === undefined ? {} : { cause: effect.request.cause }),
-            }).pipe(
+            const { sourceRunId, processLossCount, cause } = effect.request;
+            const resume = updateCheckpoint.read(sourceRunId).pipe(
+              Effect.flatMap((decision) =>
+                continueRestartedRun({
+                  threadId: effect.threadId,
+                  sourceRunId,
+                  updateCheckpointDecision: decision,
+                  ...(cause === undefined ? {} : { cause }),
+                  ...(processLossCount === undefined ? {} : { processLossCount }),
+                }),
+              ),
               Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
               Effect.provideService(ServerSettings.ServerSettingsService, settings),
               Effect.tapError(() =>
@@ -188,6 +196,18 @@ export const layerExecutor: Layer.Layer<
                     cause,
                   }),
               ),
+            );
+            return restartAdmission.withPermits(1)(
+              Effect.gen(function* () {
+                if ((yield* updateCheckpoint.since) !== undefined) {
+                  const ratio =
+                    (NodeOS.loadavg()[0] ?? 0) / Math.max(1, NodeOS.availableParallelism());
+                  yield* Effect.sleep(
+                    Duration.millis(Math.min(5_000, Math.max(1_000, ratio * 1_000))),
+                  );
+                }
+                return yield* resume;
+              }),
             );
           }
           case "provider-session.detach": {

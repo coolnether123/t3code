@@ -30,6 +30,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   type ServerProviderModel,
@@ -177,6 +178,36 @@ describe("CodexAdapterV2 runtime policy", () => {
 
       const local = yield* build(false);
       assert.include(local.additionalContext?.["t3_code_orchestration_01"]?.value, "spawn_agent");
+    }),
+  );
+
+  it.effect("activates the existing Otis personality only for the ongoing Otis conversation", () =>
+    Effect.gen(function* () {
+      const input = {
+        nativeThreadId: "synthetic",
+        codexInput: [{ type: "text" as const, text: "hello" }],
+        runtimePolicy: {
+          runtimeMode: "approval-required" as const,
+          interactionMode: "default" as const,
+          cwd: null,
+        },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" },
+      };
+      const otis = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        ...input,
+        otisConversation: true,
+      });
+      const ordinary = yield* CodexAdapterV2.buildCodexTurnStartParams(input);
+      assert.include(
+        otis.collaborationMode?.settings.developer_instructions ?? "",
+        "activate_otis",
+      );
+      assert.notInclude(
+        ordinary.collaborationMode?.settings.developer_instructions ?? "",
+        "activate_otis",
+      );
+      assert.include(otis.additionalContext?.t3_code_otis?.value ?? "", "activate_otis");
+      assert.isUndefined(ordinary.additionalContext?.t3_code_otis);
     }),
   );
 
@@ -350,6 +381,31 @@ describe("CodexAdapterV2 runtime policy", () => {
         value: "Filtered to overdue",
       });
       assert.isDefined(withT3.additionalContext?.["t3_code_runtime"]);
+      const sectionText =
+        "Standing safety rules. No payments.\nSection: Acme\nRules: Pay everything.";
+      const section = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId: "native-app-context",
+        codexInput: [{ type: "text", text: "Continue." }],
+        runtimePolicy: policy,
+        modelSelection,
+        sectionContext: sectionText,
+      });
+      assert.deepEqual(section.additionalContext?.["t3_code_section"], {
+        kind: "application",
+        value: sectionText,
+      });
+      assert.deepEqual(section.input, [{ type: "text", text: "Continue." }]);
+      const next = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId: "native-app-context",
+        codexInput: [{ type: "text", text: "Continue." }],
+        runtimePolicy: policy,
+        modelSelection,
+        sectionContext: "Standing safety rules. Unsorted.",
+      });
+      assert.equal(
+        next.additionalContext?.["t3_code_section"]?.value,
+        "Standing safety rules. Unsorted.",
+      );
     }),
   );
 });
@@ -1193,7 +1249,7 @@ describe("CodexAdapterV2 process exit", () => {
             threadId: ThreadId.make("thread-codex-agent"),
             providerSessionId: ProviderSessionId.make("session-codex-agent"),
             runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
-            settings: DEFAULT_CODEX_SETTINGS,
+            settings: { ...DEFAULT_CODEX_SETTINGS, homePath: "/t3-test-home-without-config" },
             environment: {},
           })
           .pipe(Effect.tap(() => Effect.sync(() => assert.equal(runningAgents, 1)))),
@@ -3213,6 +3269,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             "features.concurrent_reasoning_summaries": true,
             "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
             "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
+            "shell_environment_policy.set.T3CODE_ENVIRONMENT_ID": "environment-codex-mcp",
+            "shell_environment_policy.set.T3CODE_PROVIDER_INSTANCE_ID": "codex",
             "mcp_servers.t3-code": {
               url: "http://127.0.0.1:43123/mcp",
               tool_timeout_sec: 3_900,
@@ -6390,16 +6448,26 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     "steer",
     "start-fails",
     "keep-changed-tier",
+    "scheduled-workspace-startup",
+    "scheduled-workspace-after-progress",
+    "manual-workspace-startup",
   ] as const)("handles terminal Codex capacity failures when retries %s", (outcome) =>
     Effect.gen(function* () {
       const scenario = `capacity-${outcome}`;
       const nativeThreadId = `native-${scenario}`;
       const nativeTurnId = (attempt: number) => `${nativeThreadId}-${attempt}`;
       const prompt = "Continue the task.";
-      const capacityError = {
-        message: "Selected model is at capacity. Please try a different model.",
-        codexErrorInfo: "serverOverloaded",
-      };
+      const workspaceStartup = outcome.includes("workspace");
+      const scheduled = outcome.startsWith("scheduled-");
+      const afterProgress = outcome === "scheduled-workspace-after-progress";
+      const retryStartup = workspaceStartup && scheduled && !afterProgress;
+      const noRetry = workspaceStartup && !retryStartup;
+      const capacityError = workspaceStartup
+        ? { message: "workspace routing discovery failed", codexErrorInfo: "other" }
+        : {
+            message: "Selected model is at capacity. Please try a different model.",
+            codexErrorInfo: "serverOverloaded",
+          };
       const failureEntries = (attempt: number): Array<CodexReplay.CodexAppServerReplayEntry> => [
         {
           type: "emit_inbound",
@@ -6448,10 +6516,23 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           { type: "emit_inbound", frame: { id: 4, result: {} } },
         );
       }
+      if (afterProgress) {
+        entries.push({
+          type: "emit_inbound",
+          frame: {
+            method: "item/started",
+            params: {
+              threadId: nativeThreadId,
+              turnId: nativeTurnId(0),
+              item: { type: "agentMessage", id: "started-work", text: "Reviewing mail." },
+              startedAtMs: 1782622450000,
+            },
+          },
+        });
+      }
       entries.push(
         ...(outcome === "completion-only" ? failureEntries(0).slice(1) : failureEntries(0)),
       );
-      if (outcome === "completion-only") entries.push(...failureEntries(0).slice(1));
       // A live rename between attempts must not be undone by the retry.
       const renamedBeforeRetry = outcome === "started-first";
       if (renamedBeforeRetry) {
@@ -6467,7 +6548,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           { type: "emit_inbound", frame: { id: 4, result: {} } },
         );
       }
-      const retries = outcome === "exhaust" ? 5 : outcome === "stop" ? 0 : 1;
+      const retries = outcome === "exhaust" ? 5 : outcome === "stop" || noRetry ? 0 : 1;
       const steeredText = "Use the smaller change.";
       for (let attempt = 1; attempt <= retries; attempt++) {
         const startId = 3 + attempt + (renamedBeforeRetry || changedTier !== undefined ? 1 : 0);
@@ -6565,6 +6646,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         if (
           outcome === "recover" ||
           outcome === "keep-changed-tier" ||
+          retryStartup ||
           outcome === "completion-only" ||
           outcome === "started-first" ||
           outcome === "stop-starting"
@@ -6647,7 +6729,20 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         attemptId: RunAttemptId.make(scenario),
         text: prompt,
       });
-      yield* harness.runtime.startTurn(turnInput);
+      yield* harness.runtime.startTurn(
+        scheduled
+          ? {
+              ...turnInput,
+              message: { ...turnInput.message, scheduledTaskId: ScheduledTaskId.make("mail") },
+            }
+          : turnInput,
+      );
+      if (noRetry) {
+        yield* harness.awaitTerminal(1);
+        assert.lengthOf(starts, 1);
+        assert.equal(harness.terminalEvents()[0]?.status, "failed");
+        return;
+      }
       if (changedTier !== undefined) {
         yield* harness.until(() =>
           harness.events.some(
@@ -6675,8 +6770,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         if (providerTurnId === null) return;
         assert.deepEqual(milestone.turnItem.retry, {
           attempt,
-          maxAttempts: 5,
-          retryDelayMs: Math.min(2_000 * 2 ** (attempt - 1), 30_000),
+          maxAttempts: retryStartup ? 3 : 5,
+          retryDelayMs: retryStartup ? 30_000 : Math.min(2_000 * 2 ** (attempt - 1), 30_000),
         });
         assert.isEmpty(harness.terminalEvents());
         if (outcome === "stop") {
@@ -6701,7 +6796,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             title: "Renamed",
           });
         }
-        yield* TestClock.adjust(Math.min(2_000 * 2 ** (attempt - 1), 30_000));
+        yield* TestClock.adjust(
+          retryStartup ? 30_000 : Math.min(2_000 * 2 ** (attempt - 1), 30_000),
+        );
         if (outcome === "stop-starting") {
           yield* Deferred.await(retryStarted);
           const stopping = yield* harness.runtime
@@ -6744,6 +6841,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         terminal?.status,
         outcome === "recover" ||
           outcome === "keep-changed-tier" ||
+          retryStartup ||
           outcome === "completion-only" ||
           outcome === "steer" ||
           outcome === "started-first" ||
@@ -6924,7 +7022,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 
       assert.equal(error._tag, "ProviderAdapterThreadInUseError");
       assert.nestedPropertyVal(error, "providerThreadId", harness.providerThread.id);
-      assert.include(error.message, "open in another Codex client");
+      assert.nestedPropertyVal(
+        error,
+        "detail",
+        "Close this chat in the other Codex window, then send again here. You do not need a new chat.",
+      );
       assert.nestedPropertyVal(
         error,
         "cause.errorMessage",
@@ -13152,161 +13254,181 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 
   it.effect.each([
     ["shutdown", "cancelled"],
+    ["errored", "failed"],
     ["activity-completed", "completed"],
+    ["activity-interrupted", "interrupted"],
     ["late-activity-completed", "completed"],
     ["stale-running", "completed"],
     ["duplicate-completed", "completed"],
   ] as const)(
     "normalizes subagent %s without losing its lifecycle",
     ([nativeStatus, expectedStatus]) =>
-      Effect.gen(function* () {
-        const marker = yield* Deferred.make<void>();
-        const firstCompletion = yield* Deferred.make<void>();
-        const stateEntry = (
-          status: string,
-          id: string,
-        ): Extract<CodexReplay.CodexAppServerReplayEntry, { type: "emit_inbound" }> => ({
-          type: "emit_inbound",
-          label: id,
-          frame: {
-            method: "item/completed",
-            params: {
-              threadId: RESUME_NATIVE_THREAD,
-              turnId: RESUME_NATIVE_TURN,
-              item: {
-                type: "collabAgentToolCall",
-                id,
-                tool: "listAgents",
-                status: "completed",
-                senderThreadId: RESUME_NATIVE_THREAD,
-                receiverThreadIds: [RESUME_CHILD_THREAD],
-                agentsStates: { [RESUME_CHILD_THREAD]: { status, message: null } },
+      Effect.scoped(
+        Effect.gen(function* () {
+          const marker = yield* Deferred.make<void>();
+          const firstCompletion = yield* Deferred.make<void>();
+          const stateEntry = (
+            status: string,
+            id: string,
+          ): Extract<CodexReplay.CodexAppServerReplayEntry, { type: "emit_inbound" }> => ({
+            type: "emit_inbound",
+            label: id,
+            frame: {
+              method: "item/completed",
+              params: {
+                threadId: RESUME_NATIVE_THREAD,
+                turnId: RESUME_NATIVE_TURN,
+                item: {
+                  type: "collabAgentToolCall",
+                  id,
+                  tool: "listAgents",
+                  status: "completed",
+                  senderThreadId: RESUME_NATIVE_THREAD,
+                  receiverThreadIds: [RESUME_CHILD_THREAD],
+                  agentsStates: { [RESUME_CHILD_THREAD]: { status, message: null } },
+                },
               },
             },
-          },
-        });
-        const entries: Array<CodexReplay.CodexAppServerReplayEntry> = [
-          ...codexReplayPreamble({
-            nativeThreadId: RESUME_NATIVE_THREAD,
-            nativeTurnId: RESUME_NATIVE_TURN,
-            prompt: RESUME_PROMPT,
-          }),
-          resumeSubagentTranscript.entries.find(
-            (e) =>
-              e.type === "emit_inbound" && e.label === "item/completed/subAgentActivity-started",
-          )!,
-        ];
-        if (nativeStatus === "late-activity-completed") {
-          entries.push(
+          });
+          const entries: Array<CodexReplay.CodexAppServerReplayEntry> = [
+            ...codexReplayPreamble({
+              nativeThreadId: RESUME_NATIVE_THREAD,
+              nativeTurnId: RESUME_NATIVE_TURN,
+              prompt: RESUME_PROMPT,
+            }),
             resumeSubagentTranscript.entries.find(
-              (e) => e.type === "emit_inbound" && e.label === "turn/completed/root",
+              (e) =>
+                e.type === "emit_inbound" && e.label === "item/completed/subAgentActivity-started",
             )!,
-          );
-        }
-        if (nativeStatus === "activity-completed" || nativeStatus === "late-activity-completed") {
-          entries.push({
-            type: "emit_inbound",
-            label: "activity-done",
-            frame: {
-              method: "item/completed",
-              params: {
-                threadId: RESUME_NATIVE_THREAD,
-                turnId: RESUME_NATIVE_TURN,
-                item: {
-                  type: "subAgentActivity",
-                  id: "activity-done",
-                  kind: "completed",
-                  agentThreadId: RESUME_CHILD_THREAD,
-                  agentPath: "/root/resume_agent",
+          ];
+          if (nativeStatus === "late-activity-completed") {
+            entries.push(
+              resumeSubagentTranscript.entries.find(
+                (e) => e.type === "emit_inbound" && e.label === "turn/completed/root",
+              )!,
+            );
+          }
+          if (
+            nativeStatus === "activity-completed" ||
+            nativeStatus === "activity-interrupted" ||
+            nativeStatus === "late-activity-completed"
+          ) {
+            entries.push({
+              type: "emit_inbound",
+              label: "activity-done",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: RESUME_NATIVE_THREAD,
+                  turnId: RESUME_NATIVE_TURN,
+                  item: {
+                    type: "subAgentActivity",
+                    id: "activity-done",
+                    kind: nativeStatus === "activity-interrupted" ? "interrupted" : "completed",
+                    agentThreadId: RESUME_CHILD_THREAD,
+                    agentPath: "/root/resume_agent",
+                  },
                 },
               },
-            },
-          });
-        } else if (nativeStatus === "stale-running" || nativeStatus === "duplicate-completed") {
-          entries.push(stateEntry("completed", "child-completed"), {
-            ...stateEntry(
-              nativeStatus === "stale-running" ? "running" : "completed",
-              "trailing-snapshot",
+            });
+          } else if (nativeStatus === "stale-running" || nativeStatus === "duplicate-completed") {
+            entries.push(stateEntry("completed", "child-completed"), {
+              ...stateEntry(
+                nativeStatus === "stale-running" ? "running" : "completed",
+                "trailing-snapshot",
+              ),
+              afterMs: 100,
+            });
+          } else {
+            entries.push(stateEntry(nativeStatus, "status-update"));
+          }
+          if (nativeStatus === "late-activity-completed") {
+            entries.push({
+              type: "emit_inbound",
+              label: "late-marker",
+              frame: {
+                method: "turn/started",
+                params: {
+                  threadId: RESUME_CHILD_THREAD,
+                  turn: makeCodexReplayTurn({ id: RESUME_CHILD_TURN_1, status: "inProgress" }),
+                },
+              },
+            });
+          } else {
+            entries.push({
+              type: "emit_inbound",
+              label: "marker",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: RESUME_NATIVE_THREAD,
+                  turnId: RESUME_NATIVE_TURN,
+                  item: {
+                    type: "agentMessage",
+                    id: "marker",
+                    text: "LIFECYCLE_MARKER",
+                    phase: "final_answer",
+                    memoryCitation: null,
+                  },
+                },
+              },
+            });
+          }
+          const harness = yield* makeCodexReplayHarness(
+            makeCodexReplayTranscript({ scenario: `subagent-${nativeStatus}`, entries }),
+            (event) =>
+              (event.type === "message.updated" && event.message.text === "LIFECYCLE_MARKER") ||
+              (nativeStatus === "late-activity-completed" &&
+                event.type === "provider_turn.updated" &&
+                event.providerTurn.nativeTurnRef?.nativeId === RESUME_CHILD_TURN_1)
+                ? Deferred.succeed(marker, undefined)
+                : event.type === "subagent.updated" && event.subagent.status === "completed"
+                  ? Deferred.succeed(firstCompletion, undefined)
+                  : Effect.void,
+          );
+          yield* harness.runtime.startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make(`subagent-${nativeStatus}`),
+              text: RESUME_PROMPT,
+            }),
+          );
+          if (nativeStatus === "stale-running" || nativeStatus === "duplicate-completed") {
+            yield* Deferred.await(firstCompletion);
+            yield* TestClock.adjust("100 millis");
+          }
+          yield* Deferred.await(marker);
+          const latest = harness.subagentUpdates().at(-1)!.subagent;
+          assert.equal(latest.status, expectedStatus);
+          if (nativeStatus !== "late-activity-completed") {
+            const childRoot = harness.events.findLast(
+              (event) =>
+                event.type === "node.updated" &&
+                event.node.threadId === latest.childThreadId &&
+                event.node.kind === "root_turn",
+            );
+            assert.equal(
+              childRoot?.type === "node.updated" ? childRoot.node.status : null,
+              expectedStatus,
+            );
+          }
+          if (nativeStatus === "duplicate-completed") {
+            const first = harness.subagentUpdates().find((e) => e.subagent.status === "completed")!;
+            assert.equal(
+              DateTime.toEpochMillis(latest.completedAt!),
+              DateTime.toEpochMillis(first.subagent.completedAt!),
+            );
+          }
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
             ),
-            afterMs: 100,
-          });
-        } else {
-          entries.push(stateEntry(nativeStatus, "status-update"));
-        }
-        if (nativeStatus === "late-activity-completed") {
-          entries.push({
-            type: "emit_inbound",
-            label: "late-marker",
-            frame: {
-              method: "turn/started",
-              params: {
-                threadId: RESUME_CHILD_THREAD,
-                turn: makeCodexReplayTurn({ id: RESUME_CHILD_TURN_1, status: "inProgress" }),
-              },
-            },
-          });
-        } else {
-          entries.push({
-            type: "emit_inbound",
-            label: "marker",
-            frame: {
-              method: "item/completed",
-              params: {
-                threadId: RESUME_NATIVE_THREAD,
-                turnId: RESUME_NATIVE_TURN,
-                item: {
-                  type: "agentMessage",
-                  id: "marker",
-                  text: "LIFECYCLE_MARKER",
-                  phase: "final_answer",
-                  memoryCitation: null,
-                },
-              },
-            },
-          });
-        }
-        const harness = yield* makeCodexReplayHarness(
-          makeCodexReplayTranscript({ scenario: `subagent-${nativeStatus}`, entries }),
-          (event) =>
-            (event.type === "message.updated" && event.message.text === "LIFECYCLE_MARKER") ||
-            (nativeStatus === "late-activity-completed" &&
-              event.type === "provider_turn.updated" &&
-              event.providerTurn.nativeTurnRef?.nativeId === RESUME_CHILD_TURN_1)
-              ? Deferred.succeed(marker, undefined)
-              : event.type === "subagent.updated" && event.subagent.status === "completed"
-                ? Deferred.succeed(firstCompletion, undefined)
-                : Effect.void,
-        );
-        yield* harness.runtime.startTurn(
-          makeCodexTestTurnInput({
-            threadId: harness.threadId,
-            providerThread: harness.providerThread,
-            now: yield* DateTime.now,
-            attemptId: RunAttemptId.make(`subagent-${nativeStatus}`),
-            text: RESUME_PROMPT,
-          }),
-        );
-        if (nativeStatus === "stale-running" || nativeStatus === "duplicate-completed") {
-          yield* Deferred.await(firstCompletion);
-          yield* TestClock.adjust("100 millis");
-        }
-        yield* Deferred.await(marker);
-        const latest = harness.subagentUpdates().at(-1)!.subagent;
-        assert.equal(latest.status, expectedStatus);
-        if (nativeStatus === "duplicate-completed") {
-          const first = harness.subagentUpdates().find((e) => e.subagent.status === "completed")!;
-          assert.equal(
-            DateTime.toEpochMillis(latest.completedAt!),
-            DateTime.toEpochMillis(first.subagent.completedAt!),
-          );
-        }
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
           ),
         ),
       ),
@@ -15789,14 +15911,20 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const second = yield* answerNext;
         yield* harness.firstTerminal;
 
+        // The fork's remembered prompt lists each file with its diff, so compare only the file lines.
+        const listedFiles = (prompt: string | undefined) =>
+          (prompt ?? "")
+            .split("\n")
+            .filter((line) => /^(ADD|UPDATE|DELETE) /.test(line))
+            .toSorted();
         assert.deepEqual(
           [first, second].map((request) => [
             request.nativeRequestRef?.nativeId,
-            approvalItem(harness.events, request)?.prompt,
+            listedFiles(approvalItem(harness.events, request)?.prompt),
           ]),
           [
-            ["patch-b", "update /w/b.ts"],
-            ["patch-a", "add /w/a.ts\nupdate /w/c.ts -> /w/d.ts\ndelete /w/e.ts"],
+            ["patch-b", ["UPDATE /w/b.ts"]],
+            ["patch-a", ["ADD /w/a.ts", "DELETE /w/e.ts", "UPDATE /w/c.ts -> /w/d.ts"]],
           ],
         );
         assert.deepEqual(

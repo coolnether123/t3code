@@ -20,6 +20,7 @@ import {
   type ProjectIconOverride,
   type ProjectScript,
   type ProjectTrackedFolder,
+  type ProjectSection,
   type ProviderApprovalDecision,
   type ProviderInteractionMode,
   type ProviderUserInputAnswers,
@@ -87,6 +88,10 @@ export interface UpdateProjectInput extends CommandMetadata {
   readonly untrackFolders?: ReadonlyArray<string>;
   readonly pinned?: boolean;
   readonly archived?: boolean;
+  readonly sections?: ReadonlyArray<ProjectSection>;
+  readonly expectedSections?: ReadonlyArray<ProjectSection>;
+  readonly unsortedSectionCollapsed?: boolean;
+  readonly sectionSortOrder?: import("@t3tools/contracts").ProjectSectionSortOrder;
 }
 
 export interface DeleteProjectInput extends CommandMetadata {
@@ -95,6 +100,7 @@ export interface DeleteProjectInput extends CommandMetadata {
 }
 
 export interface CreateThreadInput extends CommandMetadata {
+  readonly sectionId?: string | null;
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
   readonly title: string;
@@ -153,6 +159,11 @@ export interface VisitThreadInput extends ThreadCommandInput {
 export type MarkThreadUnreadInput = ThreadCommandInput;
 
 export interface UpdateThreadMetadataInput extends ThreadCommandInput {
+  readonly renameTitle?: boolean;
+  readonly sectionId?: string | null;
+  readonly sectionAssignment?: "manual" | "auto";
+  readonly paused?: boolean;
+  readonly childrenExpanded?: boolean;
   readonly limitRecovery?: import("@t3tools/contracts").OrchestrationV2LimitRecoveryUpdate | null;
   readonly title?: string;
   readonly modelSelection?: ModelSelection;
@@ -177,6 +188,7 @@ export interface SetThreadToolOverridesInput extends ThreadCommandInput {
 
 interface StartThreadBootstrap {
   readonly createThread?: {
+    readonly sectionId?: string | null;
     readonly projectId: ProjectId;
     readonly title: string;
     readonly modelSelection: ModelSelection;
@@ -514,6 +526,12 @@ export const updateProject = Effect.fn("EnvironmentCommands.updateProject")(func
     ...(input.untrackFolders === undefined ? {} : { untrackFolders: input.untrackFolders }),
     ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
     ...(input.archived === undefined ? {} : { archived: input.archived }),
+    ...(input.sections === undefined ? {} : { sections: input.sections }),
+    ...(input.sectionSortOrder === undefined ? {} : { sectionSortOrder: input.sectionSortOrder }),
+    ...(input.expectedSections === undefined ? {} : { expectedSections: input.expectedSections }),
+    ...(input.unsortedSectionCollapsed === undefined
+      ? {}
+      : { unsortedSectionCollapsed: input.unsortedSectionCollapsed }),
   });
 });
 
@@ -544,6 +562,7 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
     interactionMode: input.interactionMode,
     branch: input.branch,
     worktreePath: input.worktreePath,
+    ...(input.sectionId === undefined ? {} : { sectionId: input.sectionId }),
   });
 });
 
@@ -749,19 +768,30 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
     const commandId = yield* allocateCommandId(input);
     let result = null;
     if (
+      input.paused !== undefined ||
+      input.childrenExpanded !== undefined ||
       input.title !== undefined ||
       input.branch !== undefined ||
       input.worktreePath !== undefined ||
       input.regenerateTitle !== undefined ||
       input.linkedPullRequest !== undefined ||
-      input.limitRecovery !== undefined
+      input.limitRecovery !== undefined ||
+      input.sectionId !== undefined
     ) {
       result = yield* dispatch({
         type: "thread.metadata.update",
+        ...(input.sectionId === undefined
+          ? {}
+          : { sectionId: input.sectionId, sectionAssignment: input.sectionAssignment ?? "manual" }),
+        ...(input.paused === undefined ? {} : { paused: input.paused }),
+        ...(input.childrenExpanded === undefined
+          ? {}
+          : { childrenExpanded: input.childrenExpanded }),
         ...(input.limitRecovery === undefined ? {} : { limitRecovery: input.limitRecovery }),
         commandId,
         threadId: input.threadId,
         ...(input.title === undefined ? {} : { title: input.title }),
+        ...(input.renameTitle === undefined ? {} : { renameTitle: input.renameTitle }),
         ...(input.branch === undefined ? {} : { branch: input.branch }),
         ...(input.worktreePath === undefined ? {} : { worktreePath: input.worktreePath }),
         ...(input.expectedEmpty === true ? { expectedEmpty: true } : {}),
@@ -871,6 +901,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       threadId: input.threadId,
       ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
       projectId: thread.projectId,
+      ...(bootstrap?.sectionId === undefined ? {} : { sectionId: bootstrap.sectionId }),
       title: input.titleSeed ?? thread.title,
       generateTitle: input.titleSeed !== undefined,
       modelSelection: input.modelSelection ?? thread.modelSelection,

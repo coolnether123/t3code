@@ -45,14 +45,20 @@ const posixShellRunner = (() => {
     "[ -d /proc/1 ] || exit 1",
     ...REQUIRED_SHELL_TOOLS.map((tool) => `command -v ${tool} >/dev/null || exit 1`),
   ].join("\n");
-  return (
-    candidates.find((candidate) => {
-      const result = NodeChildProcess.spawnSync(candidate.file, [...candidate.args, "-c", probe], {
-        encoding: "utf8",
-      });
-      return result.status === 0;
-    }) ?? null
-  );
+  let probeTimeout: Error | undefined;
+  const runner = candidates.find((candidate) => {
+    const result = NodeChildProcess.spawnSync(candidate.file, [...candidate.args, "-c", probe], {
+      encoding: "utf8",
+      // A broken WSL bridge can hang before Vitest registers its test timeouts.
+      timeout: 30_000,
+    });
+    if (result.error && "code" in result.error && result.error.code === "ETIMEDOUT") {
+      probeTimeout ??= result.error;
+    }
+    return result.status === 0;
+  });
+  if (runner === undefined && probeTimeout !== undefined) throw probeTimeout;
+  return runner ?? null;
 })();
 
 const runShell = (script: string) => {
@@ -61,8 +67,9 @@ const runShell = (script: string) => {
   const result = NodeChildProcess.spawnSync(
     posixShellRunner.file,
     [...posixShellRunner.args, "-s"],
-    { input: script, encoding: "utf8" },
+    { input: script, encoding: "utf8", timeout: 30_000 },
   );
+  if (result.error) throw result.error;
   return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 };
 

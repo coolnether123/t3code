@@ -9,6 +9,7 @@ import { msg, type Msg } from "gt-react";
 
 import { m } from "../i18n/messages";
 import { useStableCallback } from "./useStableCallback";
+import { writeDesktopClipboard } from "../lib/desktopClipboard";
 
 /** `msg()` sentences, resolved when the error is shown, so users read whole ones. */
 export interface ClipboardTarget {
@@ -170,6 +171,14 @@ export async function writeTextToClipboard(
     };
 
   if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+    if (
+      (!options?.requireHtml || Boolean(extraFlavors?.["text/html"])) &&
+      await writeDesktopClipboard({
+        text: value,
+        ...(extraFlavors?.["text/html"] ? { html: extraFlavors["text/html"] } : {}),
+      })
+    )
+      return true;
     if (writeTextWithExecCommand(value, extraFlavors, options?.requireHtml)) return true;
     throw new ClipboardApiUnavailableError(clipboardTargetFields(target, "unavailable"));
   }
@@ -212,8 +221,35 @@ export async function writeTextToClipboard(
     await navigator.clipboard.writeText(value);
     return true;
   } catch (cause) {
+    if (
+      (!options?.requireHtml || Boolean(extraFlavors?.["text/html"])) &&
+      await writeDesktopClipboard({
+        text: value,
+        ...(extraFlavors?.["text/html"] ? { html: extraFlavors["text/html"] } : {}),
+      })
+    )
+      return true;
+    if (writeTextWithExecCommand(value, extraFlavors, options?.requireHtml)) return true;
     throw new ClipboardWriteError({ ...clipboardTargetFields(target, "failure"), cause });
   }
+}
+
+export async function writeResolvedTextToClipboard(value: Promise<string>, targetName = "text") {
+  if (
+    typeof navigator !== "undefined" &&
+    navigator.clipboard?.write &&
+    typeof ClipboardItem !== "undefined"
+  ) {
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/plain": value.then((text) => new Blob([text], { type: "text/plain" })),
+        }),
+      ]);
+      return true;
+    } catch {}
+  }
+  return writeTextToClipboard(await value, namedClipboardTarget(targetName));
 }
 
 /** Takes a factory so the write starts inside the click while the PNG is still being made. */

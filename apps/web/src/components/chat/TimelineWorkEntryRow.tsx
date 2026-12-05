@@ -459,7 +459,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           />
         }
       >
-        {!warning ? (
+        {!warning && failureItem.failure.message !== label ? (
           <p className="ms-7 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
             {item.failure.message}
           </p>

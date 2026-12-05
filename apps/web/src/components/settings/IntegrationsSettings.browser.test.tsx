@@ -50,6 +50,7 @@ const environments: EnvironmentPresentation[] = [
   {
     environmentId,
     label: "Desk",
+    color: "#2563eb",
     displayUrl: "http://localhost:12345",
     relayManaged: false,
     entry: {

@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
+  OrchestratorMcpFailure,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
   type SourceControlCloneRepositoryInput,
@@ -850,5 +851,42 @@ it.effect("retries a newest-page read without its cursor when the peer refuses t
 
     expect(page).toBe("forward page");
     expect(sent).toEqual([newest, params]);
+  }),
+);
+
+it.effect("reads from an older peer that rejects the inventory flag", () =>
+  Effect.gen(function* () {
+    for (const includeUnavailable of [undefined, false, true]) {
+      const seen: Array<Record<string, unknown>> = [];
+      const args =
+        includeUnavailable === undefined
+          ? { search: "sol" }
+          : { search: "sol", includeUnavailable };
+      const result = yield* PeerForwarding.readPeerCapabilities(args, (input) => {
+        seen.push(input);
+        return "includeUnavailable" in input
+          ? Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: 'Unknown argument "includeUnavailable".',
+              }),
+            )
+          : Effect.succeed("inventory");
+      });
+      expect(result).toBe("inventory");
+      expect(seen).toEqual([
+        { search: "sol", includeUnavailable: includeUnavailable ?? false },
+        { search: "sol" },
+      ]);
+    }
+    let attempts = 0;
+    const denied = yield* PeerForwarding.readPeerCapabilities({}, () => {
+      attempts++;
+      return Effect.fail(
+        new OrchestratorMcpFailure({ code: "capability_denied", message: "Not granted." }),
+      );
+    }).pipe(Effect.flip);
+    expect(denied.code).toBe("capability_denied");
+    expect(attempts).toBe(1);
   }),
 );

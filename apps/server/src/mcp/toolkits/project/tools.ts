@@ -5,6 +5,8 @@ import {
   ModelSelection,
   TrimmedNonEmptyString,
   ThreadId,
+  EnvironmentId,
+  ProviderInstanceId,
   RunId,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2WorkflowOrigin,
@@ -73,7 +75,8 @@ const ProjectListTool = Tool.make("t3_project_list", {
   .annotate(Tool.Destructive, false);
 const ProjectReadTool = Tool.make("t3_project_read", {
   ...shared,
-  description: "Read one project: workspace and saved scripts.",
+  description:
+    "Read one project: workspace, saved scripts, sections, rules and server-owned section edit history.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
@@ -95,7 +98,8 @@ const ProjectCreateTool = Tool.make("t3_project_create", {
 }).annotate(Tool.Destructive, true);
 const ProjectUpdateTool = Tool.make("t3_project_update", {
   ...shared,
-  description: "Update one project's settings. Omitted fields are unchanged.",
+  description:
+    "Update project settings. Omitted fields stay unchanged. sections replaces the full list: read first, preserve other sections, and pass the read list as expectedSections to refuse stale edits. Sections support rules, prompt, scope and one-level parentSectionId; history and actor are server-owned.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
@@ -135,10 +139,20 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Create a top-level thread in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
+    "Create a new independent thread in its workspace before starting. The starting thread is recorded as its parent. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
+    parent: Schema.optional(
+      Schema.Struct({
+        threadId: ThreadId,
+        environmentId: EnvironmentId,
+        providerInstanceId: ProviderInstanceId,
+      }).annotate({
+        description:
+          "Local CLI parent identity. Thread callers cannot override their own parent; mismatched or missing parents are refused.",
+      }),
+    ),
     scratch: Schema.optional(
       Schema.Boolean.annotate({
         description:

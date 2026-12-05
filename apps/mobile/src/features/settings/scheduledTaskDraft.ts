@@ -203,6 +203,7 @@ export type ScheduledTaskDraft = {
   readonly title: string;
   readonly prompt: string;
   readonly projectId: ProjectId | null;
+  readonly sectionId: string | null;
   readonly threadId: ThreadId | null;
   readonly modelSelection: ModelSelection | null;
   readonly modelSelectionIsExplicit: boolean;
@@ -221,6 +222,7 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.title,
     draft.prompt,
     draft.projectId,
+    draft.sectionId,
     draft.threadId,
     draft.modelSelection?.instanceId,
     draft.modelSelection?.model,
@@ -256,12 +258,17 @@ export function hasScheduledTaskDraftChanges(
 
 export function moveDraftToThread(
   draft: ScheduledTaskDraft,
-  thread: { readonly id: ThreadId; readonly projectId: ProjectId },
+  thread: {
+    readonly id: ThreadId;
+    readonly projectId: ProjectId;
+    readonly sectionId?: string | null;
+  },
 ): ScheduledTaskDraft {
   return {
     ...draft,
     threadId: thread.id,
     projectId: thread.projectId,
+    sectionId: thread.sectionId ?? null,
     threadMode: draft.threadMode === "new_thread" ? "continue" : draft.threadMode,
   };
 }
@@ -283,7 +290,7 @@ export function changeDraftProject(
   projectId: ProjectId,
 ): ScheduledTaskDraft {
   if (projectId === draft.projectId) return draft;
-  return { ...unbindDraftFromThread(draft), projectId, baseRef: "", checkoutPath: "" };
+  return { ...unbindDraftFromThread(draft), projectId, sectionId: null, baseRef: "", checkoutPath: "" };
 }
 
 export function createDraft(
@@ -295,6 +302,7 @@ export function createDraft(
     title: "",
     prompt: "",
     projectId,
+    sectionId: null,
     threadId: null,
     modelSelection,
     modelSelectionIsExplicit: false,
@@ -315,6 +323,7 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     title: task.title,
     prompt: task.prompt,
     projectId: task.projectId,
+    sectionId: task.sectionId ?? null,
     threadId: task.threadId,
     modelSelection: task.modelSelection,
     modelSelectionIsExplicit: true,

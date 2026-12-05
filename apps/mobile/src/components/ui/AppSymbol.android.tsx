@@ -8,6 +8,8 @@ import IconAlertTriangle from "@tabler/icons-react-native/IconAlertTriangle";
 import IconApps from "@tabler/icons-react-native/IconApps";
 import IconArchive from "@tabler/icons-react-native/IconArchive";
 import IconCalendarClock from "@tabler/icons-react-native/IconCalendarClock";
+import IconThumbUp from "@tabler/icons-react-native/IconThumbUp";
+import IconThumbDown from "@tabler/icons-react-native/IconThumbDown";
 import IconArrowBackUp from "@tabler/icons-react-native/IconArrowBackUp";
 import IconArrowDown from "@tabler/icons-react-native/IconArrowDown";
 import IconArrowForwardUp from "@tabler/icons-react-native/IconArrowForwardUp";
@@ -192,6 +194,8 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "circle.inset.filled": IconCircleDot,
   "circle.dashed.inset.filled": IconCircleDot,
   "calendar.badge.clock": IconCalendarClock,
+  "hand.thumbsup": IconThumbUp,
+  "hand.thumbsdown": IconThumbDown,
   alarm: IconAlarm,
   clock: IconClock,
   timer: IconClock,

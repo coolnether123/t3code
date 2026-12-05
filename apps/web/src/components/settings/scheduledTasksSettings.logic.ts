@@ -4,7 +4,7 @@ import { isListedThreadLineage, isWebhookDedupeTemplate } from "@t3tools/contrac
 import {
   EnvironmentId,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
-  type ProjectId,
+  ProjectId,
   ScheduledTaskId,
   type ScheduledTask,
   type ScheduledTaskSchedule,
@@ -45,6 +45,13 @@ export function weekdayShortLabel(day: number, locale: string = getActiveLocale(
   return new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" }).format(
     new Date(Date.UTC(2024, 0, 7 + day)),
   );
+}
+
+export function timeOfDayLabel(timeOfDay: string): string {
+  if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(timeOfDay)) return "Choose a time";
+  const [hour, minute] = timeOfDay.split(":");
+  const hourNumber = Number(hour);
+  return `${hourNumber % 12 || 12}:${minute} ${hourNumber < 12 ? "AM" : "PM"}`;
 }
 
 export function scheduleLabel(
@@ -112,6 +119,11 @@ export function validateScheduledTasksSearch(raw: Record<string, unknown>): {
   // A present but invalid key decodes to explicit undefined so the router's search merge cannot
   // keep the raw value; an absent key stays absent so retainSettingsScope still carries the scope.
   return {
+    ...(typeof raw.section === "string" && raw.section.trim() ? { section: raw.section } : {}),
+    ...(raw.create === true ? { create: true as const } : {}),
+    ...(typeof raw.projectId === "string" && raw.projectId.trim()
+      ? { projectId: ProjectId.make(raw.projectId) }
+      : {}),
     ...(Object.hasOwn(raw, "environmentId")
       ? { environmentId: Option.getOrUndefined(decodeEnvironmentId(raw.environmentId)) }
       : {}),
@@ -138,6 +150,7 @@ export interface DraftState {
   readonly savedRunAt: string;
   readonly weekdays: ReadonlySet<number>;
   readonly projectId: string;
+  readonly sectionId: string;
   readonly threadId: string;
   /** The thread the form opened with, so a save can tell a cleared destination from an unbound one. */
   readonly savedThreadId: string;
@@ -337,6 +350,7 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     savedRunAt: schedule.type === "once" ? schedule.runAt : "",
     weekdays,
     projectId: task.projectId,
+    sectionId: task.sectionId ?? "",
     threadId: task.threadId ?? "",
     savedThreadId: task.threadId ?? "",
     threadMode: scheduledTaskThreadMode(task),
@@ -379,12 +393,17 @@ export function taskToDraft(task: ScheduledTask): DraftState {
 
 export function moveDraftToThread(
   draft: DraftState,
-  thread: { readonly id: ThreadId; readonly projectId: ProjectId },
+  thread: {
+    readonly id: ThreadId;
+    readonly projectId: ProjectId;
+    readonly sectionId?: string | null;
+  },
 ): DraftState {
   return {
     ...draft,
     threadId: thread.id,
     projectId: thread.projectId,
+    sectionId: thread.sectionId ?? "",
     threadMode: draft.threadMode === "new_thread" ? "continue" : draft.threadMode,
   };
 }
@@ -403,7 +422,7 @@ export function unbindDraftFromThread(draft: DraftState): DraftState {
 
 export function changeDraftProject(draft: DraftState, projectId: string): DraftState {
   if (projectId === draft.projectId) return draft;
-  return { ...unbindDraftFromThread(draft), projectId, baseRef: "", existingWorktreePath: "" };
+  return { ...unbindDraftFromThread(draft), projectId, sectionId: "", baseRef: "", existingWorktreePath: "" };
 }
 
 /** Threads a task can move to. The current one is left out; the picker always shows it. */

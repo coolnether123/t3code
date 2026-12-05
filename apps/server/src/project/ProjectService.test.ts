@@ -47,6 +47,7 @@ import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
+import { projectMutationOperation } from "./ProjectMutation.ts";
 import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
 
 const layerWorkspacePaths = Layer.succeed(WorkspacePaths.WorkspacePaths, {
@@ -237,6 +238,168 @@ const waitForProject = Effect.fn("ProjectServiceTest.waitForProject")(function* 
     }),
   );
 });
+
+it.effect(
+  "persists section edits through project mutations and matches imported client labels",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* ProjectService.ProjectService;
+      const projectId = ProjectId.make("project:sections");
+      const created = yield* service.create({
+        commandId: CommandId.make("sections:create"),
+        projectId,
+        title: "Sections",
+        workspaceRoot: "/work/sections",
+      });
+      assert.deepEqual(created.sections, []);
+      assert.isFalse(created.unsortedSectionCollapsed);
+      const sections = [
+        {
+          id: "ita",
+          name: "HT ITA IT Ally",
+          collapsed: true,
+          sidebarOrder: 0,
+          scope: { clientName: "IT Ally", qboRealm: "9130349943358106" },
+          rules: "Review invoices first.",
+        },
+        { id: "amorso", name: "HT AHS Amorso", collapsed: false },
+      ];
+      yield* projectMutationOperation(service, {
+        type: "project.update",
+        commandId: CommandId.make("sections:set"),
+        projectId,
+        sections,
+        unsortedSectionCollapsed: true,
+        sectionSortOrder: "manual",
+      });
+      assert.deepEqual(Option.getOrThrow(yield* service.getShell(projectId)).sections, sections);
+      assert.isTrue(Option.getOrThrow(yield* service.getShell(projectId)).unsortedSectionCollapsed);
+      assert.equal(
+        Option.getOrThrow(yield* service.getShell(projectId)).sectionSortOrder,
+        "manual",
+      );
+      yield* service.update({
+        commandId: CommandId.make("sections:reset-order"),
+        projectId,
+        expectedSections: sections,
+        sections: sections.map(({ sidebarOrder: _order, ...section }) => section),
+        sectionSortOrder: "recent",
+      });
+      assert.equal(
+        Option.getOrThrow(yield* service.getShell(projectId)).sectionSortOrder,
+        "recent",
+      );
+      assert.isUndefined(
+        Option.getOrThrow(yield* service.getShell(projectId)).sections?.[0]?.sidebarOrder,
+      );
+      yield* service.update({
+        commandId: CommandId.make("sections:restore-order"),
+        projectId,
+        sections,
+        expectedSections: Option.getOrThrow(yield* service.getById(projectId)).sections ?? [],
+      });
+      const match = yield* service.ensureSection({
+        commandId: CommandId.make("sections:auto-match"),
+        projectId,
+        name: "IT Ally",
+      });
+      assert.equal(match.id, "ita");
+      const fresh = yield* service.ensureSection({
+        commandId: CommandId.make("sections:auto-new"),
+        projectId,
+        name: "Gazelle",
+      });
+      assert.equal(fresh.name, "Gazelle");
+      assert.equal(
+        (yield* service.ensureSection({
+          commandId: CommandId.make("sections:auto-repeated"),
+          projectId,
+          name: "gazelle",
+        })).id,
+        fresh.id,
+      );
+      const reordered = [{ ...sections[1]!, name: "Amorso", collapsed: true }, sections[0]!];
+      yield* service.update({
+        commandId: CommandId.make("sections:reorder"),
+        projectId,
+        sections: reordered,
+        expectedSections: Option.getOrThrow(yield* service.getById(projectId)).sections ?? [],
+      });
+      assert.deepEqual(Option.getOrThrow(yield* service.getById(projectId)).sections, reordered);
+      const beforeEdit = Option.getOrThrow(yield* service.getById(projectId)).sectionHistory ?? [];
+      const withChild = [
+        ...reordered,
+        {
+          id: "ap",
+          name: "Payables",
+          collapsed: false,
+          parentSectionId: "ita",
+          prompt: "Review due bills.",
+        },
+      ];
+      yield* service
+        .update({
+          commandId: CommandId.make("sections:child"),
+          projectId,
+          sections: withChild,
+          expectedSections: reordered,
+        })
+        .pipe(Effect.provideService(ProjectService.SectionEditActor, "agent:otis"));
+      const history = Option.getOrThrow(yield* service.getShell(projectId)).sectionHistory ?? [];
+      assert.deepEqual(history.slice(0, beforeEdit.length), beforeEdit);
+      assert.deepInclude(history.at(-1), { sectionId: "ap", actor: "agent:otis" });
+      assert.includeDeepMembers(
+        [...(history.at(-1)?.changes ?? [])],
+        [
+          { field: "parentSectionId", after: '"ita"' },
+          { field: "prompt", after: '"Review due bills."' },
+        ],
+      );
+      yield* service.update({
+        commandId: CommandId.make("sections:child"),
+        projectId,
+        sections: withChild,
+      });
+      assert.deepEqual(
+        Option.getOrThrow(yield* service.getById(projectId)).sectionHistory,
+        history,
+      );
+      const stripped = yield* service
+        .update({
+          commandId: CommandId.make("sections:legacy-strip"),
+          projectId,
+          sections: withChild.map(({ id, name, collapsed }) => ({ id, name, collapsed })),
+        })
+        .pipe(Effect.flip);
+      assert.equal(stripped._tag, "ProjectInvalidError");
+      assert.deepEqual(Option.getOrThrow(yield* service.getById(projectId)).sections, withChild);
+      const stale = yield* projectMutationOperation(service, {
+        type: "project.update",
+        commandId: CommandId.make("sections:stale"),
+        projectId,
+        expectedSections: reordered,
+        sections: [],
+      }).pipe(Effect.flip);
+      assert.equal(stale._tag, "ProjectInvalidError");
+      assert.deepEqual(Option.getOrThrow(yield* service.getById(projectId)).sections, withChild);
+      assert.deepEqual(
+        Option.getOrThrow(yield* service.getById(projectId)).sectionHistory,
+        history,
+      );
+      const invalid = yield* service
+        .update({
+          commandId: CommandId.make("sections:wrong-client"),
+          projectId,
+          sections: [...reordered, { ...withChild.at(-1)!, scope: { clientName: "Gazelle" } }],
+        })
+        .pipe(Effect.flip);
+      assert.equal(invalid._tag, "ProjectInvalidError");
+      assert.deepEqual(
+        Option.getOrThrow(yield* service.getById(projectId)).sectionHistory,
+        history,
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
 
 it.layer(layerTest)("ProjectService", (it) => {
   it.effect("creates, updates, resolves, snapshots, and soft-deletes projects", () =>
@@ -849,6 +1012,11 @@ it.layer(layerTest)("ProjectService", (it) => {
         (project) => project.faviconPath !== null && project.repositoryIdentity !== null,
       );
       const input = { commandId: CommandId.make("command:delete-retry:delete"), projectId };
+      yield* waitForProject(
+        service,
+        projectId,
+        (project) => project.repositoryIdentity != null && project.faviconPath != null,
+      );
       const deleted = yield* service.delete(input);
       assert.deepEqual(yield* service.delete(input), deleted);
       const events = yield* sql<{ readonly command_id: string }>`

@@ -1,4 +1,5 @@
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
+import { writeDesktopClipboard } from "./desktopClipboard";
 
 const FALLBACK_TRIAGE_COMMAND = "npx t3 triage";
 const DOWNLOAD_URL = "https://t3.codes/download";
@@ -189,7 +190,8 @@ function copySelection() {
 
 /** Plain http has no Clipboard API, but the legacy copy command still works on a selection. */
 function copyText(target: HTMLElement, onCopied: () => void, onBlocked: (hint: string) => void) {
-  const fallback = () => {
+  const fallback = async () => {
+    if (await writeDesktopClipboard({ text: target.textContent ?? "" })) return onCopied();
     selectContents(target);
     if (copySelection()) return onCopied();
     onBlocked(

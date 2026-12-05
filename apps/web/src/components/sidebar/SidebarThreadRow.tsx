@@ -1,3 +1,4 @@
+import type { WaitingOnYouEntry } from "./waitingOnYou.logic";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
@@ -52,8 +53,10 @@ import {
   FolderGit2Icon,
   GitBranchIcon,
   MessageCircleQuestionIcon,
+  MinusIcon,
   PinIcon,
   PinOffIcon,
+  PlusIcon,
   ShieldQuestionIcon,
   SquarePenIcon,
   TerminalIcon,
@@ -83,6 +86,7 @@ import { useUiStateStore } from "../../uiStateStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
+import { AgentElapsed } from "../chat/AgentElapsed";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
 import { useSidebarLinkedIssueState } from "../../state/issues";
 import { useEnvironmentQuery } from "../../state/query";
@@ -104,6 +108,7 @@ import {
   resolveSidebarRowAccessibility,
   type SidebarDropVerb,
   resolveSidebarRowStatus,
+  resolveSidebarThreadStatus,
   resolveThreadLastVisitedAt,
   shouldRecedeSidebarThread,
   resolveWorkingStartedAt,
@@ -128,6 +133,7 @@ import {
 } from "../ThreadStatusIndicators";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { useThreadShell } from "../../state/entities";
+import { withSidebarDisplayTitle } from "./projectSections.logic";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
@@ -158,6 +164,8 @@ import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { ThreadDetailsIssueRows } from "../chat/ThreadDetailsIssueRows";
 import { IssueGlyph, issueStatePresentation } from "../issue/issuePresentation";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
+import { ComputerBadge } from "../ComputerBadge";
+import { AgentBrowserBadge } from "../AgentBrowserBadge";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
@@ -593,12 +601,14 @@ export function SortableThreadRow(
     scopeThreadRef(rowProps.thread.environmentId, rowProps.thread.id),
   );
   // A runtime on the arranged copy but not the run-less live shell is the list's launch overlay.
-  const thread =
+  const thread = withSidebarDisplayTitle(
     liveThread === null
       ? rowProps.thread
       : rowProps.thread.runtime !== null
         ? asLaunchingThread(liveThread)
-        : liveThread;
+        : liveThread,
+    rowProps.displayTitle,
+  );
   // Keyed by variant so a card/slim switch remounts the row.
   return <SidebarThreadRow key={rowProps.variant} {...rowProps} thread={thread} sortable={bag} />;
 }
@@ -655,11 +665,16 @@ function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: 
 
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
+  waiting?: WaitingOnYouEntry | undefined;
+  displayTitle?: string | undefined;
   // "folder" is a one-line row inside a boring sidebar project folder;
   // "folder-multiline" adds the card's top and bottom line items under it.
   variant: "card" | "slim" | "folder" | "folder-multiline";
   layout: SidebarRowLayout;
   navigationParent?: string | undefined;
+  childThread?: boolean;
+  childCount?: number;
+  onToggleChildren?: () => void;
   variantAction: SidebarSweepAction;
   settlementSupported: boolean;
   snoozeSupported: boolean;
@@ -686,7 +701,11 @@ type SidebarThreadRowProps = {
   projectDisplayName: string | null;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
   timestampFormat: TimestampFormat;
-  onThreadClick: (event: ReactMouseEvent, threadRef: ScopedThreadRef) => void;
+  onThreadClick: (
+    event: ReactMouseEvent,
+    threadRef: ScopedThreadRef,
+    waiting?: WaitingOnYouEntry,
+  ) => void;
   onThreadActivate: (threadRef: ScopedThreadRef) => void;
   onStartRename: (threadRef: ScopedThreadRef, title: string) => void;
   onRenameTitleChange: (title: string) => void;
@@ -884,6 +903,40 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
   const status = resolveSidebarRowStatus({ ...thread, lastVisitedAt });
+  const threadStatus = resolveSidebarThreadStatus(thread);
+  const childWorking = threadStatus === "working" || threadStatus === "preparing";
+  const childStatus =
+    threadStatus === "approval" || threadStatus === "input" || threadStatus === "request"
+      ? "Waiting on you"
+      : threadStatus === "failed" || threadStatus === "limited"
+        ? "Failed"
+        : childWorking
+          ? "Working"
+          : threadStatus === "waiting" && thread.latestRun?.completedAt == null
+            ? "Waiting"
+            : "Finished";
+  const childrenControl =
+    (props.childCount ?? 0) > 0 ? (
+      <button
+        type="button"
+        aria-label={`${thread.childrenExpanded ? "Collapse" : "Expand"} children of ${thread.title}, ${props.childCount} ${props.childCount === 1 ? "child" : "children"}`}
+        aria-expanded={thread.childrenExpanded ?? false}
+        onPointerDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          props.onToggleChildren?.();
+        }}
+        className="relative z-20 inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 text-xs tabular-nums text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        {thread.childrenExpanded ? (
+          <MinusIcon aria-hidden className="size-3" />
+        ) : (
+          <PlusIcon aria-hidden className="size-3" />
+        )}
+        {props.childCount}
+      </button>
+    ) : null;
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const wokeAtDate = props.wokeAt === null ? null : parseTimestampDate(props.wokeAt);
   const isWoke =
@@ -1015,7 +1068,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // A preview's sample thread does not exist on the server, so hovering it fetches nothing.
   const intentPrefetch = props.preview ? NO_INTENT_PREFETCH : threadPrefetch;
   const handleClick = (event: ReactMouseEvent) => {
-    onThreadClick(event, threadRef);
+    onThreadClick(event, threadRef, props.waiting);
   };
   const handleAcknowledgeWokeClick = (event: ReactMouseEvent) => {
     event.preventDefault();
@@ -1610,6 +1663,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return (
           <>
             {title}
+            <AgentBrowserBadge threadRef={threadRef} onOpen={() => onThreadActivate(threadRef)} />
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
                 <T>Regenerating title</T>
@@ -1720,6 +1774,56 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   if (variant !== "card") {
     const multiline = variant === "folder-multiline";
     const inFolder = variant === "folder" || multiline;
+    if (props.waiting && !isRenaming) {
+      return (
+        <li data-thread-item={threadKey} {...sortableRootProps} {...(fileDropHandlers ?? {})}>
+          <div
+            ref={rowRef}
+            role="button"
+            tabIndex={0}
+            data-sidebar-row={threadKey}
+            data-sidebar-parent={props.navigationParent}
+            aria-label={thread.title}
+            aria-current={accessibility.current}
+            onClick={handleClick}
+            onDoubleClick={handleDoubleClick}
+            onKeyDown={handleKeyDown}
+            onContextMenu={handleContextMenu}
+            className={cn(rowSurfaceClassName, "px-2.5 py-1.5 ps-9")}
+          >
+            <div className="min-w-0 text-start" data-waiting-chat>
+              <div
+                className="wrap-anywhere text-sm font-medium text-foreground"
+                dir={textDirection(thread.title)}
+              >
+                {thread.title}
+              </div>
+              <div className="flex items-end gap-1 text-xs leading-tight text-secondary-label">
+                <span className="line-clamp-2 wrap-anywhere">
+                  <span
+                    className={
+                      props.waiting.kind === "approval"
+                        ? "font-medium text-warning-foreground"
+                        : "font-medium text-info-foreground"
+                    }
+                  >
+                    {props.waiting.kind === "approval"
+                      ? "Wants your OK"
+                      : thread.source.pendingRuntimeRequest?.text
+                        ? "Asks"
+                        : "Asks you a question"}
+                  </span>{" "}
+                  {thread.source.pendingRuntimeRequest?.text}
+                </span>
+                <span className="shrink-0 whitespace-nowrap">
+                  &middot; <RelativeTimeLabel timestamp={props.waiting.since} />
+                </span>
+              </div>
+            </div>
+          </div>
+        </li>
+      );
+    }
     return (
       <li
         data-thread-item={threadKey}
@@ -1778,8 +1882,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 ) : null}
               </span>
             )}
+            {childrenControl}
             {draftIndicator}
             {title}
+            <AgentBrowserBadge threadRef={threadRef} onOpen={() => onThreadActivate(threadRef)} />
+            <ComputerBadge environmentId={thread.environmentId} className="max-w-28 shrink-0" />
             {multiline ? titleLineItems : null}
             {pinIndicator}
             {hostPressureIcon}

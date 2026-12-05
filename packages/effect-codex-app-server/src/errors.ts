@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import type * as SchemaIssue from "effect/SchemaIssue";
+import { summarizeCodexStderr } from "./_internal/diagnostics.ts";
 
 const CodexAppServerRequestOperation = Schema.Literals([
   "decode-payload",
@@ -114,6 +115,16 @@ export const CodexAppServerTransportOperation = Schema.Literals([
 ]);
 export type CodexAppServerTransportOperation = typeof CodexAppServerTransportOperation.Type;
 
+export const CodexAppServerIdentifierPurpose = Schema.Literals([
+  "provider-event",
+  "command-approval-request",
+  "file-change-approval-request",
+  "permissions-approval-request",
+  "mcp-elicitation-request",
+  "app-permission-approval-request",
+  "user-input-request",
+]);
+export type CodexAppServerIdentifierPurpose = typeof CodexAppServerIdentifierPurpose.Type;
 export interface CodexAppServerProtocolErrorShape {
   readonly code: number;
   readonly message: string;
@@ -139,8 +150,11 @@ export class CodexAppServerProcessExitedError extends Schema.TaggedError<CodexAp
   {
     code: Schema.optional(Schema.Number),
     pid: Schema.optionalKey(Schema.Int),
-    stderr: Schema.optionalKey(Schema.String),
     cause: Schema.optional(Schema.Defect()),
+    stderr: Schema.optionalKey(Schema.String),
+    stderrTruncated: Schema.optionalKey(Schema.Boolean),
+    method: Schema.optionalKey(Schema.String),
+    requestId: Schema.optionalKey(Schema.String),
   },
 ) {
   override get message() {
@@ -148,7 +162,8 @@ export class CodexAppServerProcessExitedError extends Schema.TaggedError<CodexAp
       this.code === undefined
         ? "Codex App Server process exited"
         : `Codex App Server process exited with code ${this.code}`;
-    return this.stderr ? `${base}: ${this.stderr}` : base;
+    const excerpt = this.stderr ? summarizeCodexStderr(this.stderr) : undefined;
+    return excerpt ? `${base}: ${excerpt}` : base;
   }
 }
 

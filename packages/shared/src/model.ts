@@ -1,5 +1,6 @@
 import {
-  type CustomModelSetting,
+  DEFAULT_MODEL,
+  DEFAULT_MODEL_BY_PROVIDER,
   MODEL_SLUG_ALIASES_BY_PROVIDER,
   ModelCapabilities,
   type ModelSelection,
@@ -7,6 +8,7 @@ import {
   ProviderInstanceId,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
+  type CustomModelSetting,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -45,7 +47,7 @@ function getRawSelectionValueById(
   return selection?.value;
 }
 
-function getProviderOptionSelectionValue(
+export function getProviderOptionSelectionValue(
   selections: ReadonlyArray<ProviderOptionSelection> | null | undefined,
   id: string,
 ): string | boolean | undefined {
@@ -68,6 +70,13 @@ function getProviderOptionBooleanSelectionValue(
   return typeof value === "boolean" ? value : undefined;
 }
 
+export function getModelSelectionOptionValue(
+  modelSelection: ModelSelection | null | undefined,
+  id: string,
+): string | boolean | undefined {
+  return getProviderOptionSelectionValue(modelSelection?.options, id);
+}
+
 export function getModelSelectionStringOptionValue(
   modelSelection: ModelSelection | null | undefined,
   id: string,
@@ -80,6 +89,27 @@ export function getModelSelectionBooleanOptionValue(
   id: string,
 ): boolean | undefined {
   return getProviderOptionBooleanSelectionValue(modelSelection?.options, id);
+}
+
+const CHRISTINE_CODEX_MODEL = "gpt-6.2-sol";
+
+/** Christine's named subscription routes share the same model and effort policy. */
+export function normalizeChristineCodexSelection(selection: ModelSelection): ModelSelection {
+  const instance = selection.instanceId;
+  if (instance !== "codex-christine" && instance !== "wanda-agent-codex-christine")
+    return selection;
+  const effort = getModelSelectionStringOptionValue(selection, "reasoningEffort");
+  if (selection.model === CHRISTINE_CODEX_MODEL && (effort === "medium" || effort === "high")) {
+    return selection;
+  }
+  return {
+    ...selection,
+    model: CHRISTINE_CODEX_MODEL,
+    options: [
+      ...(selection.options ?? []).filter(({ id }) => id !== "reasoningEffort"),
+      { id: "reasoningEffort", value: effort === "high" ? "high" : "medium" },
+    ],
+  };
 }
 
 function canonicalModelSelectionOptions(
@@ -364,9 +394,7 @@ export function buildExplicitProviderOptionSelectionsFromDescriptors(
   descriptors: ReadonlyArray<ProviderOptionDescriptor> | null | undefined,
   selections: ReadonlyArray<ProviderOptionSelection> | null | undefined,
 ): Array<ProviderOptionSelection> | undefined {
-  if (!selections || selections.length === 0) {
-    return undefined;
-  }
+  if (!descriptors || !selections || selections.length === 0) return undefined;
   const explicitIds = new Set(
     withLegacyUltracodeEffort(descriptors, selections).map(({ id }) => id),
   );
@@ -376,12 +404,24 @@ export function buildExplicitProviderOptionSelectionsFromDescriptors(
   return normalized && normalized.length > 0 ? normalized : undefined;
 }
 
-export function isClaudeUltrathinkPrompt(text: string | null | undefined): boolean {
-  return typeof text === "string" && /\bultrathink\b/i.test(text);
+export function getModelSelectionOptionDescriptors(
+  modelSelection: ModelSelection | null | undefined,
+  caps?: ModelCapabilities | null | undefined,
+): ReadonlyArray<ProviderOptionDescriptor> {
+  if (!modelSelection) {
+    return [];
+  }
+  if (!caps) {
+    return [];
+  }
+  return getProviderOptionDescriptors({
+    caps,
+    selections: modelSelection.options,
+  });
 }
 
-export function codexModelFamily(slug: string): string {
-  return slug.startsWith("openai.gpt-") ? slug.slice("openai.".length) : slug;
+export function isClaudeUltrathinkPrompt(text: string | null | undefined): boolean {
+  return typeof text === "string" && /\bultrathink\b/i.test(text);
 }
 
 export function formatCodexModelName(name: string): string {
@@ -406,18 +446,9 @@ export function formatModelSlugName(slug: string): string {
 
 export function normalizeModelSlug(
   model: string | null | undefined,
-  provider: ProviderDriverKind = DEFAULT_PROVIDER_DRIVER_KIND,
+  _provider: ProviderDriverKind = DEFAULT_PROVIDER_DRIVER_KIND,
 ): string | null {
-  const trimmed = normalizeCustomModelSlug(model);
-  if (!trimmed) {
-    return null;
-  }
-
-  const aliases = MODEL_SLUG_ALIASES_BY_PROVIDER[provider] ?? {};
-  const aliased = Object.prototype.hasOwnProperty.call(aliases, trimmed)
-    ? aliases[trimmed]
-    : undefined;
-  return typeof aliased === "string" ? aliased : trimmed;
+  return normalizeCustomModelSlug(model);
 }
 
 /** Custom model identifiers are provider-owned, so only trim them; never expand aliases. */
@@ -427,6 +458,15 @@ export function normalizeCustomModelSlug(model: string | null | undefined): stri
   }
 
   return model.trim() || null;
+}
+
+/** Compare Codex model families without changing provider-owned dispatch IDs. */
+export function codexModelFamily(slug: string): string {
+  return slug.startsWith("openai.gpt-") ? slug.slice("openai.".length) : slug;
+}
+
+export function isAutomaticModelFallbackAllowed(provider: string, model: string): boolean {
+  return provider !== "codex" || !/(?:^|[./])gpt-[\d.]+-(?:astra|terra)(?:$|-)/.test(model);
 }
 
 export interface CustomModelDefinition {
@@ -467,6 +507,10 @@ export function readCustomModelEntries(value: unknown): CustomModelDefinition[] 
     });
   }
   return entries;
+}
+
+export function readCustomModelSlugs(value: unknown): string[] {
+  return readCustomModelEntries(value).map((entry) => entry.slug);
 }
 
 export function toCustomModelSetting(entry: CustomModelDefinition): CustomModelSetting {
@@ -513,7 +557,11 @@ export function resolveSelectableModel(
     return byAlias.slug;
   }
 
-  const normalized = normalizeModelSlug(trimmed, provider);
+  const aliases = MODEL_SLUG_ALIASES_BY_PROVIDER[provider] ?? {};
+  const aliased = Object.prototype.hasOwnProperty.call(aliases, trimmed)
+    ? aliases[trimmed]
+    : undefined;
+  const normalized = typeof aliased === "string" ? aliased : trimmed;
   if (!normalized) {
     return null;
   }
@@ -522,7 +570,23 @@ export function resolveSelectableModel(
   return resolved ? resolved.slug : null;
 }
 
-function trimOrNull<T extends string>(value: T | null | undefined): T | null {
+function resolveModelSlug(model: string | null | undefined, provider: ProviderDriverKind): string {
+  const normalized = normalizeModelSlug(model, provider);
+  if (!normalized) {
+    return DEFAULT_MODEL_BY_PROVIDER[provider] ?? DEFAULT_MODEL;
+  }
+  return normalized;
+}
+
+export function resolveModelSlugForProvider(
+  provider: ProviderDriverKind,
+  model: string | null | undefined,
+): string {
+  return resolveModelSlug(model, provider);
+}
+
+/** Trim a string, returning null for empty/missing values. */
+export function trimOrNull<T extends string>(value: T | null | undefined): T | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim() as T;
   return trimmed || null;

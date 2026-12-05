@@ -112,6 +112,22 @@ export const readNewestOrRetry = Effect.fn("PeerForwarding.readNewestOrRetry")(f
   return yield* read(newest).pipe(Effect.catchIf(refusesBeforePosition, () => read(params)));
 });
 
+/** A v1 peer lists its whole inventory and rejects the new flag before executing the read. */
+export function readPeerCapabilities<A, R>(
+  args: Record<string, unknown>,
+  call: (input: Record<string, unknown>) => Effect.Effect<A, OrchestratorMcpFailure, R>,
+) {
+  const { includeUnavailable = false, ...previousArgs } = args;
+  return call({ ...previousArgs, includeUnavailable }).pipe(
+    Effect.catchIf(
+      (error) =>
+        error.code === "invalid_request" &&
+        error.message.includes('Unknown argument "includeUnavailable"'),
+      () => call(previousArgs),
+    ),
+  );
+}
+
 const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
   const links = yield* PeerLinks.PeerLinks;
@@ -198,14 +214,18 @@ const make = Effect.gen(function* () {
             threadId: caller.id,
             title: caller.title,
           };
-    return yield* peers.call({
-      environmentId,
-      tool: toolName,
-      arguments: args,
-      limits,
-      ...(sender === undefined ? {} : { sender }),
-      success: success as Schema.Decoder<A>,
-    });
+    const call = (input: Record<string, unknown>) =>
+      peers.call({
+        environmentId,
+        tool: toolName,
+        arguments: input,
+        limits,
+        ...(sender === undefined ? {} : { sender }),
+        success: success as Schema.Decoder<A>,
+      });
+    return yield* toolName === "orchestrator_capabilities"
+      ? readPeerCapabilities(args, call)
+      : call(args);
   });
 
   const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>

@@ -1,3 +1,5 @@
+import { SubagentBackend } from "./model.ts";
+import { ProjectSectionScope } from "./project.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import * as DateTime from "effect/DateTime";
@@ -232,7 +234,7 @@ export type OrchestrationV2ProviderRef = typeof OrchestrationV2ProviderRef.Type;
 
 export const OrchestrationV2AppThreadLineage = Schema.Struct({
   parentThreadId: Schema.NullOr(ThreadId),
-  relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent", "child"])),
   rootThreadId: ThreadId,
   sideChat: Schema.optional(Schema.Boolean),
   /** An agent step of a workflow run, which the thread's `workflowRun` names. */
@@ -562,6 +564,23 @@ export function missingWorkspacePath(message: string | null | undefined): string
 }
 
 export const OrchestrationV2AppThread = Schema.Struct({
+  sectionMove: Schema.optional(
+    Schema.Struct({
+      id: CommandId,
+      fromSectionId: Schema.NullOr(Schema.String),
+      fromSectionName: Schema.String,
+      toSectionId: Schema.NullOr(Schema.String),
+      toSectionName: Schema.String,
+      previousClientScope: ProjectSectionScope,
+    }),
+  ),
+  sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  sectionManualOverride: Schema.optional(Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  subagentBackend: Schema.optional(SubagentBackend),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -612,6 +631,10 @@ export const OrchestrationV2AppThread = Schema.Struct({
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  paused: Schema.optional(Schema.Boolean),
+  childrenExpanded: Schema.optional(Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Absent on threads written before tags existed; read as empty. */
@@ -622,11 +645,14 @@ export const OrchestrationV2AppThread = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   opens: Schema.optional(LenientThreadOpens),
+  /** Fresh creation may grant one initial title. Existing records never infer it from empty history. */
+  initialTitleGenerationPending: Schema.optional(Schema.Boolean),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
         requestId: CommandId,
         startedAt: Schema.DateTimeUtc,
+        source: Schema.optional(Schema.Literals(["initial", "user"])),
       }),
     ),
   ),
@@ -892,6 +918,19 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+const runRecovery = Schema.Struct({
+  status: Schema.Literals(["resumed", "reconciling", "stopped_by_user"]),
+  updatedAt: Schema.DateTimeUtc,
+  unknownCallIds: Schema.Array(Schema.String),
+  childAgentIds: Schema.Array(Schema.String),
+  pendingRequestIds: Schema.Array(Schema.String),
+});
+
+const GuardedContinuationFields = {
+  expectedLatestRunId: RunId,
+  expectedLatestUserMessageId: MessageId,
+} as const;
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -914,6 +953,13 @@ export const OrchestrationV2Run = Schema.Struct({
   checkpointId: Schema.NullOr(CheckpointId),
   contextHandoffId: Schema.NullOr(ContextHandoffId),
   restartContinuationOfRunId: Schema.optional(RunId),
+  guardedContinuation: Schema.optional(
+    Schema.Struct({
+      ...GuardedContinuationFields,
+      nativeThreadId: TrimmedNonEmptyString,
+    }),
+  ),
+  recovery: Schema.optional(runRecovery),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
   delegatedTaskId: Schema.optional(NodeId),
@@ -938,6 +984,16 @@ export const OrchestrationV2Run = Schema.Struct({
    * the turn started, and their updates must not put an unanswered run back.
    */
   output: Schema.optional(OrchestrationV2RunOutput),
+  sectionContext: Schema.optional(
+    Schema.Struct({
+      moveId: Schema.optional(CommandId),
+      sectionId: Schema.NullOr(Schema.String),
+      sectionName: Schema.String,
+      scope: ProjectSectionScope,
+      taskScope: ProjectSectionScope,
+      text: Schema.String,
+    }),
+  ),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -1517,6 +1573,14 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   decision: Schema.optional(ProviderApprovalDecision),
   feedback: Schema.optional(Schema.String),
   answers: Schema.optional(ProviderUserInputAnswers),
+  bankExport: Schema.optional(
+    Schema.Struct({
+      sourceThreadId: ThreadId,
+      sourceRunId: RunId,
+      sourceNativeThreadId: Schema.String,
+      expectedLatestUserMessageId: MessageId,
+    }),
+  ),
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 
@@ -1604,6 +1668,7 @@ export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpire
 export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
 
 export const OrchestrationV2ConversationMessage = Schema.Struct({
+  voiceDelegation: Schema.optional(Schema.Boolean),
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -2152,6 +2217,9 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("system_notice"),
+    activity: Schema.optional(
+      Schema.Struct({ kind: Schema.String, payload: Schema.optional(Schema.Unknown) }),
+    ),
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
@@ -2504,6 +2572,7 @@ export type OrchestrationV2ShellThreadStatus = typeof OrchestrationV2ShellThread
 export const OrchestrationV2PendingRuntimeRequestSummary = Schema.Struct({
   id: RuntimeRequestId,
   kind: OrchestrationV2RuntimeRequest.fields.kind,
+  text: Schema.optional(Schema.String),
   createdAt: Schema.DateTimeUtc,
   /** False for async questions the run keeps working past. Absent from older servers. */
   blocking: Schema.optional(Schema.Boolean),
@@ -2523,6 +2592,12 @@ export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
+  sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  sectionManualOverride: Schema.optional(Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -2592,6 +2667,10 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  paused: Schema.optional(Schema.Boolean),
+  childrenExpanded: Schema.optional(Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Absent on threads written before tags existed; read as empty. */
@@ -2605,6 +2684,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
       Schema.Struct({
         requestId: CommandId,
         startedAt: Schema.DateTimeUtc,
+        source: Schema.optional(Schema.Literals(["initial", "user"])),
       }),
     ),
   ),
@@ -2689,6 +2769,17 @@ export type OrchestrationV2ThreadShellSnapshot = typeof OrchestrationV2ThreadShe
 
 export const OrchestrationV2ShellSnapshot = Schema.Struct({
   ...OrchestrationV2ThreadShellSnapshot.fields,
+  voice: Schema.optionalKey(
+    Schema.Struct({
+      coverage: Schema.Literals(["complete", "unavailable"]),
+      count: Schema.Int,
+      openCalls: Schema.Array(Schema.Struct({ callId: Schema.String, threadId: Schema.String })),
+      activeSessions: Schema.Array(
+        Schema.Struct({ threadId: Schema.String, status: Schema.String }),
+      ),
+      observedAt: Schema.String,
+    }),
+  ),
   projects: Schema.Array(OrchestrationProjectShell),
   olderSettled: Schema.optionalKey(OrchestrationV2OlderSettledThreads),
 });
@@ -2780,6 +2871,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
       Schema.Struct({
         requestId: CommandId,
         startedAt: Schema.DateTimeUtcFromString,
+        source: Schema.optional(Schema.Literals(["initial", "user"])),
       }),
     ),
   ),
@@ -2806,6 +2898,12 @@ export const OrchestrationV2RunJson = OrchestrationV2Run.mapFields((fields) => (
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   workStartedAt: Schema.optional(Schema.DateTimeUtcFromString),
+  recovery: Schema.optional(
+    runRecovery.mapFields((fields) => ({
+      ...fields,
+      updatedAt: Schema.DateTimeUtcFromString,
+    })),
+  ),
 }));
 export type OrchestrationV2RunJson = typeof OrchestrationV2RunJson.Type;
 
@@ -3064,6 +3162,9 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("system_notice"),
+    activity: Schema.optional(
+      Schema.Struct({ kind: Schema.String, payload: Schema.optional(Schema.Unknown) }),
+    ),
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
@@ -3246,6 +3347,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
       Schema.Struct({
         requestId: CommandId,
         startedAt: Schema.DateTimeUtcFromString,
+        source: Schema.optional(Schema.Literals(["initial", "user"])),
       }),
     ),
   ),
@@ -3448,6 +3550,11 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.create"),
+    generateTitle: Schema.optional(Schema.Boolean),
+    parentThreadId: Schema.optional(ThreadId),
+    clientName: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+    sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    subagentBackend: Schema.optional(SubagentBackend),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     threadId: ThreadId,
@@ -3617,9 +3724,16 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.metadata.update"),
+    childrenExpanded: Schema.optional(Schema.Boolean),
+    sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    sectionAssignment: Schema.optional(Schema.Literals(["manual", "auto"])),
+    paused: Schema.optional(Schema.Boolean),
+    subagentBackend: Schema.optional(SubagentBackend),
     commandId: CommandId,
     threadId: ThreadId,
     title: Schema.optional(TrimmedNonEmptyString),
+    /** Only an explicit rename action may replace an existing title. */
+    renameTitle: Schema.optional(Schema.Boolean),
     regenerateTitle: Schema.optional(Schema.Boolean),
     branch: Schema.optional(Schema.NullOr(GitRefName)),
     worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -3794,6 +3908,10 @@ export const OrchestrationV2Command = Schema.Union([
       Schema.Struct({ type: Schema.Literal("restart_active"), targetRunId: RunId }),
       Schema.Struct({ type: Schema.Literal("queue_after_active") }),
       Schema.Struct({ type: Schema.Literal("start_immediately") }),
+      Schema.Struct({
+        type: Schema.Literal("start_guarded_continuation"),
+        ...GuardedContinuationFields,
+      }),
     ]),
   }),
   Schema.Struct({
@@ -3884,6 +4002,19 @@ export const OrchestrationV2Command = Schema.Union([
     text: Schema.String,
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("bank-export.ready"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    sourceThreadId: ThreadId,
+    sourceRunId: RunId,
+    sourceNativeThreadId: Schema.String.check(
+      Schema.isPattern(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i),
+    ),
+    expectedLatestUserMessageId: MessageId,
+    requestId: RuntimeRequestId,
+    question: TrimmedNonEmptyString.check(Schema.isMaxLength(400)),
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),
@@ -4363,6 +4494,9 @@ export const OrchestrationV2ArchivedShellSnapshot = Schema.Struct({
 export type OrchestrationV2ArchivedShellSnapshot = typeof OrchestrationV2ArchivedShellSnapshot.Type;
 
 export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
+  parentThreadId: Schema.optional(ThreadId),
+  clientName: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+  sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   commandId: CommandId,
   creationSource: Schema.optional(OrchestrationV2CreationSource),
   threadId: Schema.optional(ThreadId),

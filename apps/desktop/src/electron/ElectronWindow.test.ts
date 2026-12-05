@@ -90,6 +90,26 @@ function makeWindowsRevealWindow() {
 }
 
 describe("ElectronWindow", () => {
+  it.effect(
+    "brings a chat-link window onto the current macOS Space without leaving it on every Space",
+    () =>
+      Effect.gen(function* () {
+        const window = {
+          ...makeWindowsRevealWindow(),
+          isVisibleOnAllWorkspaces: vi.fn(() => false),
+          setVisibleOnAllWorkspaces: vi.fn(),
+        };
+        const electronWindow = yield* ElectronWindow.ElectronWindow;
+        yield* electronWindow.reveal(window as unknown as Electron.BrowserWindow, true);
+        assert.deepEqual(window.setVisibleOnAllWorkspaces.mock.calls, [
+          [true, { visibleOnFullScreen: true, skipTransformProcessType: true }],
+          [false, { skipTransformProcessType: true }],
+        ]);
+        assert.equal(window.show.mock.calls.length, 1);
+        assert.equal(window.focus.mock.calls.length, 1);
+        assert.deepEqual(appFocusMock.mock.calls, [[{ steal: true }]]);
+      }).pipe(Effect.provide(layerTestFor("darwin"))),
+  );
   beforeEach(() => {
     activateWindowsForegroundMock.mockReset().mockResolvedValue(undefined);
     appFocusMock.mockReset();

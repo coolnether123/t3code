@@ -1,4 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalFetchInEffect:off - Hosted handoff test uses a real localhost listener without an OpenAI account.
+import * as NodeEvents from "node:events";
+import * as DesktopWindow from "../window/DesktopWindow.ts";
+import { WEB_LINK_OPEN_CHANNEL } from "../ipc/channels.ts";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
@@ -234,9 +237,9 @@ describe("DesktopClerk", () => {
     createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
     const listeners = new Map<string, (...args: unknown[]) => void>();
     const received: string[] = [];
-    const first = "t3code://new?prompt=first";
-    const second = "t3code://threads/env-1/thread-1";
-    const later = "t3code://new?prompt=later";
+    const first = "t3code://thread/thread-1";
+    const second = "t3code://section/section-1";
+    const later = "t3code://chat/thread-2";
     const launchPair = "t3code://pair?pairingUrl=https%3A%2F%2Fvps.example.com%2F%23token%3Dabc";
     const delivered = Promise.withResolvers<void>();
     const electronApp = {
@@ -441,6 +444,54 @@ it.effect.each(["startup", "open-url", "early-second-instance"] as const)(
         Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
       );
     }),
+);
+
+it.effect.each(["startup", "early-open-url", "open-url", "second-instance"])(
+  "delivers an environment-qualified message link to the renderer via %s",
+  (entry) => {
+    storageMock.mockReturnValue(storageAdapter);
+    createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const link = "t3code://threads/second-mac/chat-1?message=spoken%3Aturn%2F70";
+    const delivered = Promise.withResolvers<[string, string]>();
+    const webContents = Object.assign(new NodeEvents.EventEmitter(), {
+      isDestroyed: () => false,
+      send: (channel: string, url: string) => delivered.resolve([channel, url]),
+    });
+    const window = { webContents } as unknown as Electron.BrowserWindow;
+    const open = () => listeners.get("open-url")!({ preventDefault: () => {} }, link);
+    return Effect.gen(function* () {
+      const clerk = yield* DesktopClerk.DesktopClerk;
+      const links = yield* DesktopWebLinks.DesktopWebLinks;
+      if (entry === "early-open-url") open();
+      yield* clerk.configure;
+      yield* links.setRendererReady(true);
+      if (entry === "open-url") open();
+      if (entry === "second-instance") listeners.get("second-instance")!({}, ["t3", link]);
+      assert.deepEqual(yield* Effect.promise(() => delivered.promise), [
+        WEB_LINK_OPEN_CHANNEL,
+        link,
+      ]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerDesktopClerk(true, [], "darwin", undefined, undefined, listeners),
+          DesktopWebLinks.layer,
+          Layer.succeed(HostProcess.Arguments, entry === "startup" ? ["t3", link] : ["t3"]),
+          Layer.mock(ElectronApp.ElectronApp, { on: () => Effect.void }),
+        ).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              Layer.mock(ElectronWindow.ElectronWindow, {
+                currentMainOrFirst: Effect.succeedSome(window),
+              }),
+              Layer.mock(DesktopWindow.DesktopWindow, { activate: Effect.void }),
+            ),
+          ),
+        ),
+      ),
+    );
+  },
 );
 
 it.effect("hands web and app links to the renderer and leaves other links alone", () =>

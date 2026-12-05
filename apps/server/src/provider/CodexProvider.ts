@@ -1,3 +1,28 @@
+import { type ProviderOptionChoice } from "@t3tools/contracts";
+import {
+  CODEX_COMPUTER_CONTROL_OPTION_ID,
+  codexDesktopDaemonHasAppTools,
+} from "./CodexComputerControl.ts";
+import {
+  type CodexMcpToolInventory,
+  T3_MANAGED_CHROME_TOOLS,
+  T3_PREVIEW_BROWSER_TOOLS,
+  hasT3PreviewBrowserTools,
+  resolveCodexBrowserCapabilities,
+} from "./CodexBrowserCapabilities.ts";
+const registeredBrowserTools: ReadonlyArray<CodexMcpToolInventory> = [
+  {
+    name: "t3-code",
+    tools: Object.fromEntries(
+      [...T3_MANAGED_CHROME_TOOLS, ...T3_PREVIEW_BROWSER_TOOLS].map((name) => [name, {}]),
+    ),
+  },
+];
+import {
+  CODEX_DESKTOP_DAEMON_CONTROL_SOCKET,
+  codexDesktopDaemonEnvironment,
+  makeCodexDesktopDaemonStdio,
+} from "./CodexAppServerTransport.ts";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import { pipe } from "effect/Function";
 import * as DateTime from "effect/DateTime";
@@ -37,6 +62,7 @@ import {
   codexModelFamily,
   createModelCapabilities,
   formatCodexModelName,
+  isAutomaticModelFallbackAllowed,
 } from "@t3tools/shared/model";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
@@ -148,6 +174,8 @@ const CODEX_CLIENT_NAME = "T3 Code";
 // Handshake plus account/models/skills requests can exceed the shared 10s probe budget.
 const CODEX_AUTH_PROBE_TIMEOUT_MS = 20_000;
 const CODEX_DISCOVERY_MARGIN_MS = 250;
+const CODEX_DESKTOP_DAEMON_UNAVAILABLE_MESSAGE =
+  "Codex desktop app daemon not running - open the Codex app";
 // `codex-cli 0.159.0`, `codex-cli 0.160.0-alpha.1` or the npm CLI's bare `0.1.4161006`.
 // Keep a prerelease suffix so compatibility stays unknown for it, as it does for `initialize`.
 const CODEX_CLI_VERSION_PATTERN = /(?:^|\s)v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?=\s|$)/u;
@@ -254,11 +282,13 @@ function codexAccountEmail(account: CodexSchema.V2GetAccountResponse["account"])
 }
 
 export function codexDefaultReasoningEffortOverride(model: string): "medium" | undefined {
-  return codexModelFamily(model) === "gpt-6-astra" ? "medium" : undefined;
+  return ["gpt-6.1-sol", "gpt-6-astra"].includes(codexModelFamily(model)) ? "medium" : undefined;
 }
 
 export function mapCodexModelCapabilities(
   model: CodexSchema.V2ModelListResponse__Model,
+  browserTools: ReadonlyArray<CodexMcpToolInventory> = registeredBrowserTools,
+  desktopBacked = false,
 ): ModelCapabilities {
   const reasoningOptions = model.supportedReasoningEfforts.map(({ reasoningEffort }) =>
     reasoningEffort ===
@@ -289,7 +319,6 @@ export function mapCodexModelCapabilities(
     : null;
   const defaultServiceTier = catalogDefaultServiceTier ?? DEFAULT_SERVICE_TIER_ID;
   const optionDescriptors: ProviderOptionDescriptor[] = [];
-
   if (reasoningOptions.length > 0) {
     optionDescriptors.push({
       id: "reasoningEffort",
@@ -343,6 +372,40 @@ export function mapCodexModelCapabilities(
     });
   }
 
+  if (!desktopBacked || !codexDesktopDaemonHasAppTools()) {
+    const browserOptions: ProviderOptionChoice[] = [];
+    for (const capability of resolveCodexBrowserCapabilities(browserTools)) {
+      if (capability.id === "t3-managed-chrome" && capability.available) {
+        browserOptions.push({
+          id: "chrome",
+          label: capability.label,
+          description:
+            "Use T3's separate persistent Chrome profile. This does not control your normal Chrome profile or Windows desktop.",
+        });
+      }
+    }
+    if (hasT3PreviewBrowserTools(browserTools)) {
+      browserOptions.push({
+        id: "preview",
+        label: "T3 Preview",
+        description: "Use T3's isolated collaborative preview browser.",
+      });
+    }
+    const defaultBrowser = browserOptions[0];
+    if (defaultBrowser) {
+      optionDescriptors.push({
+        id: CODEX_COMPUTER_CONTROL_OPTION_ID,
+        label: "Browser provider",
+        type: "select",
+        options: browserOptions.map((option) => ({
+          ...option,
+          ...(option.id === defaultBrowser.id ? { isDefault: true } : {}),
+        })),
+        currentValue: defaultBrowser.id,
+      });
+    }
+  }
+
   return createModelCapabilities({
     optionDescriptors,
   });
@@ -363,12 +426,14 @@ function parseCodexModelListResponse(
 export function applyPreferredCodexDefaultModel(
   models: ReadonlyArray<ServerProviderModel>,
 ): ReadonlyArray<ServerProviderModel> {
-  const preferredSlug = PREFERRED_DEFAULT_CODEX_MODELS.flatMap((slug) =>
-    models.filter((model) => !model.isCustom && codexModelFamily(model.slug) === slug),
-  )[0]?.slug;
-  if (!preferredSlug) {
-    return models;
-  }
+  const allowed = models.filter((model) => isAutomaticModelFallbackAllowed("codex", model.slug));
+  const preferredSlug =
+    PREFERRED_DEFAULT_CODEX_MODELS.flatMap((slug) =>
+      allowed.filter((model) => !model.isCustom && codexModelFamily(model.slug) === slug),
+    )[0]?.slug ??
+    allowed.find((model) => model.isDefault)?.slug ??
+    allowed.find((model) => !model.isCustom)?.slug ??
+    allowed[0]?.slug;
   return models.map((model) => {
     if (model.slug === preferredSlug) {
       return model.isDefault ? model : { ...model, isDefault: true };
@@ -643,6 +708,7 @@ const codexProcessEnvironment = Effect.fn("codexProcessEnvironment")(function* (
 });
 
 export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(function* (input: {
+  readonly useDesktopAppDaemon?: boolean;
   readonly binaryPath: string;
   readonly homePath?: string | undefined;
   readonly launchArgs?: string | undefined;
@@ -650,10 +716,12 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
   readonly environment?: NodeJS.ProcessEnv | undefined;
 }) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const environment = yield* codexProcessEnvironment(input);
+  const environment = input.useDesktopAppDaemon
+    ? codexDesktopDaemonEnvironment(input.environment, yield* HostProcess.Environment)
+    : yield* codexProcessEnvironment(input);
   const spawnCommand = yield* resolveSpawnCommand(
     input.binaryPath,
-    yield* resolveCodexAppServerArgs(input),
+    input.useDesktopAppDaemon ? ["app-server", "proxy"] : yield* resolveCodexAppServerArgs(input),
     { env: environment, extendEnv: true },
   );
   const child = yield* spawner
@@ -675,7 +743,11 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
           }),
       ),
     );
-  const clientContext = yield* Layer.build(CodexClient.layerChildProcess(child));
+  const clientContext = yield* Layer.build(
+    input.useDesktopAppDaemon
+      ? CodexClient.layerChildProcessStdio(child, yield* makeCodexDesktopDaemonStdio(child))
+      : CodexClient.layerChildProcess(child),
+  );
   const client = yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
     Effect.provide(clientContext),
   );
@@ -731,6 +803,7 @@ const readCodexRateLimits = (
   );
 
 const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(function* (input: {
+  readonly useDesktopAppDaemon?: boolean;
   readonly probeTimeoutMs: number;
   readonly binaryPath: string;
   readonly homePath?: string;
@@ -772,17 +845,39 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
 
   // Optional discovery must finish before the outer timeout can discard the account result.
   const deadlineMs = spawnedAtMs + input.probeTimeoutMs - CODEX_DISCOVERY_MARGIN_MS;
+  const modelsRequest = input.useDesktopAppDaemon
+    ? Effect.gen(function* () {
+        // Connecting a proxy does not restart the daemon or refresh its in-memory
+        // catalog. Use the installed CLI and the daemon's home for discovery so
+        // an older running daemon cannot hide newly available account models.
+        const catalogSpawnedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const catalog = yield* withCodexAppServerClient({
+          ...input,
+          useDesktopAppDaemon: false,
+          homePath: initialize.codexHome,
+        });
+        return yield* accountResponse.account?.type === "chatgpt"
+          ? requestCodexChatGptModels({
+              client: catalog.client,
+              codexHome: catalog.initialize.codexHome,
+              spawnedAtMs: catalogSpawnedAtMs,
+              deadlineMs,
+            })
+          : withCodexDiscoveryDeadline(requestAllCodexModels(catalog.client), deadlineMs);
+      }).pipe(Effect.scoped, (effect) => withCodexDiscoveryDeadline(effect, deadlineMs))
+    : accountResponse.account?.type === "chatgpt"
+      ? requestCodexChatGptModels({
+          client,
+          codexHome: initialize.codexHome,
+          spawnedAtMs,
+          deadlineMs,
+        })
+      : withCodexDiscoveryDeadline(requestAllCodexModels(client), deadlineMs);
+
   const [skillsResponse, models, { config, nativeUsage, rateLimits }] = yield* Effect.all(
     [
       withCodexDiscoveryDeadline(client.request("skills/list", { cwds: [input.cwd] }), deadlineMs),
-      accountResponse.account?.type === "chatgpt"
-        ? requestCodexChatGptModels({
-            client,
-            codexHome: initialize.codexHome,
-            spawnedAtMs,
-            deadlineMs,
-          })
-        : withCodexDiscoveryDeadline(requestAllCodexModels(client), deadlineMs),
+      modelsRequest,
       // The shared catalog must exclude config from the server's launch project.
       withCodexDiscoveryDeadline(
         client.request("config/read", { includeLayers: false }),
@@ -1163,6 +1258,7 @@ function accountProbeStatus(
 export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(function* (
   codexSettings: CodexSettings,
   probe: (input: {
+    readonly useDesktopAppDaemon?: boolean;
     readonly probeTimeoutMs: number;
     readonly binaryPath: string;
     readonly homePath?: string;
@@ -1208,20 +1304,56 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     CODEX_AUTH_PROBE_TIMEOUT_MS,
     resolvedEnvironment,
   );
-  const probeResult = yield* probe({
-    probeTimeoutMs,
-    binaryPath: codexSettings.binaryPath,
-    homePath: codexSettings.homePath,
-    launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
-    cwd: process.cwd(),
-    environment: resolvedEnvironment,
-    ...(managedAuth ? { skipNativeUsage: true } : {}),
-  }).pipe(
-    // Process teardown can outlast the work budget without discarding a completed snapshot.
-    Effect.timeoutOption(Duration.millis(probeTimeoutMs)),
-    Effect.scoped,
-    Effect.result,
-  );
+  const desktopEnvironment = codexSettings.useDesktopAppDaemon
+    ? codexDesktopDaemonEnvironment(resolvedEnvironment, yield* HostProcess.Environment)
+    : undefined;
+  const path = yield* Path.Path;
+  const desktopHome = desktopEnvironment
+    ? (desktopEnvironment.CODEX_HOME ?? path.join(yield* HostProcess.HomeDirectory, ".codex"))
+    : undefined;
+  const isDesktopSocketMissing =
+    desktopHome === undefined
+      ? Effect.succeed(false)
+      : (yield* FileSystem.FileSystem)
+          .exists(path.join(desktopHome, CODEX_DESKTOP_DAEMON_CONTROL_SOCKET))
+          .pipe(
+            Effect.map((exists) => !exists),
+            Effect.orElseSucceed(() => false),
+          );
+
+  const runProbe = (desktopDaemonMissing: boolean) =>
+    probe({
+      probeTimeoutMs,
+      binaryPath: codexSettings.binaryPath,
+      homePath: (desktopDaemonMissing ? desktopHome : undefined) ?? codexSettings.homePath,
+      launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
+      useDesktopAppDaemon: codexSettings.useDesktopAppDaemon && !desktopDaemonMissing,
+      cwd: process.cwd(),
+      environment: (desktopDaemonMissing ? desktopEnvironment : undefined) ?? resolvedEnvironment,
+      ...(managedAuth ? { skipNativeUsage: true } : {}),
+    }).pipe(
+      // Process teardown can outlast the work budget without discarding a completed snapshot.
+      Effect.timeoutOption(Duration.millis(probeTimeoutMs)),
+      Effect.scoped,
+      Effect.result,
+    );
+
+  let desktopDaemonMissing = yield* isDesktopSocketMissing;
+  let probeResult = yield* runProbe(desktopDaemonMissing);
+  // The daemon may remove its socket between the existence check and the proxy handshake.
+  if (
+    !desktopDaemonMissing &&
+    (Result.isFailure(probeResult) || Option.isNone(probeResult.success)) &&
+    (yield* isDesktopSocketMissing)
+  ) {
+    desktopDaemonMissing = true;
+    probeResult = yield* runProbe(true);
+  }
+
+  const statusMessage = (message?: string) =>
+    [desktopDaemonMissing ? CODEX_DESKTOP_DAEMON_UNAVAILABLE_MESSAGE : undefined, message]
+      .filter(Boolean)
+      .join(". ");
 
   if (Result.isFailure(probeResult)) {
     const error = probeResult.failure;
@@ -1243,14 +1375,16 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       probe: {
         installed,
         version,
-        status: "error",
+        status: desktopDaemonMissing && installed ? "warning" : "error",
         auth: { status: "unknown" },
-        message: installed
-          ? `Codex app-server provider probe failed: ${error.message}.`
-          : `Could not start Codex CLI (\`${codexSettings.binaryPath}\`). Check Settings → Providers → Codex → Binary path on the server.` +
-            (codexSettings.binaryPath === "codex"
-              ? " Installing ChatGPT or Codex desktop may not add codex to PATH."
-              : " Make sure the configured executable exists and can be run."),
+        message: statusMessage(
+          installed
+            ? `Codex app-server provider probe failed: ${error.message}.`
+            : `Could not start Codex CLI (\`${codexSettings.binaryPath}\`). Check Settings → Providers → Codex → Binary path on the server.` +
+                (codexSettings.binaryPath === "codex"
+                  ? " Installing ChatGPT or Codex desktop may not add codex to PATH."
+                  : " Make sure the configured executable exists and can be run."),
+        ),
       },
     });
   }
@@ -1265,9 +1399,9 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       probe: {
         installed: true,
         version: null,
-        status: "error",
+        status: desktopDaemonMissing ? "warning" : "error",
         auth: { status: "unknown" },
-        message: "Timed out while checking Codex app-server provider status.",
+        message: statusMessage("Timed out while checking Codex app-server provider status."),
       },
     });
   }
@@ -1299,6 +1433,12 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
             checkedAt,
           });
 
+  const message = statusMessage(
+    accountStatus.message ??
+      (snapshot.models === undefined
+        ? "Codex did not return its model catalog in time."
+        : undefined),
+  );
   return buildServerProvider({
     presentation: CODEX_PRESENTATION,
     enabled: codexSettings.enabled,
@@ -1326,15 +1466,14 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     probe: {
       installed: true,
       version: snapshot.version ?? null,
-      status: snapshot.models === undefined ? "warning" : accountStatus.status,
+      status:
+        snapshot.models === undefined || (desktopDaemonMissing && accountStatus.status === "ready")
+          ? "warning"
+          : accountStatus.status,
       auth: snapshot.endpoint
         ? { ...accountStatus.auth, endpoint: snapshot.endpoint }
         : accountStatus.auth,
-      ...(accountStatus.message
-        ? { message: accountStatus.message }
-        : snapshot.models === undefined
-          ? { message: "Codex did not return its model catalog in time." }
-          : {}),
+      ...(message ? { message } : {}),
       ...(managedAuth ? {} : { usageLimits }),
     },
   });

@@ -1,6 +1,10 @@
 import {
   type AgentFeedbackMode,
   type AuthMcpClientAccess,
+  type ModelSelection,
+  type ProviderDriverKind,
+  type TurnId,
+  ComputerControlUnavailableError,
   type EnvironmentId,
   McpCapabilityUnavailableError,
   OrchestratorMcpFailure,
@@ -19,6 +23,7 @@ import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSessi
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
 
 const ALL_MCP_CAPABILITIES = [
+  "computer",
   "preview",
   "orchestration",
   "worktree",
@@ -33,6 +38,11 @@ export interface McpThreadCaller {
   readonly threadId: ThreadId;
   readonly providerSessionId: string;
   readonly providerInstanceId: ProviderInstanceId;
+  readonly providerDriverKind?: ProviderDriverKind | undefined;
+  readonly parentModelSelection?: ModelSelection | undefined;
+  readonly parentTurnId?: TurnId | undefined;
+  readonly runtimeMode?: RuntimeMode | undefined;
+  readonly workingDirectory?: string | undefined;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
 }
@@ -148,6 +158,7 @@ export const withRuntimeModeCeiling = (
 
 /** Thread callers default to their own thread; client callers need thread for tools that act as the caller. */
 export interface McpInvocationScope {
+  readonly auxiliaryOwnerThreadId?: ThreadId;
   readonly environmentId: EnvironmentId;
   readonly capabilities: ReadonlySet<McpCapability>;
   readonly issuedAt: number;
@@ -242,6 +253,18 @@ export const linkedCallersOnly = (): boolean => {
   return scope?.client?.linked === true;
 };
 
+const outsideClientHiders = new WeakSet<() => boolean>([hiddenFromOutsideClients]);
+
+/** Narrows `hiddenFromOutsideClients` further; `McpToolAccess` accepts the result as thread-bound. */
+export const hiddenFromOutsideClientsUnless = (enabled: () => boolean): (() => boolean) => {
+  const predicate = () => hiddenFromOutsideClients() && enabled();
+  outsideClientHiders.add(predicate);
+  return predicate;
+};
+
+export const hidesFromOutsideClients = (enabledWhen: unknown): boolean =>
+  typeof enabledWhen === "function" && outsideClientHiders.has(enabledWhen as () => boolean);
+
 /** `McpSchema.EnabledWhen` for tools that only serve links, hidden while the beta is off. */
 export const hiddenWhileLinksOff = (): boolean => {
   const fiber = Fiber.getCurrent();
@@ -272,12 +295,22 @@ export const hiddenWithoutForge = (): boolean => {
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"
   ? PreviewAutomationUnavailableError
-  : McpCapabilityUnavailableError;
+  : C extends "computer"
+    ? ComputerControlUnavailableError
+    : McpCapabilityUnavailableError;
 
 const missingCapability = (
   invocation: McpInvocationScope,
   capability: McpCapability,
-): PreviewAutomationUnavailableError | McpCapabilityUnavailableError => {
+):
+  | PreviewAutomationUnavailableError
+  | McpCapabilityUnavailableError
+  | ComputerControlUnavailableError => {
+  if (capability === "computer")
+    return new ComputerControlUnavailableError({
+      message:
+        "Full Chrome or Full desktop control is not active for this provider turn. Select one of those modes and start a new turn.",
+    });
   const fields = {
     environmentId: invocation.environmentId,
     ...(invocation.thread === undefined
@@ -304,7 +337,7 @@ export const requireMcpCapability = <const C extends McpCapability>(
     Effect.withSpan("mcp.requireCapability"),
   );
 
-export const requireThreadMcpCapability = <const C extends "preview" | "device">(
+export const requireThreadMcpCapability = <const C extends "preview" | "device" | "computer">(
   capability: C,
 ): Effect.Effect<McpThreadInvocationScope, McpCapabilityError<C>, McpInvocationContext> =>
   McpInvocationContext.pipe(
@@ -312,6 +345,14 @@ export const requireThreadMcpCapability = <const C extends "preview" | "device">
       (invocation): invocation is McpThreadInvocationScope =>
         invocation.capabilities.has(capability) && invocation.thread !== undefined,
       (invocation) => missingCapability(invocation, capability) as McpCapabilityError<C>,
+    ),
+    Effect.map((invocation) =>
+      invocation.auxiliaryOwnerThreadId === undefined
+        ? invocation
+        : {
+            ...invocation,
+            thread: { ...invocation.thread, threadId: invocation.auxiliaryOwnerThreadId },
+          },
     ),
     Effect.withSpan("mcp.requireCapability"),
   );

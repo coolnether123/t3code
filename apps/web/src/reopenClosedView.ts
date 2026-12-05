@@ -121,6 +121,9 @@ export async function reopenClosedView(
   )
     return false;
   switch (surface.kind) {
+    case "agent-browser":
+      panels.openAgentBrowser(surface.threadRef, surface.resourceId);
+      break;
     case "preview":
       if (surface.resourceId !== null) return false;
       panels.openBrowser(ref, null);
@@ -165,6 +168,9 @@ export async function reopenClosedView(
       break;
     case "workflow-run":
       return false;
+    case "section":
+      panels.openSection(ref, surface.project, surface.sectionId, surface.title);
+      break;
     default:
       panels.open(ref, surface.kind);
   }

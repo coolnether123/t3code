@@ -11,10 +11,11 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button, InlineButton } from "../ui/button";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { formatProviderDriverKindLabel } from "../../providerModels";
+import { ExpandableText } from "../settings/ExpandableText";
+import { plainError } from "../../lib/plainError";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { RefreshIcon } from "../ui/refresh-icon";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 function getIncompatibleVersion(status: ServerProvider) {
   const compatibility = status.compatibilityAdvisory;
@@ -174,12 +175,12 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   const isUnauthenticated = status.status === "error" && status.auth.status === "unauthenticated";
   const incompatible = getIncompatibleVersion(status);
   const title = isUnauthenticated
-    ? gt`${{ provider: providerName }} is unauthenticated`
+    ? gt`Sign in to ${{ provider: providerName }}`
     : incompatible
       ? incompatible.status === "broken"
         ? gt`${{ provider: providerName }} ${{ version: status.version ?? "" }} is known to be broken`
         : gt`${{ provider: providerName }} ${{ version: status.version ?? "" }} is unsupported`
-      : gt`${{ provider: providerName }} provider status`;
+      : gt`${{ provider: providerName }} is waiting to connect`;
   const message = incompatible?.message ?? getProviderStatusMessage(status, messages);
   const isWarning =
     incompatible?.status !== "broken" && (status.status === "warning" || incompatible !== null);
@@ -196,13 +197,10 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
         <AlertTitle>{title}</AlertTitle>
         <AlertDescription>
           <div className="flex flex-col gap-2">
-            <SharedTooltipTrigger
-              render={<div className="line-clamp-3" />}
-              label={message}
-              className="whitespace-pre-wrap"
-            >
-              {message}
-            </SharedTooltipTrigger>
+            <ExpandableText
+              text={message}
+              collapsedText={incompatible ? message : plainError(message, "provider")}
+            />
             <div className="flex flex-wrap items-center justify-end gap-3">
               {onOpenProviderSetup && hasProviderSetup(status) ? (
                 <InlineButton onClick={() => onOpenProviderSetup(status.instanceId)}>

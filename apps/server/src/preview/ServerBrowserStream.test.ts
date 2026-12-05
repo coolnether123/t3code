@@ -25,7 +25,12 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
-import { routeLayer } from "./ServerBrowserStream.ts";
+import * as AgentBrowserObserver from "./AgentBrowserObserver.ts";
+import { routeLayer as streamRouteLayer } from "./ServerBrowserStream.ts";
+
+const routeLayer = streamRouteLayer.pipe(
+  Layer.provide(Layer.mock(AgentBrowserObserver.AgentBrowserObserver, {})),
+);
 
 const platformLayer = NodeHttpPlatform.layer.pipe(Layer.provideMerge(NodeServices.layer));
 
@@ -79,12 +84,14 @@ const mutations = [
 ];
 
 it.effect.each([
-  { hasOperateScope: false, interactive: true },
-  { hasOperateScope: true, interactive: true },
-  { hasOperateScope: true, interactive: false },
-])("streams frames and acks while gating page mutations (%s)", ({ hasOperateScope, interactive }) =>
+  { hasOperateScope: false, interactive: true, leasedPage: false },
+  { hasOperateScope: true, interactive: true, leasedPage: false },
+  { hasOperateScope: true, interactive: false, leasedPage: false },
+  { hasOperateScope: true, interactive: true, leasedPage: true },
+])("streams frames and acks while gating page mutations (%s)", ({ hasOperateScope, interactive, leasedPage }) =>
   Effect.gen(function* () {
-    const canOperate = hasOperateScope && interactive;
+    const canOperate = hasOperateScope && interactive && !leasedPage;
+    const tabId = leasedPage ? "agent-lease:lease:page" : "tab";
     const scopes = hasOperateScope
       ? [AuthOrchestrationReadScope, AuthPreviewOperateScope]
       : [AuthOrchestrationReadScope];
@@ -118,7 +125,15 @@ it.effect.each([
     });
     const services = yield* Layer.build(
       HttpRouter.serve(
-        routeLayer.pipe(
+        streamRouteLayer.pipe(
+        Layer.provide(
+          Layer.mock(AgentBrowserObserver.AgentBrowserObserver, {
+            attachViewer: () => Effect.succeed({
+              output,
+              input: (message) => Effect.sync(() => void inputs.push(message)),
+            }),
+          }),
+        ),
           Layer.provide(Layer.succeed(ServerBrowser.ServerBrowser, browser)),
           Layer.provide(platformLayer),
         ),
@@ -127,7 +142,7 @@ it.effect.each([
     );
     const server = Context.get(services, HttpServer.HttpServer);
     const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
-    const resource = `/api/preview-stream/ws?threadId=thread&tabId=tab&wsTicket=one-use-ticket${interactive ? "" : "&interactive=false"}`;
+    const resource = `/api/preview-stream/ws?threadId=thread&tabId=${tabId}&wsTicket=one-use-ticket${interactive ? "" : "&interactive=false"}`;
     const received = Promise.withResolvers<void>();
     const socket = yield* Effect.acquireRelease(
       Effect.sync(() => new WebSocket(`${origin}${resource}`)),
@@ -158,7 +173,7 @@ it.effect.each([
     expect(frames).toEqual([frame, frame]);
     expect(viewports).toEqual([{ type: "viewport", width: 1280, height: 800 }]);
     expect(inputs).toEqual(canOperate ? [...mutations, null] : []);
-    expect(attachments).toEqual([
+    expect(attachments).toEqual(leasedPage ? [] : [
       {
         threadId: "thread",
         tabId: "tab",
@@ -341,6 +356,10 @@ it.effect.each([
       ),
     );
     expect(response.status).toBe(testCase.status);
+    const leases = yield* Effect.promise(() =>
+      handler.handler(new Request("http://t3.test/api/preview-stream/leases")),
+    );
+    expect(leases.status).toBe(testCase.status);
     expect(attachments).toBe(0);
   }),
 );

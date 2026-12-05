@@ -1,17 +1,21 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { mFallback } from "gt-i18n";
 import type { M } from "gt-i18n";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
 import {
+  formatThreadMessageLink,
+  threadMessageFromLocation,
   formatHostedThreadLink,
   formatThreadLink,
   guessThreadLinkRef,
   hostedThreadLink,
   parseThreadLinkHref,
   replaceThreadLinks,
+  parseDesktopChatLink,
+  desktopThreadLink,
   threadLinkCandidates,
   threadLinkRefs,
 } from "./threadLinks.ts";
@@ -70,6 +74,87 @@ describe("thread link destinations", () => {
 });
 
 describe("thread links", () => {
+  it("round trips one message on the scoped route and both desktop aliases", () => {
+    const thread = ref("environment-local", "mcp:one/part");
+    const id = MessageId.make("response:42");
+    const path = formatThreadMessageLink(thread, id);
+    expect(path).toBe("/environment-local/mcp%3Aone%2Fpart?message=response%3A42");
+    expect(threadMessageFromLocation(path + "&other=a#b", thread)).toEqual({
+      messageId: id,
+      cleanHref: "/environment-local/mcp%3Aone%2Fpart?other=a#b",
+    });
+    expect(threadMessageFromLocation(path.split("?")[0]!, thread)).toBeNull();
+    expect(threadMessageFromLocation(path + "&message=other", thread)).toEqual({
+      messageId: undefined,
+      cleanHref: "/environment-local/mcp%3Aone%2Fpart",
+    });
+    expect(threadMessageFromLocation(path, ref("other"))).toBeNull();
+    const desktop = formatThreadMessageLink(thread.threadId, id);
+    expect(desktop).toBe("t3code://thread/mcp%3Aone%2Fpart?message=response%3A42");
+    for (const href of [desktop, desktop.replace("//thread/", "//chat/")])
+      expect(parseDesktopChatLink(href)).toEqual({
+        kind: "thread",
+        threadId: thread.threadId,
+        messageId: id,
+      });
+    for (const query of [
+      "message=",
+      "message=%ZZ",
+      "message=a&message=b",
+      "message=a%0A",
+      "message=a#b",
+    ])
+      expect(parseDesktopChatLink("t3code://thread/one?" + query)).toBeNull();
+    expect(parseDesktopChatLink("t3code://section/client?message=a")).toBeNull();
+    const opaqueId = MessageId.make("reply:invoice #4 + 100% & paid");
+    expect(
+      threadMessageFromLocation(formatThreadMessageLink(thread, opaqueId), thread)?.messageId,
+    ).toBe(opaqueId);
+    expect(parseDesktopChatLink(formatThreadMessageLink(thread.threadId, opaqueId))).toEqual({
+      kind: "thread",
+      threadId: thread.threadId,
+      messageId: opaqueId,
+    });
+  });
+
+  it("parses only bounded desktop chat and section destinations", () => {
+    expect(desktopThreadLink(ThreadId.make("mcp:one/part"))).toBe(
+      "t3code://thread/mcp%3Aone%2Fpart",
+    );
+    expect(parseDesktopChatLink(desktopThreadLink(ThreadId.make("mcp:qa(1)")))).toEqual({
+      kind: "thread",
+      threadId: "mcp:qa(1)",
+    });
+    for (const kind of ["thread", "chat"]) {
+      expect(parseDesktopChatLink(`t3code://${kind}/mcp%3Aone%2Fpart`)).toEqual({
+        kind: "thread",
+        threadId: "mcp:one/part",
+      });
+      expect(parseThreadLinkHref(`t3code://${kind}/one`)).toEqual(v1("one"));
+    }
+    expect(parseDesktopChatLink("t3code://section/client-a")).toEqual({
+      kind: "section",
+      sectionId: "client-a",
+    });
+    for (const href of [
+      "t3code://thread/",
+      "t3code://thread/../x",
+      "t3code://thread/%2e%2e",
+      "t3code://thread/a/b",
+      "t3code://thread/a?command=rm",
+      "t3code://section/a#x",
+      "t3code://chat/a%0Aopen",
+      "t3code://thread/a%ZZ",
+      "t3code://user@thread/a",
+      "t3code://thread:123/a",
+      "t3code://thread/a%3Bopen",
+      "t3code://thread/" + "a".repeat(256),
+      "https://thread/a",
+      "t3code://sign-in/a",
+    ]) {
+      expect(parseDesktopChatLink(href), href).toBeNull();
+    }
+  });
   it("takes the ids verbatim, percent escapes included", () => {
     expect(parseThreadLinkHref("t3-thread://v1/mcp:1234")).toEqual(v1("mcp:1234"));
     expect(parseThreadLinkHref("t3-thread://v1/thread:delegated-task:mcp%3A1")).toEqual(
@@ -87,6 +172,14 @@ describe("thread links", () => {
     expect(parseThreadLinkHref("t3-thread://v2/env-1")).toBeNull();
     expect(parseThreadLinkHref("t3-thread://v2/env-1/")).toBeNull();
     expect(parseThreadLinkHref("t3-thread://v2//chat-1")).toBeNull();
+    for (const href of [
+      "t3-thread://v2/env/a?command=run",
+      "t3-thread://v2/env/a%0Aopen",
+      "t3-thread://v2/env/a;open",
+      "t3-thread://v2/../a",
+    ]) {
+      expect(parseThreadLinkHref(href), href).toBeNull();
+    }
   });
 
   it("resolves a percent-encoded id when the id as written names no thread", () => {

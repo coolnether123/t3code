@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import {
   DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
   type ScopedProjectRef,
   type T3ProjectFile,
   type ThreadId,
@@ -56,6 +57,7 @@ import * as Schema from "effect/Schema";
 import { useAtomValue } from "@effect/atom-react";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
 import { useThreadRouteTarget } from "./useThreadRouteTarget";
+import { useSidebarEnvironmentScope } from "./useSidebarEnvironmentScope";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -113,6 +115,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       replace?: boolean;
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
       prompt?: string;
+      sectionId?: string | null;
     },
   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
     const projects = readProjects();
@@ -134,6 +137,20 @@ export function createNewThreadHandler(router: AnyRouter) {
     } = useComposerDraftStore.getState();
     // Never over text the user wrote: a draft can gain some while this awaits.
     const seedPrompt = (draftId: DraftId) => {
+      if (composerDraftHasUserContent(getComposerDraft(draftId))) return;
+      if (options?.sectionId !== undefined)
+        setDraftThreadContext(draftId, { sectionId: options.sectionId });
+      if (project?.workspaceRoot.endsWith("/Codex_Workroom")) {
+        setModelSelection(
+          draftId,
+          {
+            instanceId: ProviderInstanceId.make("codex-christine"),
+            model: "gpt-6.1-sol",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+          { replaceOptions: true },
+        );
+      }
       if (options?.prompt === undefined) return;
       if (composerDraftHasUserContent(getComposerDraft(draftId))) return;
       setPrompt(draftId, options.prompt);
@@ -440,6 +457,10 @@ export function resolveDefaultProjectRef(
   fallbackReady = true,
   groupingSettings?: ProjectGroupingSettings,
 ): ScopedProjectRef | null {
+  const workroom = projects.find(
+    (project) => project.archivedAt == null && project.workspaceRoot.endsWith("/Codex_Workroom"),
+  );
+  if (workroom) return scopeProjectRef(workroom.environmentId, workroom.id);
   const lastUsed = projects.find(
     (project) =>
       project.archivedAt == null &&
@@ -465,6 +486,7 @@ export function resolveDefaultProjectRef(
 }
 
 export function useHandleNewThread() {
+  const { selectedEnvironmentId } = useSidebarEnvironmentScope();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const [lastUsedProjectKey] = useLocalStorage(
     LAST_USED_PROJECT_STORAGE_KEY,
@@ -490,7 +512,9 @@ export function useHandleNewThread() {
   const handleNewThread = useNewThreadHandler();
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const defaultProjectRef = resolveDefaultProjectRef(
-    projects,
+    selectedEnvironmentId === null
+      ? projects
+      : projects.filter((project) => project.environmentId === selectedEnvironmentId),
     projectOrder,
     lastUsedProjectKey,
     defaultProjectFallbackReady,
@@ -501,6 +525,7 @@ export function useHandleNewThread() {
     activeDraftThread,
     activeThread,
     defaultProjectRef,
+    selectedEnvironmentId,
     defaultProjectFallbackReady,
     handleNewThread,
     routeDraftId,

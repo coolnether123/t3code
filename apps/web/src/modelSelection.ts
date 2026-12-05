@@ -12,6 +12,7 @@ import {
 import {
   type CustomModelDefinition,
   createModelSelection,
+  isAutomaticModelFallbackAllowed,
   normalizeCustomModelSlug,
   readCustomModelEntries,
   resolveSelectableModel,
@@ -33,6 +34,7 @@ import { ModelEsque } from "./components/chat/providerIconUtils";
 import {
   type ProviderInstanceEntry,
   deriveProviderInstanceEntries,
+  isDesktopBackedProviderInstanceReady,
   NO_PROVIDER_MODEL_SELECTION,
   resolveDefaultProviderModelSelection,
   resolveProjectDefaultProviderModelSelection,
@@ -234,13 +236,16 @@ export function getAppModelOptionsForInstance(
   }
 
   const preferences = readInstanceModelPreferences(settings, entry.instanceId);
-  return appendUnavailableDynamicModelSelection(
+  const optionsWithSelection = appendUnavailableDynamicModelSelection(
     applyInstanceModelPreferences(options, preferences),
     entry.models,
     entry.driverKind,
     selectedModel,
     preferences.hiddenModels,
   );
+  return entry.useDesktopAppDaemon && !isDesktopBackedProviderInstanceReady(entry)
+    ? optionsWithSelection.map((option) => ({ ...option, isUnavailable: true }))
+    : optionsWithSelection;
 }
 
 export function resolveAppModelSelection(
@@ -289,7 +294,12 @@ export function resolveAppModelSelectionForInstance(
       return unavailableSelection;
     }
   }
-  return options.find((option) => option.isDefault)?.slug ?? options[0]?.slug ?? null;
+  const fallbackOptions = options.filter((option) =>
+    isAutomaticModelFallbackAllowed(entry.driverKind, option.slug),
+  );
+  return (
+    fallbackOptions.find((option) => option.isDefault)?.slug ?? fallbackOptions[0]?.slug ?? null
+  );
 }
 
 // New drafts carry the stored selection; capabilities resolve its raw options later.

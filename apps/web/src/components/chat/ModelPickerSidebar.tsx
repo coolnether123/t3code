@@ -7,6 +7,7 @@ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import type { MessageResolver } from "../../i18n/messages";
+import { plainError } from "../../lib/plainError";
 import {
   isProviderInstancePickerReady,
   shouldShowInstanceBadge,
@@ -25,7 +26,7 @@ function describeUnavailableInstance(
   if (entry.status === "ready" && entry.isAvailable) {
     return label;
   }
-  const message = entry.snapshot.message?.trim();
+  const message = entry.snapshot.message?.trim() ? plainError(entry.snapshot.message, "provider") : undefined;
   if (message) {
     return resolve(
       entry.status === "error"

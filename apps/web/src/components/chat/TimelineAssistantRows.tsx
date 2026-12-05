@@ -1,5 +1,5 @@
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
-import { MessageId, type TurnItemId } from "@t3tools/contracts";
+import { MessageId, OTIS_THREAD_ID, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import { agentWorkingDirectories } from "@t3tools/client-runtime/workspace-basename-lookup";
 import { T, useGT, useMessages } from "gt-react";
@@ -15,6 +15,7 @@ import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
 import { MessageCopyButton } from "./MessageCopyButton";
+import { MessageFeedbackButtons } from "./MessageFeedbackButtons";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
@@ -28,6 +29,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
   // The timeline holds a streaming message's row while only its text grows.
   const liveText = useAssistantMessageText(
     row.message.streaming ? ctx.threadRef : null,
@@ -38,12 +40,21 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     !row.message.streaming && !row.suppressEmptyResponse && text.trim().length === 0
       ? gt`(empty response)`
       : text;
+  const fold =
+    ctx.threadRef?.threadId === OTIS_THREAD_ID && text.length > 650 && !row.message.streaming;
 
   return (
     <>
       <div className="relative min-w-0 px-1 py-0.5">
         <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
-        <div data-thread-find-text="true">
+        <div
+          data-thread-find-text="true"
+          className={
+            fold && !expanded
+              ? "max-h-[236px] overflow-hidden [mask-image:linear-gradient(#000_62%,transparent)]"
+              : undefined
+          }
+        >
           <AssistantCitationSource
             messageId={row.message.id}
             {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
@@ -73,6 +84,16 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             />
           </AssistantCitationSource>
         </div>
+        {fold ? (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            className="mt-2 block font-semibold text-otis-more"
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? gt`Show less` : gt`Show more`}
+          </button>
+        ) : null}
         {!row.showAssistantMeta && row.projectedItem?.item.status === "interrupted" ? (
           <div className="mt-1.5 flex">
             <AssistantStatusBadge status="interrupted" />
@@ -143,6 +164,7 @@ function AssistantForkButton({
   });
   const canFork = canForkProjectedAssistantItem({
     projectedItem,
+    run: support.run,
     capabilities: support.providerSession?.capabilities,
   });
 
@@ -233,6 +255,15 @@ function AssistantMessageMeta({
         showCopyButton={showCopyButton}
         streaming={copyStreaming}
       />
+      {showCopyButton && !message.streaming && ctx.threadRef ? (
+        <MessageFeedbackButtons
+          threadRef={{
+            ...ctx.threadRef,
+            threadId: projectedItem?.sourceThreadId ?? ctx.threadRef.threadId,
+          }}
+          messageId={message.id}
+        />
+      ) : null}
       {projectedItem?.item.type === "assistant_message" ? (
         <AssistantForkButton projectedItem={projectedItem} />
       ) : null}

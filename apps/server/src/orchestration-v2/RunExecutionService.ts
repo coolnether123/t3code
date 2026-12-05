@@ -690,6 +690,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly message: ProviderAdapter.ProviderAdapterV2TurnMessage;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly sectionContext?: string;
 }
 
 type RunBaselineInput = Pick<
@@ -1815,6 +1816,7 @@ export const layer: Layer.Layer<
         const ingestDelivered = Effect.fnUntraced(function* (
           event: ProviderAdapter.ProviderAdapterV2Event,
           deliveredEvent: ProviderAdapter.ProviderAdapterV2Event,
+          threadCommandLockHeld?: true,
         ) {
           const rootTerminalAlreadySeen = yield* Ref.get(rootTerminalSeen);
           const isRootProviderThreadUpdate =
@@ -1847,6 +1849,7 @@ export const layer: Layer.Layer<
             runId: input.run.id,
             nodeId: input.rootNode.id,
             event: deliveredEvent,
+            ...(threadCommandLockHeld === true ? { threadCommandLockHeld } : {}),
             ...(isRootProviderThreadUpdate
               ? rootTerminalAlreadySeen
                 ? {
@@ -1962,7 +1965,7 @@ export const layer: Layer.Layer<
             const [stored, owned] = yield* threadCommands.withLock(
               input.run.threadId,
               Effect.all([
-                ingestDelivered(event, deliveredEvent),
+                ingestDelivered(event, deliveredEvent, true),
                 shouldStartProviderTurn().pipe(Effect.orElseSucceed(() => true)),
               ]),
             );
@@ -2053,7 +2056,11 @@ export const layer: Layer.Layer<
               if (yield* agentTurnsSettled) yield* endPreviewActivity;
               return yield* shouldStopProviderEventIngestion;
             }),
-            Ref.get(rootTerminalSeen).pipe(Effect.map((seen) => !seen)),
+            // Recovery writes take the thread lock before any SQL transaction, never inside a batch.
+            (event) =>
+              event.type !== "idle_flush" && ProviderEventIngestor.requiresThreadCommandLock(event)
+                ? Effect.succeed(false)
+                : Ref.get(rootTerminalSeen).pipe(Effect.map((seen) => !seen)),
             { threadId: input.run.threadId, delegated: isDelegatedAppThread(input.appThread) },
           )
           .pipe(
@@ -2308,6 +2315,7 @@ export const layer: Layer.Layer<
           message: input.message,
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
+          ...(input.sectionContext === undefined ? {} : { sectionContext: input.sectionContext }),
           ...(appContext.length === 0 ? {} : { appContext }),
         };
         // Check after the context read: ingestion can settle the run while

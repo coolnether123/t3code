@@ -14,11 +14,11 @@ import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
@@ -177,6 +177,73 @@ const localRemoteShellLayer = (home: string) =>
   );
 
 describe("ssh tunnel scripts", () => {
+  it.live.each(["external", "installed"] as const)(
+    "never replaces an unavailable %s backend",
+    (owner) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-external-owner-" });
+        const state = path.join(root, ".t3/ssh-launch/probe");
+        const receipt = path.join(root, "unexpected-server.json");
+        const fixture = path.join(root, "runner.mjs");
+        yield* Effect.addFinalizer(() =>
+          Effect.gen(function* () {
+            if (yield* fs.exists(receipt)) {
+              const { pid } = JSON.parse(yield* fs.readFileString(receipt));
+              yield* Effect.sync(() => process.kill(pid, "SIGTERM"));
+            }
+          }).pipe(Effect.orDie),
+        );
+        yield* fs.makeDirectory(state, { recursive: true });
+        const probe = NodeNet.createServer();
+        yield* Effect.promise(
+          () => new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve)),
+        );
+        const port = (probe.address() as NodeNet.AddressInfo).port;
+        yield* Effect.promise(() => new Promise<void>((resolve) => probe.close(() => resolve())));
+        const managed = owner === "external" ? "external\n" : "managed\n";
+        yield* fs.writeFileString(path.join(state, "managed"), managed);
+        yield* fs.writeFileString(path.join(state, "port"), String(port) + "\n");
+        if (owner === "installed") {
+          const launchAgents = path.join(root, "Library/LaunchAgents");
+          yield* fs.makeDirectory(launchAgents, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(launchAgents, "com.christinesmith.t3-fork.backend.plist"),
+            "t3-fork-backend-deployment-v1",
+          );
+        }
+        yield* fs.writeFileString(
+          fixture,
+          `import http from 'node:http'; import fs from 'node:fs';
+        if (process.argv[2] === 'serve') {
+          const port = Number(process.argv[process.argv.indexOf('--port')+1]);
+          http.createServer((req,res)=>{res.end('fixture');}).listen(port,'127.0.0.1',()=>fs.writeFileSync(${JSON.stringify(receipt)},JSON.stringify({pid:process.pid})));
+        }`,
+        );
+        const child = yield* spawner.spawn(
+          ChildProcess.make("/bin/sh", ["-s", "--", "probe"], {
+            env: { HOME: root },
+            extendEnv: true,
+            stdin: {
+              stream: Stream.make(
+                new TextEncoder().encode(
+                  SshTunnel.buildRemoteLaunchScript({ nodeScriptPath: fixture }),
+                ),
+              ),
+              endOnDone: true,
+            },
+          }),
+        );
+        assert.notEqual(yield* child.exitCode, 0);
+        assert.isFalse(
+          yield* fs.exists(receipt),
+          "an external outage must not launch a replacement",
+        );
+        assert.equal(yield* fs.readFileString(path.join(state, "managed")), managed);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
   it.live("distinguishes an incompatible remote Node from a missing executable", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -2036,7 +2103,7 @@ describe("SSH launch during desktop update", () => {
   ] as const)("preserves %s markers without waiting", ([, marker]) =>
     Effect.gen(function* () {
       const result = runLauncher(yield* captureLauncher, { marker });
-      assert.equal(result.now, 0);
+      assert.include(result.events, "start 0");
       assert.isTrue(result.markerExists);
       assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
     }),
@@ -2112,8 +2179,11 @@ describe("SSH launch during desktop update", () => {
         marker: { startedAt: 0, expiresAt: 60_000 },
       });
       assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
-      assert.isAtLeast(result.now, 60_000);
-      assert.isAtMost(result.now, 61_000);
+      const startedAt = Number(
+        result.events.find((event) => event.startsWith("start "))?.slice("start ".length),
+      );
+      assert.isAtLeast(startedAt, 60_000);
+      assert.isAtMost(startedAt, 61_000);
       assert.isTrue(result.markerExists, "an expired marker is ignored, not deleted");
       assert.equal(result.events.filter((event) => event.startsWith("start ")).length, 1);
     }),
@@ -2150,10 +2220,11 @@ describe("SSH launch during desktop update", () => {
     Effect.gen(function* () {
       const result = runLauncher(yield* captureLauncher, {});
       assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
-      assert.equal(result.now, 0);
+      assert.include(result.events, "start 0");
       assert.equal(result.events.filter((event) => event.startsWith("start ")).length, 1);
       assert.equal(result.events.filter((event) => event.startsWith("marker ")).length, 1);
-      assert.equal(result.events.filter((event) => event.startsWith("runtime ")).length, 1);
+      const beforeStart = result.events.slice(0, result.events.indexOf("start 0"));
+      assert.equal(beforeStart.filter((event) => event.startsWith("runtime ")).length, 1);
     }),
   );
 });

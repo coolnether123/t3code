@@ -1,4 +1,11 @@
-import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
+import {
+  Outlet,
+  createFileRoute,
+  redirect,
+  useParams,
+  useRouterState,
+} from "@tanstack/react-router";
+import { useEffect, useRef } from "react";
 
 import { ThreadRouteView } from "../components/ThreadRouteView";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
@@ -7,13 +14,136 @@ import { SidebarInset } from "../components/ui/sidebar";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { retainThreadFindForRoute } from "../components/chat/threadFindStore";
 import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
+import { useThreadShell, useThreadStatus } from "../state/entities";
+import { useSidebarEnvironmentScope } from "../hooks/useSidebarEnvironmentScope";
+import { useComposerDraftStore } from "../composerDraftStore";
+import {
+  environmentChatLocationScopeKey,
+  useUiStateStore,
+  type RememberedChatLocation,
+} from "../uiStateStore";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
+
+function EnvironmentChatLocationTracker() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const routeTarget = useParams({
+    strict: false,
+    select: (params) => resolveThreadRouteTarget(params),
+  });
+  const routeThreadRef = routeTarget?.kind === "server" ? routeTarget.threadRef : null;
+  const routeThreadEnvironmentId = routeThreadRef?.environmentId ?? null;
+  const routeThreadId = routeThreadRef?.threadId ?? null;
+  const threadShell = useThreadShell(routeThreadRef);
+  const threadStatus = useThreadStatus(routeThreadRef);
+  const routeDraftId = routeTarget?.kind === "draft" ? routeTarget.draftId : null;
+  const draftSession = useComposerDraftStore((store) =>
+    routeDraftId ? store.getDraftSession(routeDraftId) : null,
+  );
+  const { environments, selectedEnvironmentId, setSelectedEnvironmentId } =
+    useSidebarEnvironmentScope();
+  const connectedEnvironmentIds = ((): ReadonlySet<string> =>
+    new Set<string>(environments.map((environment) => environment.environmentId)))();
+  const hasThreadShell = threadShell !== null;
+  const draftEnvironmentId = draftSession?.environmentId ?? null;
+  const draftIsUnpromoted = draftSession?.promotedTo == null;
+  const routeLocation = ((): RememberedChatLocation | null => {
+    if (pathname === "/") {
+      return { kind: "index" };
+    }
+    if (routeThreadEnvironmentId && routeThreadId && hasThreadShell && threadStatus !== "deleted") {
+      return {
+        kind: "thread",
+        environmentId: routeThreadEnvironmentId,
+        threadId: routeThreadId,
+      };
+    }
+    if (routeDraftId && draftEnvironmentId && draftIsUnpromoted) {
+      return { kind: "draft", environmentId: draftEnvironmentId, draftId: routeDraftId };
+    }
+    return null;
+  })();
+  const routeLocationKey = routeLocation
+    ? routeLocation.kind === "index"
+      ? "index"
+      : routeLocation.kind === "thread"
+        ? `thread:${routeLocation.environmentId}:${routeLocation.threadId}`
+        : `draft:${routeLocation.environmentId}:${routeLocation.draftId}`
+    : null;
+  const previousLocationRef = useRef<{
+    readonly pathname: string;
+    readonly routeLocationKey: string | null;
+    readonly selectedEnvironmentId: string | null;
+    readonly connectedEnvironmentIds: ReadonlySet<string>;
+  } | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records resolved router locations in the persisted environment-switch history
+  useEffect(() => {
+    const previous = previousLocationRef.current;
+    const routeChanged =
+      previous === null ||
+      previous.pathname !== pathname ||
+      previous.routeLocationKey !== routeLocationKey;
+    const scopeChanged =
+      previous !== null && previous.selectedEnvironmentId !== selectedEnvironmentId;
+    const routeEnvironmentJustConnected =
+      previous !== null &&
+      routeLocation !== null &&
+      routeLocation.kind !== "index" &&
+      connectedEnvironmentIds.has(routeLocation.environmentId) &&
+      !previous.connectedEnvironmentIds.has(routeLocation.environmentId);
+    previousLocationRef.current = {
+      pathname,
+      routeLocationKey,
+      selectedEnvironmentId,
+      connectedEnvironmentIds,
+    };
+    if (!routeLocation || (!routeChanged && !scopeChanged && !routeEnvironmentJustConnected))
+      return;
+
+    const uiState = useUiStateStore.getState();
+    const remember = (environmentId: string | null) =>
+      uiState.setLastChatLocationForScope(
+        environmentChatLocationScopeKey(environmentId),
+        routeLocation,
+      );
+
+    if (routeLocation.kind === "index") {
+      remember(selectedEnvironmentId);
+      return;
+    }
+    if (!connectedEnvironmentIds.has(routeLocation.environmentId)) return;
+
+    if ((routeChanged || routeEnvironmentJustConnected) && selectedEnvironmentId !== null) {
+      if (selectedEnvironmentId !== routeLocation.environmentId) {
+        setSelectedEnvironmentId(routeLocation.environmentId);
+      }
+      remember(routeLocation.environmentId);
+      return;
+    }
+    if (selectedEnvironmentId === null) {
+      remember(null);
+      remember(routeLocation.environmentId);
+    } else if (selectedEnvironmentId === routeLocation.environmentId) {
+      remember(routeLocation.environmentId);
+    }
+  }, [
+    connectedEnvironmentIds,
+    pathname,
+    routeLocation,
+    routeLocationKey,
+    selectedEnvironmentId,
+    setSelectedEnvironmentId,
+  ]);
+
+  return null;
+}
 
 function ChatRouteLayout() {
   // Render both routes here so draft promotion keeps the same ChatView mounted.
   const { shownTarget, modalOpen } = useShownThreadRouteTarget();
   return (
     <>
+      <EnvironmentChatLocationTracker />
       {shownTarget?.kind === "server" && !modalOpen ? (
         <ThreadLinkPrompt threadRef={shownTarget.threadRef} />
       ) : null}

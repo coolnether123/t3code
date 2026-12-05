@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import * as DesktopWindow from "../window/DesktopWindow.ts";
+import { parseDesktopChatLink } from "@t3tools/shared/threadLinks";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { WEB_LINK_OPEN_CHANNEL } from "../ipc/channels.ts";
 
@@ -45,8 +46,13 @@ const make = Effect.gen(function* () {
       stopListening();
       return;
     }
-    for (const url of pending.splice(0)) listening.send(WEB_LINK_OPEN_CHANNEL, url);
-    yield* desktopWindow.activate.pipe(Effect.ignore);
+    const links = pending.splice(0);
+    for (const url of links) listening.send(WEB_LINK_OPEN_CHANNEL, url);
+    if (links.some((url) => parseDesktopChatLink(url) !== null)) {
+      yield* electronWindow.reveal(window.value, true);
+    } else {
+      yield* desktopWindow.activate.pipe(Effect.ignore);
+    }
   });
 
   const startListening = Effect.gen(function* () {
@@ -75,6 +81,13 @@ const make = Effect.gen(function* () {
   return DesktopWebLinks.of({
     receive: Effect.fn("DesktopWebLinks.receive")(function* (url) {
       pending.push(url);
+      const chat = parseDesktopChatLink(url) !== null;
+      if (chat && listening === null) {
+        const window = yield* electronWindow.currentMainOrFirst;
+        if (Option.isSome(window)) yield* electronWindow.reveal(window.value, true);
+        else yield* desktopWindow.activate.pipe(Effect.ignore);
+        return;
+      }
       yield* flush;
       if (!rendererHasListened || Option.isSome(yield* electronWindow.main)) return;
       // macOS fires `activate` only on reopen, not when a link opens the app.

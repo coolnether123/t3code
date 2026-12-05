@@ -24,6 +24,8 @@ import {
 } from "./baseSchemas.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
+import { UsageModelPriceOverride } from "./usageModelPriceOverride.ts";
+export { UsageModelPriceOverride } from "./usageModelPriceOverride.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
 import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
 import { EnvironmentMachineKind, ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
@@ -640,20 +642,6 @@ export type ClientSettings = typeof ClientSettingsSchema.Type;
 
 export const DEFAULT_CLIENT_SETTINGS: ClientSettings = Schema.decodeSync(ClientSettingsSchema)({});
 
-const UsageModelTokenPrice = Schema.Number.check(
-  Schema.isFinite(),
-  Schema.isGreaterThanOrEqualTo(0),
-);
-
-/** Omitted cache rates use the input rate. */
-export const UsageModelPriceOverride = Schema.Struct({
-  inputCostPerMillionTokens: UsageModelTokenPrice,
-  outputCostPerMillionTokens: UsageModelTokenPrice,
-  cacheReadCostPerMillionTokens: Schema.optionalKey(UsageModelTokenPrice),
-  cacheWriteCostPerMillionTokens: Schema.optionalKey(UsageModelTokenPrice),
-});
-export type UsageModelPriceOverride = typeof UsageModelPriceOverride.Type;
-
 export const makeBinaryPathSetting = (fallback: string) =>
   TrimmedString.pipe(
     Schema.decodeTo(
@@ -745,6 +733,16 @@ export function makeProviderSettingsSchema<const Fields extends Schema.Struct.Fi
 
 export const CodexSettings = makeProviderSettingsSchema(
   {
+    useDesktopAppDaemon: Schema.Boolean.pipe(
+      Schema.withDecodingDefault(Effect.succeed(false)),
+      Schema.annotateKey({
+        title: "Use Codex desktop app",
+        description:
+          "Run this instance's threads in the host's Codex desktop installation, with its sign-in, plugins, connectors, browser extension, and approvals. Requires the host bridge setup.",
+        providerSettingsForm: { control: "switch" },
+      }),
+    ),
+
     setupMode: Schema.optionalKey(Schema.Literals(["managed", "existing"])).pipe(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
@@ -795,7 +793,7 @@ export const CodexSettings = makeProviderSettingsSchema(
     ),
   },
   {
-    order: ["binaryPath", "homePath", "shadowHomePath", "launchArgs"],
+    order: ["useDesktopAppDaemon", "binaryPath", "homePath", "shadowHomePath", "launchArgs"],
   },
 );
 export type CodexSettings = typeof CodexSettings.Type;
@@ -1416,6 +1414,50 @@ const WorkflowSkippedRunsKept = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: MAX_WORKFLOW_SKIPPED_RUNS_KEPT }),
 );
 
+export const MAX_BIRTHDAY_NOTES = 24;
+export const MAX_BIRTHDAY_NOTE_LENGTH = 360;
+export const BirthdayCelebrationPreference = Schema.Struct({
+  month: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 12 })),
+  day: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 31 })),
+  enabled: Schema.Boolean,
+  tapEffects: Schema.Boolean,
+  notes: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_BIRTHDAY_NOTE_LENGTH))).check(
+      Schema.makeFilter(
+        (notes) =>
+          notes.length <= MAX_BIRTHDAY_NOTES && notes.every((note) => !/[\r\n]/u.test(note)),
+      ),
+    ),
+  ),
+}).check(
+  Schema.makeFilter(
+    ({ month, day }) => (month !== 2 || day <= 29) && (![4, 6, 9, 11].includes(month) || day <= 30),
+  ),
+);
+export type BirthdayCelebrationPreference = typeof BirthdayCelebrationPreference.Type;
+
+const EnvironmentColor = Schema.String.check(Schema.isPattern(/^#[0-9a-fA-F]{6}$/));
+
+export const UsageSubscription = Schema.Struct({
+  plan: TrimmedNonEmptyString,
+  monthlyUsd: Schema.Number.check(
+    Schema.isGreaterThanOrEqualTo(0),
+    Schema.isLessThanOrEqualTo(100000),
+  ),
+  startDate: Schema.String.check(
+    Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/),
+    Schema.makeFilter((value) => {
+      const [year = 0, month = 0, day = 0] = value.split("-").map(Number);
+      const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+      const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+      return (
+        (year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]!) ||
+        "Use a valid calendar date."
+      );
+    }),
+  ),
+});
+
 const UsageHistoryRetentionDays = Schema.Union([
   Schema.Int.check(Schema.isGreaterThan(0)),
   Schema.Literal("unlimited"),
@@ -1431,7 +1473,15 @@ export const CloudSpeechCredentials = Schema.Struct({
 });
 
 export const ServerSettings = Schema.Struct({
-  // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
+  environmentName: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  environmentColor: Schema.NullOr(EnvironmentColor).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  birthdayCelebration: Schema.NullOr(BirthdayCelebrationPreference).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  // Null means no client has migrated this preference yet; an empty value is
+  // authoritative so another device cannot resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -1667,6 +1717,12 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
 
+  usageSubscription: UsageSubscription.pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed({ plan: "Codex Pro", monthlyUsd: 200, startDate: "2026-07-01" }),
+    ),
+  ),
+
   usageHistoryRetentionDays: UsageHistoryRetentionDays.pipe(
     Schema.withDecodingDefault(Effect.succeed(92)),
   ),
@@ -1712,7 +1768,7 @@ const DEFAULT_ENABLED_DEFAULT_INSTANCES: ReadonlySet<ProviderInstanceId> = new S
 export const isUnconfiguredDefaultInstanceEnabled = (instanceId: ProviderInstanceId): boolean =>
   DEFAULT_ENABLED_DEFAULT_INSTANCES.has(instanceId);
 
-const defaultEnabledForDriver = (driver: ProviderDriverKind): boolean =>
+export const defaultEnabledForDriver = (driver: ProviderDriverKind): boolean =>
   !DEFAULT_DISABLED_PROVIDER_DRIVERS.has(driver);
 
 export const resolveProviderInstanceEnabled = (
@@ -1886,6 +1942,9 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  environmentName: Schema.optionalKey(TrimmedString),
+  environmentColor: Schema.optionalKey(Schema.NullOr(EnvironmentColor)),
+  birthdayCelebration: Schema.optionalKey(Schema.NullOr(BirthdayCelebrationPreference)),
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
   ),
@@ -2069,6 +2128,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Record(SecretProviderId, Schema.NullOr(SecretProviderConfigWrite)),
   ),
 
+  usageSubscription: Schema.optionalKey(UsageSubscription),
   usageHistoryRetentionDays: Schema.optionalKey(UsageHistoryRetentionDays),
 
   usagePriceOverrides: Schema.optionalKey(

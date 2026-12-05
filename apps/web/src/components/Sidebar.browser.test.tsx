@@ -143,6 +143,7 @@ describe("sidebar header new thread", () => {
       activeDraftThread: null,
       activeThread: null,
       defaultProjectRef: currentProjectRef,
+      selectedEnvironmentId: null,
       defaultProjectFallbackReady: true,
       handleNewThread: startThread,
       routeDraftId: null,
@@ -154,6 +155,7 @@ describe("sidebar header new thread", () => {
         <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
       </SidebarProvider>,
     );
+    using navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
 
     await userEvent.click(screen.getByRole("button", { name: "New thread", exact: true }), {
       modifiers: scenario.shift ? ["Shift"] : [],
@@ -166,6 +168,18 @@ describe("sidebar header new thread", () => {
       expect(openCommandPalette).not.toHaveBeenCalled();
       expect(startThread).toHaveBeenCalledExactlyOnceWith(currentProjectRef);
     }
+
+    await userEvent.click(screen.getByRole("button", { name: "Scheduled tasks", exact: true }));
+    expect(navigate).toHaveBeenLastCalledWith({
+      to: "/settings/scheduled-tasks",
+      search: {
+        project: undefined,
+        machine: undefined,
+        checkout: undefined,
+        taskId: undefined,
+        create: undefined,
+      },
+    });
   });
 });
 
@@ -372,6 +386,7 @@ describe("sidebar render isolation", () => {
         environmentId: activeProject.environmentId,
         projectId: activeProject.id,
       },
+      selectedEnvironmentId: null,
       defaultProjectFallbackReady: true,
       handleNewThread: vi.fn().mockResolvedValue(null),
       routeDraftId: null,
@@ -557,6 +572,7 @@ describe("sidebar thread rename", () => {
           environmentId: activeProject.environmentId,
           projectId: activeProject.id,
         },
+        selectedEnvironmentId: null,
         defaultProjectFallbackReady: true,
         handleNewThread: vi.fn().mockResolvedValue(null),
         routeDraftId: null,
@@ -830,6 +846,7 @@ describe("sidebar thread menu", () => {
       handleNewThread: vi.fn().mockResolvedValue(null),
       routeDraftId: null,
       routeThreadRef: threadRef,
+      selectedEnvironmentId: null,
     });
     await using screen = await render(
       <SidebarProvider>
@@ -1028,6 +1045,7 @@ describe("sidebar settled pagination", () => {
         environmentId: activeProject.environmentId,
         projectId: activeProject.id,
       },
+      selectedEnvironmentId: null,
       defaultProjectFallbackReady: true,
       handleNewThread: vi.fn().mockResolvedValue(null),
       routeDraftId: null,
@@ -1040,6 +1058,7 @@ describe("sidebar settled pagination", () => {
           {
             scratchWorkspaceRoot: null,
             shellThreadFamilies: false,
+            environment: { capabilities: { projectSections: false } },
           } as unknown as EnvironmentServerConfig,
         ],
       ]),

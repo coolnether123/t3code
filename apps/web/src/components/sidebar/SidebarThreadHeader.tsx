@@ -27,6 +27,7 @@ export interface SidebarThreadHeaderProps {
   onSearchKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   isSearching: boolean;
   searchResultCount: number;
+  searchSections: boolean;
   activeSearchResultIndex: number;
   onClearSearch: () => void;
 }
@@ -45,6 +46,7 @@ export function SidebarThreadHeader({
   onSearchKeyDown,
   isSearching,
   searchResultCount,
+  searchSections,
   activeSearchResultIndex,
   onClearSearch,
 }: SidebarThreadHeaderProps) {
@@ -68,7 +70,7 @@ export function SidebarThreadHeader({
           onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
           onKeyDown={onSearchKeyDown}
           placeholder={gt({ context: "search field placeholder" })`Search`}
-          aria-label={gt`Search threads`}
+          aria-label={searchSections ? gt`Search threads and sections` : gt`Search threads`}
           role="combobox"
           aria-autocomplete="list"
           aria-expanded={resultsVisible}

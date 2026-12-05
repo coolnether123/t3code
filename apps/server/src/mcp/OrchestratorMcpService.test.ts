@@ -2254,13 +2254,53 @@ describe("OrchestratorMcpService provider resolution", () => {
 
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          const capabilities = yield* service.capabilities(scope);
+          const peer = {
+            ...scope,
+            thread: undefined,
+            client: {
+              sessionId: "peer",
+              label: "Linked environment",
+              access: "read-only",
+              linked: true,
+            } as const,
+          };
+          const previous = yield* service.capabilities(peer);
+          assert.isNull(previous.parentThreadId);
+          assert.isNull(previous.inheritedProviderInstanceId);
+          assert.isNull(previous.inheritedModel);
+          assert.deepEqual(previous.inheritedOptions, []);
+          for (const entry of previous.providers) {
+            assert.property(entry, "displayName");
+            assert.isArray(entry.models);
+            assert.isArray(entry.constraints);
+            assert.isBoolean(entry.canRunChildTask);
+            assert.isBoolean(entry.canRunCrossProviderChildTask);
+          }
+          const current = yield* service.capabilities(peer, { includeUnavailable: false });
+          assert.notProperty(current, "parentThreadId");
+          assert.isFalse(
+            current.providers.some(
+              (entry) => entry.providerInstanceId === disabledAntigravityInstanceId,
+            ),
+          );
+          const usable = yield* service.capabilities(scope);
+          assert.isFalse(
+            usable.providers.some((entry) =>
+              [
+                projectDisabledInstanceId,
+                disabledAntigravityInstanceId,
+                disabledWithoutAdapterInstanceId,
+                forkOnlyInstanceId,
+              ].includes(entry.providerInstanceId),
+            ),
+          );
+          const capabilities = yield* service.capabilities(scope, { includeUnavailable: true });
           const byId = new Map(
             capabilities.providers.map((provider) => [provider.providerInstanceId, provider]),
           );
           for (const provider of providers) {
             assert.deepEqual(
-              byId.get(provider.instanceId)?.models.map((model) => model.id),
+              byId.get(provider.instanceId)?.models?.map((model) => model.id) ?? [],
               provider.models.map((model) => model.slug),
             );
           }
@@ -2277,12 +2317,12 @@ describe("OrchestratorMcpService provider resolution", () => {
               },
             ],
           }));
-          const refreshed = yield* service.capabilities(scope);
+          const refreshed = yield* service.capabilities(scope, { includeUnavailable: true });
           for (const provider of providers) {
             assert.deepEqual(
               refreshed.providers
                 .find((entry) => entry.providerInstanceId === provider.instanceId)
-                ?.models.map((model) => model.id),
+                ?.models?.map((model) => model.id) ?? [],
               provider.models.map((model) => model.slug),
             );
           }
@@ -2300,25 +2340,25 @@ describe("OrchestratorMcpService provider resolution", () => {
               entry!.canRunChildTask,
               `expected ${instanceId} to advertise canRunChildTask`,
             );
-            assert.isTrue(entry!.canRunCrossProviderChildTask);
-            assert.deepEqual(entry!.constraints, []);
+            assert.isUndefined(entry!.canRunCrossProviderChildTask);
+            assert.isUndefined(entry!.constraints);
           }
 
           const disabled = byId.get(disabledAntigravityInstanceId);
           assert.isDefined(disabled);
-          assert.isFalse(disabled!.canRunChildTask);
-          assert.isFalse(disabled!.canRunCrossProviderChildTask);
+          assert.isUndefined(disabled!.canRunChildTask);
+          assert.isUndefined(disabled!.canRunCrossProviderChildTask);
           assert.deepEqual(disabled!.constraints, ["Provider instance is disabled."]);
 
           const projectDisabled = byId.get(projectDisabledInstanceId);
           assert.isDefined(projectDisabled);
-          assert.isFalse(projectDisabled!.canRunChildTask);
+          assert.isUndefined(projectDisabled!.canRunChildTask);
           assert.deepEqual(projectDisabled!.constraints, ["Provider instance is disabled."]);
 
           const disabledWithoutAdapter = byId.get(disabledWithoutAdapterInstanceId);
           assert.isDefined(disabledWithoutAdapter);
-          assert.isFalse(disabledWithoutAdapter!.canRunChildTask);
-          assert.isFalse(disabledWithoutAdapter!.canRunCrossProviderChildTask);
+          assert.isUndefined(disabledWithoutAdapter!.canRunChildTask);
+          assert.isUndefined(disabledWithoutAdapter!.canRunCrossProviderChildTask);
           assert.deepEqual(disabledWithoutAdapter!.constraints, [
             "No V2 provider adapter is registered.",
             "Provider instance is disabled.",
@@ -2326,8 +2366,8 @@ describe("OrchestratorMcpService provider resolution", () => {
 
           const fork = byId.get(forkOnlyInstanceId);
           assert.isDefined(fork);
-          assert.isFalse(fork!.canRunChildTask);
-          assert.isFalse(fork!.canRunCrossProviderChildTask);
+          assert.isUndefined(fork!.canRunChildTask);
+          assert.isUndefined(fork!.canRunCrossProviderChildTask);
           assert.deepEqual(fork!.constraints, [
             "No V2 provider adapter is registered.",
             "Driver 'forkOnly' is not registered in this build.",
@@ -2420,6 +2460,12 @@ describe("OrchestratorMcpService provider resolution", () => {
                     ),
                 }),
                 ServerSettings.layerTest({
+                  providerInstances: {
+                    [opencodeInstanceId]: {
+                      driver: ProviderDriverKind.make("opencode"),
+                      enabled: true,
+                    },
+                  },
                   favorites: [
                     { provider: codexInstanceId, model: "gpt-4" },
                     { provider: opencodeInstanceId, model: "oc/m10" },
@@ -2443,7 +2489,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     const listing = (capabilities: OrchestratorMcpCapabilitiesResult) =>
       capabilities.providers.map((provider) => ({
         id: provider.providerInstanceId,
-        models: provider.models.map((entry) => entry.id),
+        models: (provider.models ?? []).map((entry) => entry.id),
         omitted: provider.omittedModels ?? 0,
       }));
 
@@ -2530,14 +2576,14 @@ describe("OrchestratorMcpService provider resolution", () => {
     it.effect("describes models by id, distinct label, and option values", () =>
       Effect.gen(function* () {
         const codex = (yield* capabilitiesWith()).providers[0];
-        assert.deepEqual(codex?.models.slice(0, 4), [
+        assert.deepEqual(codex?.models?.slice(0, 4), [
           {
             id: "gpt-6",
             label: "Sol",
             options: [
-              { id: "effort", values: ["low", "high"], default: "high" },
+              { id: "effort", values: ["low"], default: "high" },
               { id: "fastMode", values: [false, true] },
-              { id: "agent", values: ["build"], default: "build" },
+              { id: "agent", default: "build" },
             ],
           },
           { id: "gpt-4", favorite: true },
@@ -3763,6 +3809,11 @@ describe("OrchestratorMcpService provider resolution", () => {
           const started = yield* service.createThreads(scope, withPrompt);
           assert.equal(started.threads[0]?.threadId, child.threadId);
           const before = yield* orchestrator.getThreadProjection(child.threadId);
+          assert.deepEqual(before.thread.lineage, {
+            parentThreadId,
+            relationshipToParent: "child",
+            rootThreadId: parentThreadId,
+          });
           assert.deepEqual(before.runs[0]?.modelSelection, selection);
           assert.equal(before.messages.length, 1);
           const empty = yield* service.createThreads(scope, {
@@ -4144,6 +4195,12 @@ describe("OrchestratorMcpService provider resolution", () => {
         for (const testCase of cases) {
           const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
           let delegated = false;
+          const peerProvider = providerSnapshot({
+            instanceId: codexAltInstanceId,
+            driver: testCase.candidateDriver,
+            model: "codex-alt-model",
+            enabled: testCase.peerEnabled,
+          });
           const layerDependencies = Layer.mergeAll(
             NodeServices.layer,
             NodeCrypto.layer,
@@ -4184,12 +4241,20 @@ describe("OrchestratorMcpService provider resolution", () => {
                 model: "gpt-5.4",
                 enabled: testCase.inheritedEnabled,
               }),
-              providerSnapshot({
-                instanceId: codexAltInstanceId,
-                driver: testCase.candidateDriver,
-                model: "codex-alt-model",
-                enabled: testCase.peerEnabled,
-              }),
+              {
+                ...peerProvider,
+                models: [
+                  {
+                    slug: "gpt-6-astra",
+                    name: "Astra",
+                    isDefault: true,
+                    isCustom: false,
+                    capabilities: null,
+                  },
+                  { slug: "gpt-5.6-terra", name: "Terra", isCustom: false, capabilities: null },
+                  ...peerProvider.models,
+                ],
+              },
             ]),
             adapterRegistryLayer(
               testCase.name === "explicit-disabled-without-adapter"
@@ -5905,6 +5970,84 @@ describe("OrchestratorMcpService thread lookup", () => {
         }
       }).pipe(Effect.provide(service([delegated], sent)));
     }),
+  );
+
+  it.effect(
+    "reads recovery without acknowledging results and observes late committed tool completion",
+    () =>
+      Effect.gen(function* () {
+        const sent = yield* Ref.make(0);
+        const projection = idleThreadProjection({ ...launched, id: bareId });
+        const run = {
+          id: RunId.make("run:recovery"),
+          ordinal: 1,
+          status: "cancelled",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+          requestedAt: DateTime.makeUnsafe("2026-11-09T00:00:00Z"),
+          startedAt: null,
+          completedAt: null,
+        };
+        let completed = false;
+        let outputKnown = false;
+        const layer = service([{ ...launched, id: bareId }], sent, {
+          getProjectThreadRecords: () => Effect.succeed({ ...projection, runs: [run] } as never),
+          getThreadRecords: () =>
+            Effect.sync(
+              () =>
+                ({
+                  ...projection,
+                  runs: [run],
+                  nodes: outputKnown ? [{ id: "node:recovery", runId: run.id }] : [],
+                  providerTurns: outputKnown
+                    ? [{ nodeId: "node:recovery", startedAt: run.requestedAt }]
+                    : [],
+                  turnItems: [
+                    {
+                      id: "item:recovery",
+                      runId: run.id,
+                      type: "dynamic_tool",
+                      status: completed ? "completed" : "cancelled",
+                      input: { token: "never-return-this" },
+                      ...(outputKnown ? { output: "secret-result" } : {}),
+                    },
+                  ],
+                }) as never,
+            ),
+        });
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const before = yield* mcp.runRecovery(client, { threadId: bareId });
+          assert.equal(before.runs[0]?.saveOrSendUncertain, true);
+          assert.equal(before.runs[0]?.userStopEvidence, false);
+          assert.equal(before.runs[0]?.providerTurnAccepted, false);
+          assert.equal(before.runs[0]?.toolCalls[0]?.resultKnown, false);
+          completed = true;
+          const withoutOutput = yield* mcp.runRecovery(client, { threadId: bareId });
+          assert.equal(withoutOutput.runs[0]?.saveOrSendUncertain, true);
+          outputKnown = true;
+          const after = yield* mcp.runRecovery(client, { threadId: bareId, runId: run.id });
+          assert.equal(after.runs[0]?.saveOrSendUncertain, false);
+          assert.equal(after.runs[0]?.toolCalls[0]?.resultKnown, true);
+          assert.equal(after.runs[0]?.providerTurnAccepted, true);
+          const stoppedRun = {
+            ...run,
+            recovery: {
+              status: "stopped_by_user",
+              updatedAt: run.requestedAt,
+              unknownCallIds: [],
+              childAgentIds: [],
+              pendingRequestIds: [],
+            },
+          };
+          Object.assign(run, stoppedRun);
+          const stopped = yield* mcp.runRecovery(client, { threadId: bareId });
+          assert.equal(stopped.runs[0]?.userStopEvidence, true);
+          assert.equal(stopped.runs[0]?.recovery?.updatedAt, "2026-11-09T00:00:00.000Z");
+          assert.notInclude(JSON.stringify(after), "secret");
+          assert.notInclude(JSON.stringify(before), "never-return-this");
+          assert.equal(yield* Ref.get(sent), 0);
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.effect("keeps the plain message for an id that matches nothing", () =>

@@ -180,6 +180,19 @@ it.each([
   }
 });
 
+it("links bare chat URLs without linking code or accepting commands", () => {
+  const processor = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS);
+  const source =
+    "Open t3-thread://v2/local/chat-1 and t3code://thread/chat-2. `t3-thread://v2/local/code` t3code://thread/a?command=run";
+  const tree = processor.runSync(processor.parse(source)) as Root;
+  const paragraph = tree.children[0];
+  expect(paragraph?.type).toBe("paragraph");
+  if (paragraph?.type !== "paragraph") return;
+  expect(paragraph.children.filter((node) => node.type === "link").map((node) => node.url)).toEqual(
+    ["t3-thread://v2/local/chat-1", "t3code://thread/chat-2"],
+  );
+});
+
 it("ends bare URLs at CJK and Arabic punctuation with source positions", () => {
   const processor = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS);
   const parse = (markdown: string) => processor.runSync(processor.parse(markdown), markdown);

@@ -1,9 +1,18 @@
+import * as FileSystem from "effect/FileSystem";
+import * as VoiceThreadService from "../speech/VoiceThreadService.ts";
+import * as ServerConfig from "../config.ts";
+import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
+import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import {
   AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
   EnvironmentHttpApi,
   type OrchestrationProjectShell,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -60,6 +69,14 @@ export const layer = HttpApiBuilder.group(
   EnvironmentHttpApi,
   "orchestration",
   Effect.fnUntraced(function* (handlers) {
+    const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+    const voiceThreads = yield* Effect.serviceOption(VoiceThreadService.VoiceThreadService);
+    const dispatchContext = yield* Effect.context<
+      | FileSystem.FileSystem
+      | DocumentText.DocumentText
+      | ServerConfig.ServerConfig
+      | ThreadManagementService.ThreadManagementService
+    >();
     const sql = yield* SqlClient.SqlClient;
     const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -101,7 +118,21 @@ export const layer = HttpApiBuilder.group(
           options,
         });
         const projects = yield* enrichProjectShells(snapshot.projects);
-        return { ...snapshot, projects, projectIdentities: projectIdentitiesDigest(projects) };
+        const voice = Option.isSome(voiceThreads)
+          ? yield* voiceThreads.value.openCalls()
+          : {
+              coverage: "unavailable" as const,
+              count: 0,
+              openCalls: [],
+              activeSessions: [],
+              observedAt: DateTime.formatIso(yield* DateTime.now),
+            };
+        return {
+          ...snapshot,
+          projects,
+          voice,
+          projectIdentities: projectIdentitiesDigest(projects),
+        };
       },
     );
 
@@ -186,6 +217,38 @@ export const layer = HttpApiBuilder.group(
 
     return handlers
       .handle(
+        "dispatch",
+        Effect.fn("environment.orchestration.dispatch")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const result = yield* startup
+            .enqueueCommand(
+              ThreadMessageIntake.dispatchCommand(
+                ThreadManagementService.withCreationProvenance(args.payload, {
+                  createdBy: "agent",
+                  creationSource: "server",
+                }),
+              ).pipe(Effect.provide(dispatchContext)),
+            )
+            .pipe(
+              Effect.catch(
+                Effect.fnUntraced(function* (cause) {
+                  if (
+                    args.payload.type === "message.dispatch" &&
+                    args.payload.dispatchMode.type === "start_guarded_continuation" &&
+                    (cause._tag === "OrchestratorCommandRejectedError" ||
+                      cause._tag === "OrchestratorCommandPreviouslyRejectedError")
+                  ) {
+                    return yield* failEnvironmentInvalidRequest("invalid_command");
+                  }
+                  return yield* failEnvironmentInternal("internal_error", cause);
+                }),
+              ),
+            );
+          return { sequence: result.sequence };
+        }),
+      )
+      .handle(
         "shellSnapshot",
         Effect.fn("environment.orchestration.shellSnapshot")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
@@ -196,6 +259,22 @@ export const layer = HttpApiBuilder.group(
               failEnvironmentInternal("orchestration_snapshot_failed", cause),
             ),
           );
+        }),
+      )
+      .handle(
+        "threadShell",
+        Effect.fn("environment.orchestration.threadShell")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const thread = yield* threadManagement.getThreadShell(args.params.threadId).pipe(
+            traceLocalHandlerWork,
+            Effect.catch((cause) =>
+              failEnvironmentInternal("orchestration_thread_snapshot_failed", cause),
+            ),
+          );
+          if (thread === null || thread.deletedAt !== null)
+            return yield* failEnvironmentNotFound("thread_not_found");
+          return thread;
         }),
       )
       .handle(

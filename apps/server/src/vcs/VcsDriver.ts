@@ -53,11 +53,37 @@ export interface VcsCaptureHeadCheckpointInput {
 export interface VcsRestoreCheckpointInput {
   readonly cwd: string;
   readonly checkpointRef: CheckpointRef;
+  /** The repository recorded for the owning project, when available. */
+  readonly expectedRepository?: VcsRepositoryIdentity;
+  /** The canonical project repository root, when project metadata provides it. */
+  readonly expectedRepositoryRoot?: string;
+  /** A recorded thread branch must still be checked out when provided. */
+  readonly expectedBranch?: string | null;
+  /** The latest checkpoint the current worktree must still match. */
+  readonly expectedCurrentCheckpointRef?: CheckpointRef;
   readonly fallbackToHead?: boolean;
   /** Folders below `cwd` the restore leaves as they are, as in a capture. */
   readonly excludePaths?: ReadonlyArray<string>;
+  /** Run all restore validation without changing the worktree. */
+  readonly validateOnly?: boolean;
 }
 
+export type VcsCheckpointRestoreFailureReason =
+  | "workspace-unavailable"
+  | "repository-mismatch"
+  | "branch-mismatch"
+  | "checkpoint-missing"
+  | "checkpoint-invalid"
+  | "current-checkpoint-missing"
+  | "current-worktree-dirty";
+
+export type VcsCheckpointRestoreResult =
+  | { readonly restored: true; readonly commitOid: string }
+  | {
+      readonly restored: false;
+      readonly reason: VcsCheckpointRestoreFailureReason;
+      readonly detail: string;
+    };
 export const CHECKPOINT_DIFF_MAX_OUTPUT_BYTES = 10_000_000;
 
 export interface VcsDiffCheckpointsInput {
@@ -105,7 +131,7 @@ export interface VcsCheckpointOps {
     input: VcsCaptureHeadCheckpointInput,
   ) => Effect.Effect<void, VcsError>;
   readonly hasCheckpointRef: (
-    input: Omit<VcsRestoreCheckpointInput, "fallbackToHead">,
+    input: Pick<VcsRestoreCheckpointInput, "cwd" | "checkpointRef">,
   ) => Effect.Effect<boolean, VcsError>;
   /**
    * Names `fromCheckpointRef`'s commit `toCheckpointRef` too, keeping an existing one. False, copying
@@ -128,7 +154,7 @@ export interface VcsCheckpointOps {
   ) => Effect.Effect<boolean, VcsError>;
   readonly restoreCheckpoint: (
     input: VcsRestoreCheckpointInput,
-  ) => Effect.Effect<boolean, VcsError>;
+  ) => Effect.Effect<VcsCheckpointRestoreResult, VcsError>;
   readonly diffCheckpoints: (input: VcsDiffCheckpointsInput) => Effect.Effect<string, VcsError>;
   readonly listAuthoredPaths: (
     input: VcsListAuthoredPathsInput,

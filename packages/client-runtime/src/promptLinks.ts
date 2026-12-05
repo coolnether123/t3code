@@ -9,7 +9,11 @@ import {
   type ThreadId,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
-import { resolveSelectableModel, type SelectableModelOption } from "@t3tools/shared/model";
+import {
+  isAutomaticModelFallbackAllowed,
+  resolveSelectableModel,
+  type SelectableModelOption,
+} from "@t3tools/shared/model";
 import type { AsyncResult } from "effect/reactivity";
 import type { PromptLinkPullRequest, PromptLinkRepository } from "@t3tools/shared/promptLinks";
 import {
@@ -126,8 +130,10 @@ export function resolvePromptLinkModelSelection(
       }
     }
   }
-  const model = (fallback.models.find((candidate) => candidate.isDefault) ?? fallback.models[0])
-    ?.slug;
+  const fallbackModels = fallback.models.filter((model) =>
+    isAutomaticModelFallbackAllowed(fallback.driver, model.slug),
+  );
+  const model = (fallbackModels.find((candidate) => candidate.isDefault) ?? fallbackModels[0])?.slug;
   if (model === undefined) return null;
   return {
     selection: { instanceId: fallback.instanceId, model },

@@ -426,7 +426,7 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   /** Absent from linked environments that predate it. */
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
   parentThreadId: Schema.NullOr(ThreadId),
-  relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent", "child"])),
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   itemCount: NonNegativeInt,
@@ -485,7 +485,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   branch: Schema.NullOr(Schema.String),
   worktreePath: Schema.NullOr(Schema.String),
   parentThreadId: Schema.NullOr(ThreadId),
-  relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent", "child"])),
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   runCount: NonNegativeInt,
@@ -519,6 +519,64 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
   completedAt: Schema.NullOr(IsoDateTime),
 });
 export type OrchestratorMcpThreadRun = typeof OrchestratorMcpThreadRun.Type;
+
+export const OrchestratorMcpRunRecoveryInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  threadId: ThreadId,
+  runId: Schema.optional(RunId),
+});
+export type OrchestratorMcpRunRecoveryInput = typeof OrchestratorMcpRunRecoveryInput.Type;
+
+export const OrchestratorMcpRunRecoveryResult = Schema.Struct({
+  threadId: ThreadId,
+  runs: Schema.Array(
+    Schema.Struct({
+      ...OrchestratorMcpThreadRun.fields,
+      recovery: Schema.optional(
+        Schema.Struct({
+          status: Schema.Literals(["resumed", "reconciling", "stopped_by_user"]),
+          updatedAt: IsoDateTime,
+          unknownCallIds: Schema.Array(Schema.String),
+          childAgentIds: Schema.Array(Schema.String),
+          pendingRequestIds: Schema.Array(Schema.String),
+        }),
+      ),
+      restartContinuationOfRunId: Schema.NullOr(RunId),
+      continuationRunId: Schema.NullOr(RunId),
+      userStopEvidence: Schema.Boolean,
+      saveOrSendUncertain: Schema.Boolean,
+      providerTurnAccepted: Schema.Boolean,
+      detailsTruncated: Schema.Boolean,
+      toolCalls: Schema.Array(
+        Schema.Struct({
+          itemId: TurnItemId,
+          callId: Schema.String,
+          type: Schema.String,
+          status: OrchestrationV2TurnItemStatus,
+          resultKnown: Schema.Boolean,
+          outcome: Schema.Literals(["known", "unknown"]),
+          mayHaveExternalEffects: Schema.Boolean,
+        }),
+      ),
+      children: Schema.Array(
+        Schema.Struct({
+          childAgentId: NodeId,
+          childThreadId: Schema.NullOr(ThreadId),
+          status: Schema.String,
+        }),
+      ),
+      pendingRequests: Schema.Array(
+        Schema.Struct({
+          requestId: RuntimeRequestId,
+          kind: Schema.String,
+          status: Schema.String,
+        }),
+      ),
+    }),
+  ),
+  hasMore: Schema.Boolean,
+});
+export type OrchestratorMcpRunRecoveryResult = typeof OrchestratorMcpRunRecoveryResult.Type;
 
 export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   position: NonNegativeInt,
@@ -649,6 +707,7 @@ export type OrchestratorMcpThreadInterruptResult = typeof OrchestratorMcpThreadI
 
 export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
+  includeUnavailable: Schema.optional(Schema.Boolean),
   search: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
       description: "Match model ids and labels. Replaces the short list.",
@@ -659,7 +718,8 @@ export type OrchestratorMcpCapabilitiesInput = typeof OrchestratorMcpCapabilitie
 
 export const OrchestratorMcpModelOption = Schema.Struct({
   id: Schema.String,
-  values: Schema.Array(ProviderOptionSelectionValue),
+  /** Other allowed values besides the default. */
+  values: Schema.optional(Schema.Array(ProviderOptionSelectionValue)),
   default: Schema.optional(ProviderOptionSelectionValue),
 });
 export type OrchestratorMcpModelOption = typeof OrchestratorMcpModelOption.Type;
@@ -667,23 +727,27 @@ export type OrchestratorMcpModelOption = typeof OrchestratorMcpModelOption.Type;
 export const OrchestratorMcpProviderCapability = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
-  displayName: Schema.NullOr(Schema.String),
-  models: Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      /** Omitted when it only restates the id. */
-      label: Schema.optional(Schema.String),
-      options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
-      /** Set only on the user's favorite models. */
-      favorite: Schema.optional(Schema.Literal(true)),
-    }),
+  displayName: Schema.optional(Schema.NullOr(Schema.String)),
+  models: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        /** Omitted when it only restates the id. */
+        label: Schema.optional(Schema.String),
+        options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
+        /** Set only on the user's favorite models. */
+        favorite: Schema.optional(Schema.Literal(true)),
+      }),
+    ),
   ),
   /** Models left out of `models`: unlisted visible models, or matches past the cap with `search`. */
   omittedModels: Schema.optional(NonNegativeInt),
   runtimeModes: Schema.optional(Schema.Array(RuntimeMode)),
-  canRunChildTask: Schema.Boolean,
-  canRunCrossProviderChildTask: Schema.Boolean,
-  constraints: Schema.Array(Schema.String),
+  canRunChildTask: Schema.optional(Schema.Boolean.annotate({ description: "Default false." })),
+  canRunCrossProviderChildTask: Schema.optional(
+    Schema.Boolean.annotate({ description: "Defaults to canRunChildTask." }),
+  ),
+  constraints: Schema.optional(Schema.Array(Schema.String)),
 });
 export type OrchestratorMcpProviderCapability = typeof OrchestratorMcpProviderCapability.Type;
 
@@ -802,9 +866,9 @@ export type OrchestratorMcpEnvironmentLinksResult =
   typeof OrchestratorMcpEnvironmentLinksResult.Type;
 
 export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
-  parentThreadId: Schema.NullOr(ThreadId),
-  inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),
-  inheritedModel: Schema.NullOr(Schema.String),
+  parentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  inheritedProviderInstanceId: Schema.optional(Schema.NullOr(ProviderInstanceId)),
+  inheritedModel: Schema.optional(Schema.NullOr(Schema.String)),
   inheritedOptions: Schema.optional(Schema.Array(ProviderOptionSelection)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -825,6 +889,7 @@ export type OrchestratorMcpCapabilitiesResult = typeof OrchestratorMcpCapabiliti
 export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   projectId: OrchestratorMcpProjectTarget,
+  sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   prompt: OrchestratorMcpPrompt,
   schedule: OrchestratorMcpSchedule,
   title: Schema.optional(OrchestratorMcpTitle),
@@ -861,6 +926,7 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   prompt: Schema.String,
   enabled: Schema.Boolean,
   projectId: ProjectId,
+  sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   boundThreadId: Schema.NullOr(ThreadId),
   freshSession: Schema.Boolean,
   schedule: ScheduledTaskSchedule,
@@ -901,6 +967,7 @@ export type OrchestratorMcpListScheduledTasksResult =
 export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   scheduledTaskId: ScheduledTaskId,
+  sectionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   prompt: Schema.optional(OrchestratorMcpPrompt),
   title: Schema.optional(OrchestratorMcpTitle),
   schedule: Schema.optional(OrchestratorMcpSchedule),

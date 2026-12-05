@@ -6,6 +6,8 @@ import {
   CommandId,
   ContextTransferId,
   EnvironmentId,
+  EventId,
+  MessageId,
   NodeId,
   type OrchestrationV2Run,
   ProjectId,
@@ -24,6 +26,7 @@ import * as ServerConfig from "../config.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { makeSubagentChildThread } from "@t3tools/provider-core/server/subagentProjection";
@@ -67,6 +70,7 @@ const adapter = {
 const layerDatabase = SqlitePersistence.layerMemory;
 const layerOrchestrator = Layer.mergeAll(
   layerDatabase,
+  ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer), Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
     { name: "link-origin" },
@@ -89,6 +93,7 @@ const layerLaunches = Layer.effect(
         threads
           .dispatch({
             type: "thread.create",
+            ...(input.parentThreadId === undefined ? {} : { parentThreadId: input.parentThreadId }),
             commandId: input.commandId,
             threadId: input.threadId!,
             projectId: input.projectId,
@@ -299,6 +304,37 @@ const usersOwnThread = Effect.gen(function* () {
 });
 
 it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts", (it) => {
+  it.effect("records a verified local CLI parent and refuses mismatched or linked origins", () =>
+    Effect.gen(function* () {
+      const parentId = yield* launch(claudeCode, "CLI parent");
+      const parent = {
+        threadId: parentId,
+        environmentId: claudeCode.environmentId,
+        providerInstanceId: instanceId,
+      };
+      const child = yield* launch(claudeCode, "CLI child", { parent });
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      assert.deepEqual((yield* projections.getThreadShell(child))?.lineage, {
+        parentThreadId: parentId,
+        rootThreadId: parentId,
+        relationshipToParent: "child",
+      });
+      for (const [scope, candidate] of [
+        [claudeCode, { ...parent, environmentId: "another-environment" }],
+        [claudeCode, { ...parent, providerInstanceId: "another-provider" }],
+        [claudeCode, { ...parent, threadId: "missing-parent" }],
+        [laptop, parent],
+      ] as const) {
+        const result = yield* call(scope, "t3_thread_launch", {
+          projectId,
+          title: "Refused CLI child",
+          modelSelection: { instanceId, model: "gpt-5" },
+          parent: candidate,
+        });
+        assert.equal(failureCode(result), "invalid_request");
+      }
+    }),
+  );
   it.effect("is stamped, and so is the work it derives", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -315,7 +351,7 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
         Effect.flatMap((threads) => threads.getThreadProjection(launched)),
       )).thread;
       const child = makeSubagentChildThread({
-        parentThread: thread,
+        parentThread: { ...thread, childrenExpanded: true },
         childThreadId: ThreadId.make("thread:child"),
         parentNodeId: NodeId.make("node:child"),
         activeProviderThreadId: null,
@@ -327,10 +363,11 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
         creationSource: "mcp",
       });
       assert.deepEqual(child.linkOrigin, shell?.linkOrigin);
+      assert.isFalse(child.childrenExpanded);
       const fork = yield* ThreadForkService.ThreadForkServiceV2.pipe(
         Effect.flatMap((forks) =>
           forks.plan({
-            sourceProjection: { thread },
+            sourceProjection: { thread: { ...thread, childrenExpanded: true } },
             sourceRun: { id: RunId.make("run:source"), status: "completed" } as OrchestrationV2Run,
             sourceProviderThread: undefined,
             canonicalSourcePoint: { threadId: launched },
@@ -344,6 +381,7 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
         Effect.provide(ThreadForkService.layer),
       );
       assert.deepEqual(fork.targetThread.linkOrigin, shell?.linkOrigin);
+      assert.isFalse(fork.targetThread.childrenExpanded);
 
       // An ordinary outside agent's launch is not a link's.
       const plain = yield* launch(claudeCode, "Started by Claude Code");
@@ -385,6 +423,74 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       assert.equal((yield* projections.getThreadShell(users))?.title, "The user's own");
       // An ordinary outside agent is not fenced.
       assert.equal((yield* rename(claudeCode, users)).isError, false);
+      const selfScope: McpInvocationContext.McpInvocationScope = {
+        ...claudeCode,
+        thread: {
+          threadId: users,
+          providerSessionId: "session:self",
+          providerInstanceId: instanceId,
+          runtimeMode: "auto",
+        },
+      };
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      yield* projects.apply({
+        sequence: 1,
+        eventId: EventId.make("self-move-project"),
+        aggregateKind: "project",
+        aggregateId: projectId,
+        occurredAt: "2026-11-08T00:00:00.000Z",
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        type: "project.created",
+        payload: {
+          projectId,
+          title: "Self move project",
+          workspaceRoot: "/p/t3code",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: "2026-11-08T00:00:00.000Z",
+          updatedAt: "2026-11-08T00:00:00.000Z",
+        },
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("self-move-start"),
+        threadId: users,
+        messageId: MessageId.make("self-move-message"),
+        text: "Start self-move test",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        dispatchMode: { type: "start_immediately" },
+      });
+      const movedSelf = yield* call(selfScope, "t3_thread_update", {
+        action: "move_section",
+        sectionId: null,
+      });
+      assert.equal(movedSelf.isError, false, JSON.stringify(movedSelf.content));
+      assert.equal(
+        failureCode(
+          yield* call(selfScope, "t3_thread_update", {
+            threadId: ownLaunch,
+            action: "move_section",
+            sectionId: null,
+          }),
+        ),
+        "capability_denied",
+      );
+      assert.equal(
+        failureCode(
+          yield* call(claudeCode, "t3_thread_update", {
+            threadId: users,
+            action: "move_section",
+            sectionId: null,
+          }),
+        ),
+        "capability_denied",
+      );
       // Naming this environment's own id is still this environment's thread.
       for (const [name, args] of [
         ["t3_thread_send", { message: "From the laptop." }],

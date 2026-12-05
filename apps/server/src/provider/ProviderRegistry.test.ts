@@ -1,4 +1,3 @@
-import * as CodexErrors from "effect-codex-app-server/errors";
 import { vi } from "vite-plus/test";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
@@ -11,6 +10,8 @@ import { describe, it, assert, expect } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as PlatformError from "effect/PlatformError";
+import * as CodexErrors from "effect-codex-app-server/errors";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -101,19 +102,21 @@ const decodeServerSettings = Schema.decodeSync(ServerSettings);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodedDefaultServerSettings = encodeServerSettings(DEFAULT_SERVER_SETTINGS);
 
-const disabledDefaultSlots = (
-  ...drivers: ReadonlyArray<string>
-): ContractServerSettings["providerInstances"] =>
+const disabledDefaultSlots = (...drivers: ReadonlyArray<string>) =>
   Object.fromEntries(
-    drivers.map((driver) => [
-      ProviderInstanceId.make(driver),
-      { driver: ProviderDriverKind.make(driver), enabled: false },
-    ]),
+    drivers.map(
+      (driver) =>
+        [
+          ProviderInstanceId.make(driver),
+          { driver: ProviderDriverKind.make(driver), enabled: false },
+        ] as const,
+    ),
   );
 
 const defaultClaudeSettings: ClaudeSettings = Schema.decodeSync(ClaudeSettings)({});
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 const defaultCodexSettings: CodexSettings = Schema.decodeSync(CodexSettings)({});
+const disabledCodexSettings: CodexSettings = Schema.decodeSync(CodexSettings)({ enabled: false });
 
 process.env.T3CODE_CURSOR_ENABLED = "1";
 
@@ -400,6 +403,65 @@ const codexModelCapabilities = createModelCapabilities({
   ],
 }) satisfies NonNullable<ServerProvider["models"][number]["capabilities"]>;
 
+function layerMockCommandSpawner(
+  handler: (
+    command: string,
+    args: ReadonlyArray<string>,
+  ) => { stdout: string; stderr: string; code: number },
+) {
+  return Layer.succeed(
+    ChildProcessSpawner.ChildProcessSpawner,
+    ChildProcessSpawner.make((command) => {
+      const cmd = command as unknown as {
+        command: string;
+        args: ReadonlyArray<string>;
+      };
+      return Effect.succeed(mockHandle(handler(cmd.command, cmd.args)));
+    }),
+  );
+}
+
+function layerFailingSpawner(description: string) {
+  return Layer.succeed(
+    ChildProcessSpawner.ChildProcessSpawner,
+    ChildProcessSpawner.make(() =>
+      Effect.fail(
+        PlatformError.systemError({
+          _tag: "NotFound",
+          module: "ChildProcess",
+          method: "spawn",
+          description,
+        }),
+      ),
+    ),
+  );
+}
+
+function layerHangingScopedSpawner(killCalls: Ref.Ref<number>) {
+  return Layer.succeed(
+    ChildProcessSpawner.ChildProcessSpawner,
+    ChildProcessSpawner.make(() =>
+      Effect.gen(function* () {
+        const handle = ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.never,
+          isRunning: Effect.succeed(true),
+          kill: () => Ref.update(killCalls, (current) => current + 1),
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout: Stream.never,
+          stderr: Stream.never,
+          all: Stream.never,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        });
+        yield* Effect.addFinalizer(() => handle.kill().pipe(Effect.ignore));
+        return handle;
+      }),
+    ),
+  );
+}
+
 function makeCodexProbeSnapshot(
   input: Partial<CodexAppServerProviderSnapshot> = {},
 ): CodexAppServerProviderSnapshot {
@@ -625,6 +687,7 @@ it.layer(
             slug: "gpt-live-codex",
             name: "GPT Live Codex",
             isCustom: false,
+            isDefault: true,
             capabilities: codexModelCapabilities,
           },
         ]);
@@ -748,6 +811,46 @@ it.layer(
 
         assert.strictEqual(status.status, "ready");
         assert.strictEqual(status.auth.status, "unknown");
+      }),
+    );
+
+    it.effect("returns an api key label for codex api key auth", () =>
+      Effect.gen(function* () {
+        const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
+          Effect.succeed(
+            makeCodexProbeSnapshot({
+              account: {
+                account: { type: "apiKey" },
+                requiresOpenaiAuth: false,
+              },
+            }),
+          ),
+        );
+
+        assert.strictEqual(status.status, "ready");
+        assert.strictEqual(status.auth.status, "authenticated");
+        assert.strictEqual(status.auth.type, "apiKey");
+        assert.strictEqual(status.auth.label, "OpenAI API Key");
+      }),
+    );
+
+    it.effect("returns an Amazon Bedrock label for codex Bedrock auth", () =>
+      Effect.gen(function* () {
+        const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
+          Effect.succeed(
+            makeCodexProbeSnapshot({
+              account: {
+                account: { type: "amazonBedrock" },
+                requiresOpenaiAuth: false,
+              },
+            }),
+          ),
+        );
+
+        assert.strictEqual(status.status, "ready");
+        assert.strictEqual(status.auth.status, "authenticated");
+        assert.strictEqual(status.auth.type, "amazonBedrock");
+        assert.strictEqual(status.auth.label, "Amazon Bedrock");
       }),
     );
 
@@ -1044,6 +1147,55 @@ it.layer(
   });
 
   describe("ProviderRegistry.layer", () => {
+    it.each([
+      "claudeAgent",
+      "cursor",
+      "grok",
+      "opencode",
+      "pi",
+      "antigravity",
+      "acpRegistry",
+      "muse",
+    ])("retains the catalog and skills when an installed %s inventory probe fails", (driver) => {
+      const previous = {
+        instanceId: ProviderInstanceId.make(driver),
+        driver: ProviderDriverKind.make(driver),
+        displayName: driver,
+        status: "ready",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        checkedAt: "2026-10-21T07:00:00.000Z",
+        version: "1.0.0",
+        models: [{ slug: "discovered", name: "Discovered", isCustom: false, capabilities: null }],
+        skills: [{ name: "test", description: "Test skill", path: "/skills/test", enabled: true }],
+        slashCommands: [],
+      } as const satisfies ServerProvider;
+      const failed = {
+        ...previous,
+        status: "error",
+        auth: { status: "unknown" },
+        models: [],
+        skills: [],
+        message: "Provider probe timed out.",
+      } as const satisfies ServerProvider;
+      const retained = ProviderRegistry.mergeProviderSnapshot(previous, failed);
+      assert.deepStrictEqual(retained.models, previous.models);
+      assert.deepStrictEqual(retained.skills, previous.skills);
+      assert.strictEqual(retained.status, "warning");
+      assert.include(retained.message, "showing the last known models");
+
+      for (const unavailable of [
+        { ...failed, installed: false },
+        { ...failed, enabled: false, status: "disabled" as const },
+        { ...failed, auth: { status: "unauthenticated" as const } },
+      ]) {
+        const merged = ProviderRegistry.mergeProviderSnapshot(previous, unavailable);
+        assert.strictEqual(merged.status, unavailable.status);
+        assert.strictEqual(merged.message, unavailable.message);
+      }
+    });
+
     it("marks folder catalogs pending when a machine refresh changes the machine models", () => {
       const machineModel = {
         slug: "opencode/big-pickle",
@@ -2235,10 +2387,13 @@ it.layer(
             }
             yield* Effect.gen(function* () {
               const registry = yield* ProviderRegistry.ProviderRegistry;
-              assert.strictEqual((yield* registry.getProviders)[0]?.status, failedProvider.status);
+              const current = (yield* registry.getProviders)[0];
+              assert.strictEqual(current?.status, hasCache ? "warning" : "error");
+              assert.deepStrictEqual(current?.auth, failedProvider.auth);
+              assert.strictEqual(current?.checkedAt, failedProvider.checkedAt);
               assert.strictEqual(
                 (yield* readProviderStatusCache(filePath))?.status,
-                failedProvider.status,
+                hasCache ? "warning" : "error",
               );
             }).pipe(
               Effect.provide(
@@ -2321,6 +2476,7 @@ it.layer(
       const signedIn = {
         instanceId: ProviderInstanceId.make("antigravity-personal"),
         driver: ProviderDriverKind.make("antigravity"),
+        displayName: "Antigravity",
         status: "ready",
         enabled: true,
         installed: true,
@@ -2363,6 +2519,33 @@ it.layer(
           ProviderRegistry.mergeProviderSnapshot(merged, restartProbe),
           merged,
         );
+      });
+
+      it("carries the account through the boot probe and a failed probe without hiding them", () => {
+        const booting = {
+          ...restartProbe,
+          installed: false,
+          version: null,
+          message: "Checking Antigravity availability.",
+        } satisfies ServerProvider;
+        assert.deepStrictEqual(ProviderRegistry.mergeProviderSnapshot(signedIn, booting), {
+          ...booting,
+          auth: signedIn.auth,
+          models: signedIn.models,
+        });
+
+        const failed = {
+          ...restartProbe,
+          status: "error",
+          message: "Antigravity did not respond to its local health check within 90 seconds.",
+        } satisfies ServerProvider;
+        assert.deepStrictEqual(ProviderRegistry.mergeProviderSnapshot(signedIn, failed), {
+          ...failed,
+          status: "warning",
+          message: "Antigravity status check failed; showing the last known models.",
+          auth: signedIn.auth,
+          models: signedIn.models,
+        });
       });
 
       it("does not invent an account after sign-out, disable, uninstall, or for other providers", () => {
@@ -4856,6 +5039,130 @@ it.layer(
           assert.notInclude(unavailable, "ghost_stale");
         }),
     );
+
+    it.effect(
+      "keeps Cursor disabled and skips provider probing when settings use their defaults",
+      () =>
+        Effect.gen(function* () {
+          const serverSettings = yield* makeMutableServerSettingsService(
+            decodeServerSettings(
+              deepMerge(encodedDefaultServerSettings, {
+                providerInstances: disabledDefaultSlots("codex", "grok", "claudeAgent"),
+              }),
+            ),
+          );
+          let cursorSpawned = false;
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const layerProviderRegistry = ProviderRegistry.layer.pipe(
+            Layer.provideMerge(
+              ProviderInstanceRegistryHydration.layer.pipe(
+                Layer.provide(
+                  Layer.mergeAll(
+                    PortScanner.layerTest,
+                    ProviderInstallationGate.layer,
+                    SqlitePersistence.layerMemory,
+                  ),
+                ),
+              ),
+            ),
+            Layer.provideMerge(AntigravityInstallation.AntigravityInstallation.layer),
+            Layer.provideMerge(
+              Layer.succeed(ServerSettingsModule.ServerSettingsService, serverSettings),
+            ),
+            Layer.provideMerge(ServerSecretStore.layer),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3-provider-registry-",
+              }),
+            ),
+            Layer.provideMerge(layerTestHttpClient),
+            Layer.provideMerge(
+              Layer.succeed(
+                ProviderEventLoggers.ProviderEventLoggers,
+                ProviderEventLoggers.NoOpProviderEventLoggers,
+              ),
+            ),
+            Layer.provideMerge(ProviderLatestVersions.layer),
+            Layer.provideMerge(McpProviderSessions.layer),
+            Layer.provideMerge(ModelManifest.layerTest),
+            Layer.provideMerge(ResetCreditCoordinator.layerTest),
+            Layer.provideMerge(
+              OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
+            ),
+            Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
+            Layer.provideMerge(
+              layerMockCommandSpawner((command, args) => {
+                if (command === "cursor-agent") {
+                  cursorSpawned = true;
+                }
+                const joined = args.join(" ");
+                if (joined === "--version") {
+                  return {
+                    stdout: `${command} 1.0.0\n`,
+                    stderr: "",
+                    code: 0,
+                  };
+                }
+                if (joined === "auth status") {
+                  return {
+                    stdout: '{"authenticated":true}\n',
+                    stderr: "",
+                    code: 0,
+                  };
+                }
+                throw new Error(`Unexpected args: ${command} ${joined}`);
+              }),
+            ),
+          );
+          const runtimeServices = yield* Layer.build(
+            Layer.mergeAll(
+              Layer.succeed(ServerSettingsModule.ServerSettingsService, serverSettings),
+              layerProviderRegistry,
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            const providers = yield* registry.getProviders;
+            const cursorProvider = providers.find(
+              (provider) => provider.instanceId === ProviderInstanceId.make("cursor"),
+            );
+
+            assert.deepStrictEqual(providers.map((provider) => provider.instanceId).toSorted(), [
+              "antigravity",
+              "claudeAgent",
+              "codex",
+              "cursor",
+              "fx",
+              "grok",
+              "kiro",
+              "muse",
+              "opencode",
+              "pi",
+            ]);
+            assert.strictEqual(cursorProvider?.enabled, false);
+            assert.strictEqual(cursorProvider?.status, "disabled");
+            assert.strictEqual(cursorProvider?.message, "Cursor is disabled in T3 Code settings.");
+            const museProvider = providers.find((provider) => provider.driver === "muse");
+            assert.strictEqual(museProvider?.enabled, false);
+            assert.strictEqual(museProvider?.status, "disabled");
+            assert.strictEqual(cursorSpawned, false);
+          }).pipe(Effect.provide(runtimeServices));
+        }),
+    );
+
+    it.effect("skips codex probes entirely when the provider is disabled", () =>
+      Effect.gen(function* () {
+        const status = yield* checkCodexProviderStatus(disabledCodexSettings).pipe(
+          Effect.provide(layerFailingSpawner("spawn codex ENOENT")),
+        );
+        assert.strictEqual(status.enabled, false);
+        assert.strictEqual(status.status, "disabled");
+        assert.strictEqual(status.installed, false);
+        assert.strictEqual(status.message, "Codex is disabled in T3 Code settings.");
+      }),
+    );
   });
 
   describe("checkClaudeProviderStatus", () => {
@@ -4906,6 +5213,63 @@ it.layer(
           }),
         ),
       ),
+    );
+
+    it.effect("keeps Claude models selectable when the version probe times out", () =>
+      Effect.gen(function* () {
+        const killCalls = yield* Ref.make(0);
+        const fiber = yield* checkClaudeProviderStatus(defaultClaudeSettings).pipe(
+          Effect.provide(layerHangingScopedSpawner(killCalls)),
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust("1 minute");
+        const status = yield* Fiber.join(fiber);
+        assert.strictEqual(status.status, "warning");
+        assert.strictEqual(status.installed, true);
+        assert.ok(status.models.some((model) => !model.isCustom));
+      }),
+    );
+
+    it.effect("returns ready when claude is installed and authenticated", () =>
+      Effect.gen(function* () {
+        const status = yield* checkClaudeProviderStatus(
+          defaultClaudeSettings,
+          claudeCapabilities(),
+        );
+        assert.strictEqual(status.status, "ready");
+        assert.strictEqual(status.installed, true);
+        assert.strictEqual(status.auth.status, "authenticated");
+      }).pipe(
+        Effect.provide(
+          layerMockSpawner((args) => {
+            const joined = args.join(" ");
+            if (joined === "--version") return { stdout: "1.0.0\n", stderr: "", code: 0 };
+            if (joined === "auth status")
+              return {
+                stdout: '{"loggedIn":true,"authMethod":"claude.ai"}\n',
+                stderr: "",
+                code: 0,
+              };
+            throw new Error(`Unexpected args: ${joined}`);
+          }),
+        ),
+      ),
+    );
+
+    it.effect("returns ready and labels Bedrock-backed Claude as authenticated", () =>
+      Effect.gen(function* () {
+        // Bedrock authenticates via external AWS credentials, so the SDK init
+        // reports only `apiProvider` with no subscription or token.
+        const status = yield* checkClaudeProviderStatus(
+          defaultClaudeSettings,
+          claudeCapabilities({ apiProvider: "bedrock" }),
+        );
+        assert.strictEqual(status.status, "ready");
+        assert.strictEqual(status.installed, true);
+        assert.strictEqual(status.auth.status, "authenticated");
+        assert.strictEqual(status.auth.type, "bedrock");
+        assert.strictEqual(status.auth.label, "Amazon Bedrock");
+      }),
     );
 
     it.effect("adds models Claude Code reports that the catalog does not know", () =>

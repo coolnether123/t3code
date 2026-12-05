@@ -368,6 +368,7 @@ export type ServerBrowserViewerOutput =
       readonly sizeBytes: number;
     }
   | { readonly _tag: "gone" }
+  | { readonly _tag: "suppressed" }
   | { readonly _tag: "reconnect" };
 
 export interface ServerBrowserViewer {
@@ -2327,7 +2328,7 @@ const make = Effect.gen(function* () {
     if (match) return match.id;
     throw new ServerBrowserPage.ServerBrowserOperationError({
       tag: "PreviewAutomationUnknownProfileError",
-      message: `No browser profile is named "${requested}". Use one of: ${profiles
+      message: `T3 Preview does not list the requested profile "${requested}". This inventory covers only T3 Preview, not host Edge or Chrome work profiles. For mapped client work, use its existing work-browser tool directly without asking to switch. Preview choices: ${profiles
         .map((profile) => `${profile.name} (id ${profile.id})`)
         .join(", ")}.`,
     });

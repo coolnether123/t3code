@@ -29,6 +29,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import { isCallLinkedSession } from "../speech/callOperator.ts";
 
 const delegatedTaskPrefix = "thread:delegated-task:";
 
@@ -131,6 +132,7 @@ export interface CallerLimits {
 }
 
 export interface Caller {
+  readonly auxiliary?: boolean;
   readonly scope: McpInvocationContext.McpInvocationScope;
   readonly threads: ThreadManagement.ThreadManagementService["Service"];
   readonly caller: OrchestrationV2ThreadShell | undefined;
@@ -159,9 +161,22 @@ export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
       limits: McpInvocationContext.clientModeCeiling(scope.client),
     } satisfies Caller;
   }
-  const caller = yield* threads
-    .getThreadShell(scope.thread.threadId)
-    .pipe(Effect.mapError(unavailable));
+  let callerThreadId = scope.thread.threadId;
+  const auxiliary = isCallLinkedSession(callerThreadId);
+  if (auxiliary) {
+    const owner = yield* threads.getAuxiliaryOwner({
+      threadId: callerThreadId,
+      mcpCredentialId: scope.thread.providerSessionId,
+      providerInstanceId: scope.thread.providerInstanceId,
+    });
+    if (owner === undefined)
+      return yield* new OrchestratorMcpFailure({
+        code: "parent_not_active",
+        message: "The calling auxiliary session is no longer active.",
+      });
+    callerThreadId = owner;
+  }
+  const caller = yield* threads.getThreadShell(callerThreadId).pipe(Effect.mapError(unavailable));
   if (caller === null || caller.deletedAt !== null) {
     return yield* new OrchestratorMcpFailure({
       code: "thread_not_found",
@@ -169,6 +184,7 @@ export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
     });
   }
   return {
+    auxiliary,
     scope,
     threads,
     caller,
@@ -207,8 +223,9 @@ export const isLiveCallerShell = (
     hasPendingBackgroundSubagent(shell.pendingBackgroundTasks, providerInstanceId));
 
 /** Thread callers need a live run or its background subagent in an unarchived thread. OAuth clients rely on their session and ceiling. */
-export function assertLiveCaller({ caller, scope }: Caller) {
+export function assertLiveCaller({ caller, scope, auxiliary }: Caller) {
   if (caller === undefined) return Effect.void;
+  if (auxiliary && caller.archivedAt === null && caller.deletedAt === null) return Effect.void;
   return isLiveCallerShell(caller, scope.thread?.providerInstanceId)
     ? Effect.void
     : Effect.fail(

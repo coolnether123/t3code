@@ -4,6 +4,7 @@ import {
 } from "@t3tools/shared/assistantCitations";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ProcessRunner from "../processRunner.ts";
 import { expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
 import {
@@ -32,11 +33,13 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   OrchestrationV2DomainEvent,
+  type ProjectSection,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -104,9 +107,9 @@ const normalize = (target: string) => {
   }
   return `/${parts.join("/")}`;
 };
-const layerWorktreeLocation = (worktreesDir = managedWorktreesDir) =>
+const layerWorktreeLocation = (worktreesDir = managedWorktreesDir, path?: Path.Path) =>
   Layer.mergeAll(
-    Path.layer,
+    path === undefined ? Path.layer : Layer.succeed(Path.Path, path),
     NodeCrypto.layer,
     Layer.mock(ServerConfig.ServerConfig)({
       worktreesDir,
@@ -179,6 +182,7 @@ function startWithMissingWorktree(
   );
   const listLocalBranchNames = vi.fn(() => Effect.succeed(["feature/restore"]));
   const layer = ProviderTurnStart.layer.pipe(
+    Layer.provide(Layer.mock(ProcessRunner.ProcessRunner)({})),
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
@@ -661,6 +665,8 @@ it.each([
 
 function makeLocalCommandHarness(input: {
   readonly text: string;
+  readonly startup?: string;
+  readonly sections?: readonly ProjectSection[];
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
   readonly steeringRestart?: boolean;
@@ -675,6 +681,7 @@ function makeLocalCommandHarness(input: {
   readonly fileSystem?: FileSystem.FileSystem;
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
   readonly recreatedBeforeDispatch?: boolean;
+  readonly path?: Path.Path;
   readonly previousNativeSession?: boolean;
   readonly previousMessages?: ReadonlyArray<string>;
   readonly createdBy?: "agent" | "system";
@@ -1546,6 +1553,21 @@ function makeLocalCommandHarness(input: {
   const setupDone = vi.fn<ThreadWorktreeRestore["Service"]["setupDone"]>(() => Effect.void);
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
+      Layer.mock(ProcessRunner.ProcessRunner)({
+        run: () =>
+          Effect.succeed({
+            stdout: input.startup ?? "",
+            stderr: "",
+            code: 0 as never,
+            timedOut: false,
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            stdoutInvalidUtf8: false,
+            stderrInvalidUtf8: false,
+          }),
+      }),
+    ),
+    Layer.provide(
       Layer.mergeAll(
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({
           prepareProviderHandoff,
@@ -1582,7 +1604,7 @@ function makeLocalCommandHarness(input: {
               };
             }),
         }),
-        layerWorktreeLocation(input.worktreesDir),
+        layerWorktreeLocation(input.worktreesDir, input.path),
         layerNoTaskFolders,
         input.fileSystem === undefined
           ? FileSystem.layerNoop({ exists: () => Effect.succeed(true) })
@@ -1599,6 +1621,7 @@ function makeLocalCommandHarness(input: {
           getById: () =>
             Effect.succeedSome({
               workspaceRoot: input.workspaceRoot ?? "/tmp/native-account-project",
+              sections: input.sections ?? [],
             } as never),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
@@ -1689,6 +1712,99 @@ function makeLocalCommandHarness(input: {
     }).pipe(Effect.provide(layer)),
   };
 }
+
+effectIt.effect.each(["codex", "antigravity"] as const)(
+  "attaches section context only through supported provider context (%s)",
+  (driver) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue.",
+        failReadsAfterRunning: true,
+        sections: [
+          {
+            id: "acme",
+            name: "Acme",
+            collapsed: false,
+            rules: "Review source invoices.",
+            scope: { clientName: "Acme" },
+          },
+        ],
+      });
+      const initial = harness.projection();
+      harness.setProjection({
+        ...initial,
+        thread: { ...initial.thread, sectionId: "acme" },
+        providerThreads: initial.providerThreads.map((thread) => ({
+          ...thread,
+          driver: ProviderDriverKind.make(driver),
+        })),
+      });
+      yield* harness.start;
+      if (driver !== "codex") {
+        expect(harness.startRootRun).not.toHaveBeenCalled();
+        expect(harness.open).not.toHaveBeenCalled();
+        expect(harness.events).toContainEqual(
+          expect.objectContaining({
+            type: "turn-item.updated",
+            payload: expect.objectContaining({
+              type: "error",
+              title: "Section rules require Codex",
+            }),
+          }),
+        );
+        return;
+      }
+      const input = harness.startRootRun.mock.calls[0]![0];
+      expect(input.sectionContext).toContain("Review source invoices.");
+      expect(input.message.text).toBe("Continue.");
+      expect(input.run.sectionContext?.sectionId).toBe("acme");
+      expect(
+        harness.projection().messages.find((message) => message.id === input.message.messageId)
+          ?.text,
+      ).toBe("Continue.");
+    }),
+);
+
+effectIt.effect(
+  "loads current Workroom startup alongside section rules on Christine's first turn",
+  () =>
+    Effect.gen(function* () {
+      const home = yield* HostProcess.HomeDirectory;
+      const harness = makeLocalCommandHarness({
+        text: "Which workspace and rules?",
+        startup: "CURRENT WORKROOM AGENTS AND ROUTING",
+        workspaceRoot: `${home}/Codex_Workroom`,
+        failReadsAfterRunning: true,
+        sections: [
+          {
+            id: "ita",
+            name: "IT Ally",
+            collapsed: false,
+            rules: "Use ITA procedures.",
+            scope: { clientName: "IT Ally" },
+          },
+        ],
+      });
+      const initial = harness.projection();
+      harness.setProjection({
+        ...initial,
+        thread: { ...initial.thread, sectionId: "ita" },
+        runs: initial.runs.map((run) => ({
+          ...run,
+          ordinal: 1,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex-christine"),
+            model: "gpt-6.1-sol",
+          },
+        })),
+      });
+      yield* harness.start;
+      const started = harness.startRootRun.mock.calls[0]![0];
+      expect(started.sectionContext).toContain("CURRENT WORKROOM AGENTS AND ROUTING");
+      expect(started.sectionContext).toContain("Use ITA procedures.");
+      expect(started.message.text).toBe("Which workspace and rules?");
+    }),
+);
 
 function layerStartEffectWorker(
   harness: ReturnType<typeof makeLocalCommandHarness>,
@@ -3368,6 +3484,7 @@ effectIt.effect.each(["cleanup-first", "startup-first"])(
         worktreePath,
         worktreesDir: workspaceRoot,
         fileSystem,
+        path,
         failReadsAfterRunning: true,
       });
       harness.createWorktree.mockImplementation(() =>
@@ -3841,7 +3958,8 @@ effectIt.effect("checks the run's status without loading the thread's history", 
 
 effectIt.effect("fails the run instead of replacing a native thread another client holds", () =>
   Effect.gen(function* () {
-    const detail = "This conversation is open in another Codex client.";
+    const detail =
+      "Close this chat in the other Codex window, then send again here. You do not need a new chat.";
     const harness = makeLocalCommandHarness({
       text: "Continue",
       resumeFailure: new ProviderAdapter.ProviderAdapterThreadInUseError({
@@ -3866,7 +3984,7 @@ effectIt.effect("fails the run instead of replacing a native thread another clie
     expect(projection.turnItems).toMatchObject([
       {
         type: "error",
-        title: "Provider turn failed to start",
+        title: detail,
         failure: { class: "provider_error", message: detail },
       },
     ]);

@@ -132,6 +132,13 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
   incoming: OrchestrationV2Command,
   sender: { readonly managesProviders: boolean },
 ) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  if (
+    incoming.type === "message.dispatch" &&
+    incoming.dispatchMode.type === "start_guarded_continuation"
+  ) {
+    return yield* threads.dispatch(incoming);
+  }
   const command =
     incoming.type === "message.dispatch"
       ? yield* withGuestAttachments(incoming)

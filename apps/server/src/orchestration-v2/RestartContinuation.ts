@@ -21,6 +21,7 @@ import type {
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { liveRunRecovery, readUpdateCheckpoint } from "./UpdateCheckpoint.ts";
 import {
   type BackgroundWorkLossCause,
   awaitingProviderThreadId,
@@ -37,7 +38,7 @@ import {
 } from "./RestartBackgroundNote.ts";
 
 const CONTINUE_PROMPT =
-  "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
+  "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, leave that action unfinished and continue independent authorized work. If a previous browser session is unavailable, reopen through this task's normal approved route without changing account or permissions. Read the current record once before acting. Never repeat a confirmed or uncertain save or send.";
 
 const MAX_CONTINUATION_CHAIN = 3;
 const CONTINUATION_LOOP_WINDOW_MS = 5 * 60 * 1_000;
@@ -50,8 +51,11 @@ export function restartContinuationBlocked(
   source: OrchestrationV2Run,
   now: DateTime.Utc,
   settled: boolean,
+  infrastructureCut = false,
 ): boolean {
   const { thread } = projection;
+  if (source.guardedContinuation !== undefined || source.recovery?.status === "stopped_by_user")
+    return true;
   if (
     thread.archivedAt !== null ||
     thread.deletedAt !== null ||
@@ -62,32 +66,13 @@ export function restartContinuationBlocked(
   const turn = latestProviderTurnForAttempt(projection.providerTurns, source.activeAttemptId);
   if (
     !settled &&
+    !(source.status === "cancelled" && infrastructureCut) &&
     turn !== undefined &&
     (turn.status === "completed" || turn.status === "failed" || turn.status === "interrupted")
   )
     return true;
-  const waitingRequest = projection.runtimeRequests.some(
-    (request) =>
-      request.kind !== "dynamic_tool_call" &&
-      request.kind !== "auth_refresh" &&
-      request.responseCapability.type !== "message" &&
-      (request.status === "pending" ||
-        ((request.status === "expired" || request.status === "cancelled") &&
-          request.responseCapability.type === "not_resumable" &&
-          turn !== undefined &&
-          turn.id === request.providerTurnId)),
-  );
-  if (waitingRequest) return true;
-  return projection.turnItems.some(
-    (item) =>
-      item.type === "secret_request" &&
-      item.runId === source.id &&
-      (item.secretStatus === "pending" ||
-        (item.secretStatus === "cancelled" &&
-          item.completedAt !== null &&
-          source.completedAt !== null &&
-          DateTime.Equivalence(item.completedAt, source.completedAt))),
-  );
+  // A pending operation remains held, but does not prevent independent read-only recovery.
+  return false;
 }
 
 /** A Stop from the user, or from the parent that delegated the task, that a restart cut short. */
@@ -244,9 +229,12 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
   function* (input: {
     readonly threadId: ThreadId;
     readonly sourceRunId: RunId;
+    readonly updateCheckpointDecision?: "continue" | "held" | undefined;
     readonly processLossCount?: number;
     readonly cause?: BackgroundWorkLossCause;
   }) {
+    const checkpoint =
+      input.updateCheckpointDecision ?? (yield* readUpdateCheckpoint(input.sourceRunId));
     const settings = yield* ServerSettings.ServerSettingsService;
     const enabled = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (!enabled) return;
@@ -254,10 +242,19 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const messageId = MessageId.make(`message:restart-continuation:${input.sourceRunId}`);
     const projection = yield* threads.getThreadRecords(
       input.threadId,
-      ["messages", "runs", "providerTurns", "attempts", "runtimeRequests", "turnItems"],
-      { messageIds: [messageId], turnItemTypes: ["secret_request"] },
+      [
+        "messages",
+        "runs",
+        "providerTurns",
+        "attempts",
+        "runtimeRequests",
+        "turnItems",
+        "subagents",
+      ],
+      { messageIds: [messageId] },
     );
     if (
+      checkpoint === undefined &&
       !resolveProjectSettings(enabled, projection.thread.projectId).settings
         .continueThreadsAfterServerUpdate
     )
@@ -275,6 +272,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         source,
         yield* DateTime.now,
         isRestartNoteSource(source, projection.providerTurns),
+        checkpoint !== undefined || source.recovery?.status === "reconciling",
       )
     )
       return;
@@ -328,12 +326,21 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       note.work.length === 0
         ? undefined
         : restartCancelledBackgroundWorkNote(note.work, input.cause);
+    const recovery = liveRunRecovery(projection, source, yield* DateTime.now);
+    const reconcile =
+      recovery.unknownCallIds.length +
+        recovery.childAgentIds.length +
+        recovery.pendingRequestIds.length >
+        0 || checkpoint === "held"
+        ? `Reconcile before continuing. Do not replay uncertain calls or recreate native children. Unknown call identifiers: ${recovery.unknownCallIds.join(", ") || "none recorded"}. Child agent identifiers: ${recovery.childAgentIds.join(", ") || "none recorded"}. Pending request identifiers: ${recovery.pendingRequestIds.join(", ") || "none recorded"}. Read the persisted tool results and current child state first. Keep pending business actions, approvals, secrets, authentication, company/realm and security requirements held; this continuation grants no new authority and must not answer or bypass them. If an outcome cannot be confirmed, report that exact item as unknown and continue only independent authorized work.\n\n`
+        : "";
     const text =
-      noteText === undefined
+      reconcile +
+      (noteText === undefined
         ? CONTINUE_PROMPT
         : note.settled
           ? noteText
-          : `${noteText}\n\n${CONTINUE_PROMPT}`;
+          : `${noteText}\n\n${CONTINUE_PROMPT}`);
     yield* threads
       .dispatch({
         type: "message.dispatch",

@@ -1,8 +1,10 @@
 import * as Schema from "effect/Schema";
+import * as Effect from "effect/Effect";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
 import { RepositoryIdentity, ThreadEnvMode } from "./environment.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 import {
   CommandId,
   ForwardCompatibleUnion,
@@ -72,6 +74,156 @@ export const ProjectAddedFolders = Schema.Array(
 export const ProjectTrackedFolders = Schema.Array(ProjectTrackedFolder).check(
   Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX),
 );
+
+const SectionScopeValue = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
+export const ProjectSectionScope = Schema.Struct({
+  clientName: Schema.optional(SectionScopeValue),
+  qboRealm: Schema.optional(SectionScopeValue),
+  microsoftProfileCode: Schema.optional(SectionScopeValue),
+  mailbox: Schema.optional(SectionScopeValue),
+  doubleClientId: Schema.optional(SectionScopeValue),
+  standingDecisions: Schema.optional(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(4000))).check(Schema.isMaxLength(100)),
+  ),
+});
+export type ProjectSectionScope = typeof ProjectSectionScope.Type;
+
+export const ProjectSectionSortOrder = Schema.Literals(["recent", "alphabetical", "manual"]);
+export type ProjectSectionSortOrder = typeof ProjectSectionSortOrder.Type;
+
+export const ProjectSection = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  collapsed: Schema.Boolean,
+  sidebarOrder: Schema.optional(NonNegativeInt),
+  /** Persistent section positions. Runtime activity never changes this sequence. */
+  threadOrder: Schema.optional(Schema.Array(ThreadId).check(Schema.isMaxLength(10000))),
+  parentSectionId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+  rules: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
+  prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
+  scope: Schema.optional(ProjectSectionScope),
+  nativeSource: Schema.optional(
+    Schema.Struct({
+      providerInstanceId: ProviderInstanceId,
+      workspaceRoot: TrimmedNonEmptyString,
+      threads: Schema.Array(
+        Schema.Struct({
+          nativeThreadId: TrimmedNonEmptyString,
+          threadId: ThreadId,
+          title: TrimmedNonEmptyString.check(Schema.isMaxLength(4000)),
+          workspaceRoot: Schema.optional(TrimmedNonEmptyString),
+        }),
+      ).check(Schema.isMaxLength(1000)),
+    }),
+  ),
+});
+export type ProjectSection = typeof ProjectSection.Type;
+
+export const ProjectSections = Schema.Array(ProjectSection).check(Schema.isMaxLength(500));
+
+export const ProjectSectionHistory = Schema.Array(
+  Schema.Struct({
+    id: TrimmedNonEmptyString,
+    sectionId: TrimmedNonEmptyString,
+    actor: TrimmedNonEmptyString,
+    createdAt: IsoDateTime,
+    changes: Schema.Array(
+      Schema.Struct({
+        field: TrimmedNonEmptyString,
+        before: Schema.optional(Schema.String),
+        after: Schema.optional(Schema.String),
+      }),
+    ),
+  }),
+);
+export type ProjectSectionHistory = typeof ProjectSectionHistory.Type;
+
+const normalizeSectionClient = (name: string) =>
+  name.trim().toLocaleLowerCase().replace(/\s+/g, " ");
+
+export function validateProjectSections(sections: readonly ProjectSection[]): string | undefined {
+  if (sections.length > 500) return "Projects support at most 500 sections.";
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  const nativeSources = new Set<string>();
+  for (const section of sections) {
+    const normalizedName = section.name
+      .trim()
+      .toLocaleLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+    const name = JSON.stringify([section.parentSectionId ?? null, normalizedName]);
+    if (!section.id.trim() || !normalizedName || ids.has(section.id) || names.has(name)) {
+      return "Sections need unique ids and non-empty, unique names within their parent.";
+    }
+    ids.add(section.id);
+    names.add(name);
+    for (const thread of section.nativeSource?.threads ?? []) {
+      const key = `${section.nativeSource!.providerInstanceId}:${thread.nativeThreadId}`;
+      if (nativeSources.has(key)) return "A native source chat can appear in only one section.";
+      nativeSources.add(key);
+    }
+  }
+  for (const section of sections) {
+    if (section.parentSectionId === undefined) continue;
+    const parent = sections.find((candidate) => candidate.id === section.parentSectionId);
+    if (parent === undefined || parent.id === section.id || parent.parentSectionId !== undefined) {
+      return "Sections can nest one level under an existing top-level section, without cycles.";
+    }
+    if (
+      parent.scope?.clientName !== undefined &&
+      section.scope?.clientName !== undefined &&
+      normalizeSectionClient(parent.scope.clientName) !==
+        normalizeSectionClient(section.scope.clientName)
+    ) {
+      return "A child section cannot change its parent's client.";
+    }
+    for (const field of [
+      "qboRealm",
+      "microsoftProfileCode",
+      "mailbox",
+      "doubleClientId",
+    ] as const) {
+      if (
+        parent.scope?.[field] !== undefined &&
+        section.scope?.[field] !== undefined &&
+        parent.scope[field] !== section.scope[field]
+      ) {
+        return "A child section cannot change its parent's client account details.";
+      }
+    }
+  }
+  return undefined;
+}
+
+export function resolveProjectSectionContext(
+  sections: readonly ProjectSection[],
+  sectionId: string | null | undefined,
+): { readonly sections: readonly ProjectSection[]; readonly scope: ProjectSectionScope } {
+  const section = sections.find((candidate) => candidate.id === sectionId);
+  if (section === undefined) return { sections: [], scope: {} };
+  const parent =
+    section.parentSectionId === undefined
+      ? undefined
+      : sections.find((candidate) => candidate.id === section.parentSectionId);
+  const chain = parent === undefined ? [section] : [parent, section];
+  const scope: ProjectSectionScope = {
+    ...parent?.scope,
+    ...section.scope,
+    ...(parent?.scope?.standingDecisions === undefined &&
+    section.scope?.standingDecisions === undefined
+      ? {}
+      : {
+          standingDecisions: [
+            ...new Set([
+              ...(parent?.scope?.standingDecisions ?? []),
+              ...(section.scope?.standingDecisions ?? []),
+            ]),
+          ],
+        }),
+  };
+  return { sections: chain, scope };
+}
 
 export const ProjectIconColor = Schema.Literals([
   "gray",
@@ -179,6 +331,7 @@ export const ReceivedProjectIcon = ForwardCompatibleUnion(projectIconMembers, "k
 );
 
 export const Project = Schema.Struct({
+  sectionSortOrder: Schema.optional(ProjectSectionSortOrder),
   id: ProjectId,
   title: TrimmedNonEmptyString,
   workspaceRoot: TrimmedNonEmptyString,
@@ -192,6 +345,13 @@ export const Project = Schema.Struct({
   scripts: Schema.Array(ProjectScript),
   // Absent from older servers; that means a single-folder project.
   trackedFolders: Schema.optional(ProjectTrackedFolders),
+  sections: Schema.optional(ProjectSections).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  sectionHistory: Schema.optional(ProjectSectionHistory).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  unsortedSectionCollapsed: Schema.optional(Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
   pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
@@ -217,6 +377,10 @@ export const ProjectCreatePayload = Schema.Struct({
 export type ProjectCreatePayload = typeof ProjectCreatePayload.Type;
 
 export const ProjectUpdatePayload = Schema.Struct({
+  sectionSortOrder: Schema.optional(ProjectSectionSortOrder),
+  sections: Schema.optional(ProjectSections),
+  expectedSections: Schema.optional(ProjectSections),
+  unsortedSectionCollapsed: Schema.optional(Schema.Boolean),
   title: Schema.optional(TrimmedNonEmptyString),
   workspaceRoot: Schema.optional(TrimmedNonEmptyString),
   defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),

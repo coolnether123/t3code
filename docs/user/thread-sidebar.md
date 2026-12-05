@@ -4,6 +4,16 @@ Use a separate thread for each task. Choose **New worktree** when a task needs i
 
 ## Start a thread
 
+When more than one environment is connected, choose the Mac at the top of the
+sidebar. Projects, drafts, threads, and sidebar search show only that environment.
+The new-thread button, its keyboard shortcut, and **New thread in...** use the
+same choice, even if a chat from the other Mac is still open. Choose **All
+environments** to browse both together. Switching environments returns to the
+last thread or draft you had open there. If it is no longer available, T3 starts
+a draft in that environment's most recently active project, or shows the project
+setup screen when it has none. **All environments** keeps its own last chat
+location and stays a combined view.
+
 - **Web and desktop**: **New thread** opens the project picker when you have multiple open projects (unless the sidebar is filtered to one project). `Shift`-click to start in the current project. To reuse an existing worktree, choose **New thread in this worktree** from the branch toolbar.
 - **Mobile**: **New thread** uses the current, filtered, or last-opened project. Disable **Settings → General → Use last project** to pick every time.
 - **Defaults**: New threads inherit your last model and mode unless the project sets its own model default.
@@ -107,3 +117,31 @@ Ask a quick side question about a thread without polluting its history. A side c
 - **Find later**: Listed under **Side chats** in thread details (web/desktop) or above the composer (mobile); hidden from the main sidebar.
 - **Bring results back**: Click **Add to chat** in the side chat, or `@`-mention its title in the parent composer (not readable by external OpenCode servers).
 - **Lifecycle**: Closing an unused side chat deletes it. Deleting or archiving the parent thread deletes or archives its side chats.
+
+## Choose an environment
+
+When more than one environment is connected, choose the environment at the top of the
+sidebar. Projects, drafts, threads, and sidebar search show only that environment.
+The new-thread button, its keyboard shortcut, and **New thread in...** use the
+same choice, even if a chat from the other environment is still open. Choose **All
+environments** to browse both together. Switching environments returns to the
+last thread or draft you had open there. If it is no longer available, T3 starts
+a draft in that environment's most recently active project, or shows the project
+setup screen when it has none. **All environments** keeps its own last chat
+location and stays a combined view. Switching only changes which environment
+the client shows. It does not change project files.
+
+## Agent interface
+
+Agent interface hides branches, worktrees, Git actions, pull requests, issues,
+repositories, project scripts, and Open in editor. Terminal, Files, Browser, and
+Changed files in the timeline stay available. Turn **Agent interface** off under
+**Settings → Appearance → Interface** to restore your previous controls and
+shortcuts.
+
+The chat header shows used context and the model's limit when the provider
+reports them. Select the meter on web or desktop to open Thread details.
+
+## Copy chats
+
+On web and desktop, choose **Copy chat** in the chat header to copy the full saved transcript or the current draft. To copy several saved chats, select them in the sidebar and choose **Copy chats**. Transcripts include full earlier history and stay in selection order. A failed load or clipboard write keeps the selection available to retry, and newer selections remain selected.

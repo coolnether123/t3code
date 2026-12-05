@@ -29,7 +29,10 @@ const environmentId = EnvironmentId.make("environment-v2");
 const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
 const otherProjectId = ProjectId.make("other-project");
 
-function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environmentId]) {
+function makeHarness(
+  environmentIds: ReadonlyArray<EnvironmentId> = [environmentId],
+  hiddenTags: readonly string[] | null = null,
+) {
   const connectionPhaseAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<EnvironmentConnectionPhase>("connected"),
   );
@@ -62,8 +65,8 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
     threads: createEnvironmentThreadShellAtoms({
       catalogValueAtom,
       snapshotAtom,
-      connectionPhaseAtom,
-      hiddenThreadTagsAtom: () => Atom.make(null),
+    connectionPhaseAtom,
+      hiddenThreadTagsAtom: () => Atom.make(hiddenTags),
     }),
   };
 }
@@ -167,6 +170,31 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
+  it("exposes work lanes only to the section group while preserving every other tag filter", () => {
+    const harness = makeHarness([environmentId], ["otis-infrastructure", "private"]);
+    harness.registry.set(harness.snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        { ...v2ThreadShell, id: ThreadId.make("lane"), tags: ["otis-infrastructure"] },
+        {
+          ...v2ThreadShell,
+          id: ThreadId.make("private-lane"),
+          tags: ["otis-infrastructure", "private"],
+        },
+        { ...v2ThreadShell, id: ThreadId.make("business"), tags: [] },
+      ],
+    });
+    using stack = new DisposableStack();
+    stack.defer(() => harness.registry.dispose());
+    stack.defer(harness.registry.mount(harness.threads.sectionThreadShellsAtom));
+    stack.defer(harness.registry.mount(harness.threads.quietThreadShellsAtom));
+    expect(
+      harness.registry.get(harness.threads.quietThreadShellsAtom).map((thread) => thread.id),
+    ).toEqual(["business"]);
+    expect(
+      harness.registry.get(harness.threads.sectionThreadShellsAtom).map((thread) => thread.id),
+    ).toEqual(["lane", "business"]);
+  });
   it("preserves ordered reference arrays when a middle thread changes", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const snapshot = {
@@ -739,15 +767,22 @@ describe("v2 thread shell lists", () => {
       const renamed = harness.registry.get(quietAtom);
       expect(renamed?.title).toBe("Renamed");
 
+      setThread({ ...running, title: "Renamed", childrenExpanded: true }, 4);
+      const expanded = harness.registry.get(quietAtom);
+      expect(expanded).not.toBe(renamed);
+      expect(expanded?.childrenExpanded).toBe(true);
+      setThread({ ...running, title: "Renamed", childrenExpanded: false }, 5);
+      expect(harness.registry.get(quietAtom)?.childrenExpanded).toBe(false);
+
       const stopped: OrchestrationV2ThreadShell = {
         ...running,
         activeRunId: null,
         status: "completed",
       };
-      setThread({ ...stopped, title: "Renamed", updatedAt: at(3) }, 4);
+      setThread({ ...stopped, title: "Renamed", updatedAt: at(3) }, 6);
       const completed = harness.registry.get(quietAtom);
       expect(completed).not.toBe(renamed);
-      setThread({ ...stopped, title: "Renamed", updatedAt: at(4) }, 5);
+      setThread({ ...stopped, title: "Renamed", updatedAt: at(4) }, 7);
       expect(harness.registry.get(quietAtom)?.updatedAt).toBe(DateTime.formatIso(at(4)));
       expect(harness.registry.get(quietAtom)).not.toBe(completed);
     } finally {

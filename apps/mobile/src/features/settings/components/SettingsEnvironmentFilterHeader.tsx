@@ -6,7 +6,7 @@ import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../../components/EnvironmentMach
 import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
 
 /** The settings scope filter, as an `AppBar` menu. */
-export function useSettingsEnvironmentMenu(): AppBarMenu {
+export function useSettingsEnvironmentMenu(includeProjects = true): AppBarMenu {
   const gt = useGT();
   const {
     availableTargets,
@@ -19,7 +19,7 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
     selectProject,
   } = useSettingsEnvironmentFilter();
   return {
-    title: gt`Filter settings environments and projects`,
+    title: includeProjects ? gt`Filter settings environments and projects` : gt`Filter environments`,
     icon:
       selectedIds === null && selectedProjectKey === null
         ? "line.3.horizontal.decrease"
@@ -54,6 +54,7 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
           })),
         ],
       },
+      ...(includeProjects ? [
       {
         id: "projects",
         title:
@@ -74,6 +75,7 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
           })),
         ],
       },
+      ] : []),
     ],
   };
 }
