@@ -418,24 +418,20 @@ const runOrderedV2StartupPhases = Effect.fn("serverRuntimeStartup.runOrderedV2St
     Bootstrap,
     ImportError,
     RecoveryError,
-    DelegationError,
     WorkerError,
     BootstrapError,
     ImportContext,
     RecoveryContext,
-    DelegationContext,
     WorkerContext,
     BootstrapContext,
   >(input: {
     readonly importLegacyShells: Effect.Effect<Import, ImportError, ImportContext>;
     readonly recover: Effect.Effect<Recovery, RecoveryError, RecoveryContext>;
-    readonly recoverDelegatedTasks: Effect.Effect<void, DelegationError, DelegationContext>;
     readonly startEffectWorker: Effect.Effect<void, WorkerError, WorkerContext>;
     readonly autoBootstrap: Effect.Effect<Bootstrap, BootstrapError, BootstrapContext>;
   }) {
     yield* input.importLegacyShells;
     const recovery = yield* input.recover;
-    yield* input.recoverDelegatedTasks;
     yield* input.startEffectWorker;
     const bootstrap = yield* input.autoBootstrap;
     return { recovery, bootstrap } as const;
@@ -474,6 +470,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       if (workerFiber !== null) {
         yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
       }
+      if (serverConfig.databaseRehearsal) return;
       yield* providerRuntimeRecovery.prepareForShutdown.pipe(
         Effect.ensuring(providerSessions.shutdown),
       );
@@ -544,19 +541,19 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           ),
         ),
       ),
-      recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
-      recoverDelegatedTasks: runStartupPhase(
-        "orchestration-v2.delegated-tasks.recover",
-        orchestrator.recoverDelegatedTasks,
-      ),
-      startEffectWorker: runStartupPhase(
-        "orchestration-v2.effect-worker.start",
-        startEffectWorkerWithRelay({
-          runWorker: EffectWorker.runDaemon,
-          startRelay: agentAwarenessRelay.start(),
-          workerFiberRef: effectWorkerFiber,
-        }),
-      ),
+      recover: serverConfig.databaseRehearsal
+        ? Effect.undefined
+        : runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
+      startEffectWorker: serverConfig.databaseRehearsal
+        ? Effect.void
+        : runStartupPhase(
+            "orchestration-v2.effect-worker.start",
+            startEffectWorkerWithRelay({
+              runWorker: EffectWorker.runDaemon,
+              startRelay: agentAwarenessRelay.start(),
+              workerFiberRef: effectWorkerFiber,
+            }),
+          ),
       autoBootstrap: (serverConfig.autoBootstrapProjectFromCwd
         ? runStartupPhase(
             "welcome.autobootstrap",
@@ -567,7 +564,9 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         : Effect.succeed({})
       ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
     });
-    yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
+    if (recovery !== undefined) {
+      yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
+    }
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.
     const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -670,6 +669,13 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     yield* options?.activate ?? Effect.void;
     yield* Effect.logDebug("Accepting commands");
     yield* commandGate.signalCommandReady;
+    // Recovery takes the same per-thread locks as live commands. Unrelated requests can proceed.
+    if (!serverConfig.databaseRehearsal) {
+      yield* runStartupPhase(
+        "orchestration-v2.delegated-tasks.recover",
+        orchestrator.recoverDelegatedTasks,
+      ).pipe(Effect.forkScoped);
+    }
     yield* Effect.logDebug("startup phase: publishing ready event");
     yield* runStartupPhase(
       "ready.publish",

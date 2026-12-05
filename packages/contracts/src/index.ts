@@ -1,4 +1,5 @@
 export * from "./baseSchemas.ts";
+export * from "./otisTree.ts";
 export * from "./assistantCitations.ts";
 export * from "./composerContext.ts";
 export * from "./composerContextClipboard.ts";
@@ -79,3 +80,8 @@ export * from "./agentFeedback.ts";
 export * from "./secretReference.ts";
 export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
+export * from "./computerControl.ts";
+export * from "./otisUsage.ts";
+export * from "./resetCheck.ts";
+export * from "./communityCheck.ts";
+export * from "./codexDesktop.ts";

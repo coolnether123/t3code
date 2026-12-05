@@ -1,3 +1,4 @@
+import * as UsageResetCheck from "./usage/UsageResetCheck.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
@@ -7,6 +8,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  LegacyUsageRpcGroup,
   AuthAccessReadScope,
   AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
@@ -48,6 +50,7 @@ import {
 } from "@t3tools/contracts";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM } from "@t3tools/shared/socketFrameParts";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -193,11 +196,166 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import {
+  hasCompatibleOrchestrationProtocol,
+  isLegacyUsageProtocol,
+  resolveAvailableEditorsForConfig,
+  shouldUseBoundedThreadSnapshot,
   layerWsRpc,
   subscribeOrchestrationV2Shell,
   subscribeOrchestrationV2Thread,
   WS_RPC_SERVER_OPTIONS,
 } from "./ws.ts";
+
+it("keeps the ticket-only usage connection restricted to its legacy read methods", () => {
+  assert.isTrue(isLegacyUsageProtocol(new URL("https://host.test/ws?wsTicket=synthetic-ticket")));
+  assert.isFalse(isLegacyUsageProtocol(new URL("https://host.test/ws?orchestrationProtocol=0")));
+  assert.deepEqual(Array.from(LegacyUsageRpcGroup.requests.keys()).sort(), [
+    WS_METHODS.serverGetUsageReport,
+    WS_METHODS.serverGetUsageSummary,
+  ]);
+});
+
+it("accepts only the current orchestration protocol before websocket RPC setup", () => {
+  assert.isTrue(
+    hasCompatibleOrchestrationProtocol(
+      new URL(`https://host.test/ws?orchestrationProtocol=${ORCHESTRATION_PROTOCOL_VERSION}`),
+    ),
+  );
+  assert.isFalse(hasCompatibleOrchestrationProtocol(new URL("https://host.test/ws")));
+  assert.isFalse(
+    hasCompatibleOrchestrationProtocol(
+      new URL(`https://host.test/ws?orchestrationProtocol=${ORCHESTRATION_PROTOCOL_VERSION - 1}`),
+    ),
+  );
+});
+
+it("keeps full thread snapshot fallback unless the client opts into bounded history", () => {
+  assert.isFalse(shouldUseBoundedThreadSnapshot({}));
+  assert.isFalse(shouldUseBoundedThreadSnapshot({ acceptBoundedSnapshot: false }));
+  assert.isTrue(shouldUseBoundedThreadSnapshot({ acceptBoundedSnapshot: true }));
+});
+
+it.effect("does not block server config when editor discovery never resolves", () =>
+  Effect.gen(function* () {
+    const discoveryInterrupted = yield* Deferred.make<void>();
+    const responseFiber = yield* resolveAvailableEditorsForConfig(
+      Effect.never.pipe(
+        Effect.onInterrupt(() => Deferred.succeed(discoveryInterrupted, undefined)),
+      ),
+    ).pipe(Effect.forkChild);
+
+    yield* TestClock.adjust(Duration.seconds(5));
+
+    const availableEditors = yield* Fiber.join(responseFiber);
+    yield* Deferred.await(discoveryInterrupted);
+    assert.deepEqual(availableEditors, []);
+  }),
+);
+
+const snapshotConfig = (fields: Partial<ServerConfig>) =>
+  ({ availableEditors: [], settings: {}, ...fields }) as unknown as ServerConfig;
+
+const settingsUpdated = (settings: object): ServerConfigStreamEvent => ({
+  version: 1,
+  type: "settingsUpdated",
+  payload: { settings: settings as ServerConfig["settings"] },
+});
+
+it.effect("resends late editors without rolling back updates already sent", () =>
+  Effect.gen(function* () {
+    const settingsSent = yield* Deferred.make<void>();
+    const events = yield* withLateConfigDiscovery(
+      snapshotConfig({ settings: { enableProviderUpdateChecks: true } as never }),
+      Stream.make(settingsUpdated({ enableProviderUpdateChecks: false })),
+      {
+        resolveAvailableEditors: () => Effect.succeed(["file-manager"]),
+        resolveFileManagerRevealKind: () =>
+          Deferred.await(settingsSent).pipe(Effect.as("file-explorer" as const)),
+      },
+      { resolveTargets: () => Effect.succeed([]) },
+      { resolve: () => Effect.succeed([]) },
+    ).pipe(
+      Stream.tap((event) =>
+        event.type === "settingsUpdated" ? Deferred.succeed(settingsSent, undefined) : Effect.void,
+      ),
+      Stream.runCollect,
+    );
+
+    const [first, second] = Array.from(events);
+    assert.equal(events.length, 2);
+    assert.equal(first?.type, "settingsUpdated");
+    assert.equal(second?.type, "snapshot");
+    if (second?.type === "snapshot") {
+      assert.deepEqual(second.config.availableEditors, ["file-manager"]);
+      assert.equal(second.config.shellRevealInFileManagerKind, "file-explorer");
+      assert.deepEqual(second.config.settings, { enableProviderUpdateChecks: false } as never);
+    }
+  }),
+);
+
+it.effect("resends a reveal kind and remote targets that outlast the snapshot timeout", () =>
+  Effect.gen(function* () {
+    const targets = [{ kind: "mdns" as const, host: "test.local" }];
+    const finishDiscovery = yield* Deferred.make<typeof targets>();
+    const collecting = yield* withLateConfigDiscovery(
+      snapshotConfig({ availableEditors: ["file-manager"] }),
+      Stream.empty,
+      {
+        resolveAvailableEditors: () => Effect.succeed(["file-manager"]),
+        resolveFileManagerRevealKind: () => Effect.succeed("file-explorer"),
+      },
+      { resolveTargets: () => Deferred.await(finishDiscovery) },
+      { resolve: () => Effect.succeed([]) },
+    ).pipe(Stream.runCollect, Effect.forkScoped({ startImmediately: true }));
+    yield* TestClock.adjust("6 seconds");
+    yield* Deferred.succeed(finishDiscovery, targets);
+    const events = yield* Fiber.join(collecting);
+
+    const [late, remote] = Array.from(events);
+    assert.equal(events.length, 2);
+    assert.equal(late?.type, "snapshot");
+    if (late?.type === "snapshot") {
+      assert.equal(late.config.shellRevealInFileManagerKind, "file-explorer");
+    }
+    assert.equal(remote?.type, "snapshot");
+    if (remote?.type === "snapshot") {
+      assert.deepEqual(remote.config.remoteOpenTargets, targets);
+      assert.equal(remote.config.shellRevealInFileManagerKind, "file-explorer");
+    }
+  }),
+);
+
+it.effect("runs editor, remote open target and direct endpoint discovery side by side", () =>
+  Effect.gen(function* () {
+    // Each discovery finishes only once the other two have started, so a
+    // config that ran them one after another would never resolve.
+    const editorsStarted = yield* Deferred.make<void>();
+    const targetsStarted = yield* Deferred.make<void>();
+    const endpointsStarted = yield* Deferred.make<void>();
+    const startThenAwait = <A>(started: Deferred.Deferred<void>, value: A) =>
+      Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(
+          Effect.forEach([editorsStarted, targetsStarted, endpointsStarted], Deferred.await),
+        ),
+        Effect.as(value),
+      );
+
+    const discovery = yield* resolveOpenDiscoveryForConfig({
+      editors: startThenAwait(editorsStarted, ["file-manager" as const]),
+      fileManagerRevealKind: Effect.succeed("finder" as const),
+      remoteOpenTargets: startThenAwait(targetsStarted, []),
+      directEndpoints: startThenAwait(endpointsStarted, []),
+    });
+
+    assert.deepEqual(discovery, {
+      availableEditors: ["file-manager"],
+      shellRevealInFileManager: true,
+      shellRevealInFileManagerKind: "finder",
+      remoteOpenTargets: [],
+      directEndpoints: [],
+    });
+  }),
+);
 
 const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
@@ -894,6 +1052,8 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ThreadManagement.ThreadManagementService)({}),
   Layer.mock(ThreadSearch.ThreadSearch)({}),
   Layer.mock(UsageService.UsageService)({}),
+  UsageResetCheck.layerTest,
+  UsageResetCheck.communityLayerTest,
   Layer.mock(VcsProvisioningService.VcsProvisioningService)({}),
   Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
   Layer.mock(WorkspaceEntries.WorkspaceEntries)({}),
@@ -931,6 +1091,7 @@ it.live.each([
   ({ subject, extensions, framed }) =>
     Effect.gen(function* () {
       const services = Layer.mergeAll(
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
         layerUnusedConfigRpcServices,
         Layer.mock(ServerBrowser.ServerBrowser)({
           profileReporter: Effect.succeed(() => Effect.void),

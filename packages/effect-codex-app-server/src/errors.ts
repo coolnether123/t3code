@@ -1,3 +1,4 @@
+import { codexStderrExcerpt } from "./_internal/diagnostics.ts";
 import * as Schema from "effect/Schema";
 import type * as SchemaIssue from "effect/SchemaIssue";
 
@@ -139,8 +140,11 @@ export class CodexAppServerProcessExitedError extends Schema.TaggedError<CodexAp
   {
     code: Schema.optional(Schema.Number),
     pid: Schema.optionalKey(Schema.Int),
-    stderr: Schema.optionalKey(Schema.String),
     cause: Schema.optional(Schema.Defect()),
+    stderr: Schema.optionalKey(Schema.String),
+    stderrTruncated: Schema.optionalKey(Schema.Boolean),
+    method: Schema.optionalKey(Schema.String),
+    requestId: Schema.optionalKey(Schema.String),
   },
 ) {
   override get message() {
@@ -148,7 +152,8 @@ export class CodexAppServerProcessExitedError extends Schema.TaggedError<CodexAp
       this.code === undefined
         ? "Codex App Server process exited"
         : `Codex App Server process exited with code ${this.code}`;
-    return this.stderr ? `${base}: ${this.stderr}` : base;
+    const excerpt = this.stderr ? codexStderrExcerpt(this.stderr) : undefined;
+    return excerpt ? `${base}: ${excerpt}` : base;
   }
 }
 

@@ -1,3 +1,4 @@
+import { SubagentBackend } from "@t3tools/contracts";
 import type { OrchestrationV2HistoricalMessage } from "@t3tools/contracts";
 import {
   type AgentFeedbackMode,
@@ -63,6 +64,9 @@ export const ProviderAdapterV2RuntimeWorkspace = Schema.Struct({
 export type ProviderAdapterV2RuntimeWorkspace = typeof ProviderAdapterV2RuntimeWorkspace.Type;
 
 export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
+  subagentBackend: Schema.optional(SubagentBackend),
+  toolMode: Schema.optional(Schema.Literal("none")),
+  isolated: Schema.optional(Schema.Boolean),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   cwd: Schema.NullOr(Schema.String),
@@ -614,6 +618,11 @@ export interface ProviderAdapterV2TurnInput {
   }>;
 }
 
+export type ProviderAdapterV2PrepareThreadInput = Pick<
+  ProviderAdapterV2TurnInput,
+  "threadId" | "providerThread" | "modelSelection" | "runtimePolicy"
+>;
+
 export type ProviderAdapterV2ResumeTurnInput = Omit<
   ProviderAdapterV2TurnInput,
   "message" | "resume"
@@ -819,6 +828,10 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly ensureThread: (
     input: ProviderAdapterV2EnsureThreadInput,
   ) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;
+  /** Open an idle provider query without offering a message or creating a turn. */
+  readonly prepareThread?: (
+    input: ProviderAdapterV2PrepareThreadInput,
+  ) => Effect.Effect<void, ProviderAdapterV2Error>;
   readonly resumeThread: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly threadId?: ThreadId;

@@ -1,4 +1,4 @@
-import { T, useGT, useLocale, Var, plural, part } from "gt-react";
+import { T, useGT, useLocale, useMessages, Var, plural, part } from "gt-react";
 import { formatPercent, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { isModelCostUnknown, type ModelTotals } from "@t3tools/shared/usageMerge";
 
@@ -50,6 +50,7 @@ export function UsageModelDialog({
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const locale = useLocale();
   const usage = mergeAnsweredUsage(
     environments,
@@ -81,13 +82,13 @@ export function UsageModelDialog({
           <div className="flex items-center gap-2">
             <ProviderInstanceIcon
               driverKind={presentation.driverKind}
-              displayName={presentation.label}
+              displayName={m(presentation.label)}
               iconClassName="size-5"
             />
             <DialogTitle>{model.model}</DialogTitle>
           </div>
           <DialogDescription>
-            {presentation.label}
+            {m(presentation.label)}
             {costUnknown
               ? ""
               : ` · ${gt`${{ share: formatPercent(model.costShare, undefined, locale) }} of cost`}`}

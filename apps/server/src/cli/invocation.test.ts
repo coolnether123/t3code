@@ -10,6 +10,17 @@ import { posixLauncherScript } from "../cloud/pinnedRuntime.ts";
 import { resolveRootCliCommand, resolveServerInstallation } from "./invocation.ts";
 
 it.layer(NodeServices.layer)("root CLI commands", (it) => {
+  const makeFixtureDirectory = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    // Rooted paths without a drive letter resolve on the working directory's drive on Windows.
+    const directory = yield* fs.makeTempDirectoryScoped({
+      directory: ".",
+      prefix: ".test-cli-path-",
+    });
+    return path.resolve(directory);
+  });
+
   const rootCommand = (input: {
     readonly node: string;
     readonly entry: string;
@@ -23,13 +34,17 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
       Effect.provideService(HostProcess.Arguments, [input.node, input.entry]),
       Effect.provideService(HostProcess.IsExecutable, input.executable ?? false),
       Effect.provideService(HostProcess.Platform, "linux"),
-      Effect.provideService(HostProcess.Environment, { PATH: input.path ?? "", ...input.env }),
+      // This fixture simulates a POSIX PATH. A Windows drive colon would split an entry.
+      Effect.provideService(HostProcess.Environment, {
+        PATH: (input.path ?? "").replace(/^[A-Za-z]:[\\/]/, "/"),
+        ...input.env,
+      }),
     );
 
   const pathWithT3 = Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const bin = yield* fs.makeTempDirectoryScoped();
+    const bin = yield* makeFixtureDirectory;
     yield* fs.writeFileString(path.join(bin, "t3"), "#!/bin/sh\n", { mode: 0o755 });
     return bin;
   });
@@ -57,7 +72,7 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped();
+      const home = yield* makeFixtureDirectory;
       const shim = path.join(home, ".local bin", "t3");
       yield* fs.makeDirectory(path.dirname(shim), { recursive: true });
       yield* fs.writeFileString(shim, "#!/bin/sh\n", { mode: 0o755 });
@@ -75,7 +90,7 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
       );
 
       // The link the app installs onto PATH leads to its own launcher, so plain `t3` is right.
-      const linked = yield* fs.makeTempDirectoryScoped();
+      const linked = yield* makeFixtureDirectory;
       yield* fs.symlink(shim, path.join(linked, "t3"));
       expect(yield* rootCommand({ ...desktop, path: linked })).toBe(
         'sudo env "PATH=$PATH" t3 browser setup',
@@ -216,6 +231,15 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
       yield* fs.writeFileString(path.join(root, "shadow-file/t3"), "");
       const resolve = (invokedAs: string, PATH = "shadow-dir:shadow-file:bin") =>
         resolveServerInstallation.pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            stat: (candidate) =>
+              fs
+                .stat(candidate)
+                .pipe(
+                  Effect.map((info) => (candidate === launcher ? { ...info, mode: 0o755 } : info)),
+                ),
+          }),
           Effect.provideService(HostProcess.ExecutablePath, executable),
           Effect.provideService(HostProcess.IsExecutable, true),
           Effect.provideService(HostProcess.InvokedAs, invokedAs),

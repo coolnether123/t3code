@@ -19,9 +19,13 @@ allowBuilds:
   electron: false
   electron-winstaller: false
   esbuild: true
+  # Tests use the Node interceptor; no browser worker needs copying on install.
+  msw: false
   # Ships prebuilds; its host-architecture probe triggers source builds during cross-packaging.
   koffi: false
   node-pty: true
+  # pnpm 12 installs its Windows native binary and rewrites its executable shims.
+  pnpm: true
   # Ships N-API prebuilds; its install script only rebuilds from source.
   objc-js: false
   "react-native-enriched-markdown@file:apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.20-f770272a.tgz": true

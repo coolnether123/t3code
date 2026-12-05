@@ -2,6 +2,7 @@ import type { ThreadStructure, ThreadStructureRuntime } from "@t3tools/client-ru
 import { msg, plural, part } from "gt-react";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import {
+  OTIS_THREAD_ID,
   type AssetResource,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2ThreadProjection,
@@ -573,7 +574,11 @@ function projectedWorkEntry(
   }
 }
 
-/** Preserve visibleTurnItems' committed order; interleave client messages by timestamp. */
+/**
+ * Builds the web timeline in the exact order committed by `visibleTurnItems`. Persistent
+ * client-owned messages are inserted by timestamp. Otis interleaves call records and
+ * imported messages by recorded time because their committed order can differ.
+ */
 export interface TimelineEntriesInput {
   readonly visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
   readonly optimisticMessages: ReadonlyArray<ChatMessage>;
@@ -595,6 +600,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
 ): TimelineEntry[] {
   const committedMessageIds = new Set<string>();
   const entries: TimelineEntry[] = [];
+  const callEntries: TimelineEntry[] = [];
   const attemptByRootNodeId = new Map(
     (input.attempts ?? []).map((attempt) => [attempt.rootNodeId, attempt] as const),
   );
@@ -645,6 +651,14 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     const createdAt = projectedItemCreatedAt(row);
     const attempt = resolveAttempt(item);
     const attemptMetadata = attempt === undefined ? {} : { attempt };
+    if (
+      item.threadId === OTIS_THREAD_ID &&
+      item.type === "system_notice" &&
+      item.activity?.kind.startsWith("call.")
+    ) {
+      callEntries.push({ id: item.id, kind: "event", createdAt, projectedItem: row });
+      continue;
+    }
     if (item.type === "notification") {
       entries.push({
         id: item.id,
@@ -665,6 +679,16 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       continue;
     }
     if (item.type === "user_message" || item.type === "assistant_message") {
+      if (
+        item.threadId === OTIS_THREAD_ID &&
+        item.type === "assistant_message" &&
+        !item.streaming &&
+        !item.text.trim() &&
+        !item.attachments?.length
+      ) {
+        committedMessageIds.add(item.messageId);
+        continue;
+      }
       const message: ChatMessage = {
         id: item.messageId,
         role: item.type === "user_message" ? "user" : "assistant",
@@ -799,6 +823,13 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     }
   }
 
+  // Call notices have no run, so projection order can put them ahead of earlier runs.
+  // Place them by call time without reordering the committed message sequence.
+  for (const entry of callEntries.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+    const index = entries.findIndex((candidate) => candidate.createdAt > entry.createdAt);
+    entries.splice(index === -1 ? entries.length : index, 0, entry);
+  }
+
   const retainedMessageIds = new Set([
     ...committedMessageIds,
     ...foldedAnswerRunIdByMessageId.keys(),
@@ -834,7 +865,9 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     }
   }
 
-  return entries;
+  return input.visibleTurnItems.some(({ item }) => item.threadId === OTIS_THREAD_ID)
+    ? entries.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    : entries;
 }
 
 type AttachmentResource = Extract<AssetResource, { readonly _tag: "attachment" }>;
@@ -1006,6 +1039,7 @@ function reuseTimelineEntries(
   input: TimelineEntriesInput,
   previous: TimelineEntriesProjection,
 ): TimelineEntry[] | null {
+  if (input.visibleTurnItems.some(({ item }) => item.threadId === OTIS_THREAD_ID)) return null;
   const before = previous.input;
   if (
     input.visibleTurnItems.length < before.visibleTurnItems.length ||

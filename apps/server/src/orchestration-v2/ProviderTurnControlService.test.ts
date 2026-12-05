@@ -217,6 +217,7 @@ function layerSessions(
       open: () => Effect.die("unused open"),
       get: (providerSessionId) =>
         Effect.succeed(providerSessionId === liveSessionId ? Option.some(runtime) : Option.none()),
+      getAuxiliaryOwner: () => Effect.undefined,
       isLive: (providerSessionId) => Effect.succeed(providerSessionId === liveSessionId),
       close: () => Effect.void,
       closeInstance: () => Effect.void,

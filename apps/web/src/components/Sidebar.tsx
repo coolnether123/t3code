@@ -1,3 +1,7 @@
+import { codingChromeHidden } from "~/hooks/useAgentInterface";
+import { getClientSettings } from "~/hooks/useSettings";
+import { OTIS_THREAD_ID } from "@t3tools/contracts";
+import { OtisButton } from "./otis/OtisButton";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
@@ -78,6 +82,7 @@ import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/th
 import {
   CheckIcon,
   ChevronDownIcon,
+  ServerIcon,
   FolderIcon,
   FolderPlusIcon,
   PlusIcon,
@@ -141,6 +146,8 @@ import {
   useThreadActions,
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { useEnvironmentSwitch } from "../hooks/useEnvironmentSwitch";
+import { useSidebarEnvironmentScope } from "../hooks/useSidebarEnvironmentScope";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
@@ -187,6 +194,7 @@ import {
 import type { SidebarThreadSummary } from "../types";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
+import { useMultiChatTranscriptCopy } from "./MultiChatTranscriptLoader";
 import { ProjectEnvironmentBadge } from "./ProjectEnvironmentBadge";
 import { ProjectRowActions } from "./ProjectComboboxRow";
 import {
@@ -266,11 +274,12 @@ import {
   ComboboxTrigger,
   useComboboxFilter,
 } from "./ui/combobox";
-import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
+import { SidebarContent, SidebarGroup, SidebarMenuButton, useSidebarMobile } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "./ui/menu";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
 import {
   composerDraftHasUserContent,
@@ -945,6 +954,51 @@ function readRouteThreadKey(router: AnyRouter): string | null {
   return ref === null ? null : scopedThreadKey(ref);
 }
 
+function SidebarEnvironmentScopePicker(props: {
+  readonly environments: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+  }>;
+  readonly selectedEnvironmentId: EnvironmentId | null;
+  readonly onSelect: (environmentId: string) => void;
+}) {
+  const gt = useGT();
+  const selectedLabel =
+    props.selectedEnvironmentId === null
+      ? gt`All environments`
+      : (props.environments.find(
+          (environment) => environment.environmentId === props.selectedEnvironmentId,
+        )?.label ?? gt`Environment`);
+  return (
+    <Menu>
+      <MenuTrigger render={<SidebarMenuButton aria-label={gt`Browse environment`} />}>
+        <ServerIcon />
+        <span className="min-w-0 flex-1">{selectedLabel}</span>
+        <ChevronDownIcon />
+      </MenuTrigger>
+      <MenuPopup align="start" className="w-(--anchor-width)">
+        <MenuRadioGroup
+          value={props.selectedEnvironmentId ?? "all"}
+          onValueChange={(value) => props.onSelect(value as string)}
+        >
+          {props.environments.map((environment) => (
+            <MenuRadioItem
+              key={environment.environmentId}
+              value={environment.environmentId}
+              closeOnClick
+            >
+              {environment.label}
+            </MenuRadioItem>
+          ))}
+          <MenuRadioItem value="all" closeOnClick>
+            <T>All environments</T>
+          </MenuRadioItem>
+        </MenuRadioGroup>
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
   const gt = useGT();
   const messages = useMessages();
@@ -1028,6 +1082,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
     },
   });
+  const { environments: scopeEnvironments, selectedEnvironmentId } = useSidebarEnvironmentScope();
+  const switchEnvironment = useEnvironmentSwitch();
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
@@ -1036,6 +1092,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const { handleNewThread } = newThreadContext;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
+  const { startCopy: startMultiChatCopy } = useMultiChatTranscriptCopy((threadRefs) =>
+    useThreadSelectionStore.getState().removeFromSelection(threadRefs.map(scopedThreadKey)),
+  );
   const toggleThreadSelection = useThreadSelectionStore((s) => s.toggleThread);
   const rangeSelectTo = useThreadSelectionStore((s) => s.rangeSelectTo);
   const acknowledgeWoke = useAcknowledgeThreadWoke();
@@ -1147,17 +1206,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const chosenProjectGroups = scopeGroups.filter((project) =>
     chosenProjectScopeKeys.includes(project.projectKey),
   );
-  const chosenScopeProjectKeys =
+  const scopeProjectRefs =
     chosenProjectGroups.length === 0
+      ? selectedEnvironmentId === null
+        ? null
+        : projectGroups.flatMap((group) => group.memberProjectRefs)
+      : chosenProjectGroups.flatMap((group) => group.memberProjectRefs);
+  const chosenScopeProjectKeys =
+    scopeProjectRefs === null
       ? null
       : new Set(
-          chosenProjectGroups.flatMap((project) =>
-            project.memberProjectRefs.map(
-              (projectRef) => `${projectRef.environmentId}:${projectRef.projectId}`,
-            ),
-          ),
+          scopeProjectRefs
+            .filter(
+              (ref) =>
+                selectedEnvironmentId === null || ref.environmentId === selectedEnvironmentId,
+            )
+            .map((ref) => `${ref.environmentId}:${ref.projectId}`),
         );
-  const threads = useQuietThreadShells();
+  const threads = useQuietThreadShells().filter((thread) => thread.id !== OTIS_THREAD_ID);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -2574,6 +2640,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   },
                 ]
               : []),
+            { id: "copy" as const, label: gt`Copy chats (${{ count }})` },
             ...(markUnreadThreads.length > 0
               ? [
                   {
@@ -2594,6 +2661,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ),
       );
       if (clicked._tag === "Failure" || clicked.value === null) return;
+      if (clicked.value === "copy") {
+        void startMultiChatCopy(
+          selectedThreads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
+        );
+        return;
+      }
       const actionTargets =
         clicked.value === "unpin"
           ? pinnedSelectedThreads
@@ -2775,6 +2848,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildDraftActionMenuItems({
+              hideCoding: codingChromeHidden(getClientSettings()),
               hasPath: Boolean(workspacePath),
               hasBranch: Boolean(session.branch),
               hasProject: projectGroup != null,
@@ -2863,6 +2937,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildThreadActionMenuItems({
+              hideCoding: codingChromeHidden(getClientSettings()),
               canOperate: readEnvironmentScope(
                 threadRef.environmentId,
                 AuthOrchestrationOperateScope,
@@ -3259,6 +3334,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         className="min-h-full"
         fixedHeader={
           <SidebarGroup className="z-[1]">
+            <OtisButton environmentId={primaryEnvironmentId} onOpen={navigateToThread} />
+            {scopeEnvironments.length > 1 ? (
+              <SidebarEnvironmentScopePicker
+                environments={scopeEnvironments}
+                selectedEnvironmentId={selectedEnvironmentId}
+                onSelect={(environmentId) => {
+                  clearSelection();
+                  switchEnvironment(environmentId);
+                }}
+              />
+            ) : null}
             <SidebarThreadHeader
               hasProjects={projectGroups.length > 0}
               projectScope={

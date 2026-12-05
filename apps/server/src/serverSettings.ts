@@ -964,6 +964,11 @@ const make = Effect.gen(function* () {
   );
 
   const readRawConfig = fs.readFileString(settingsPath).pipe(
+    Effect.asSome,
+    Effect.catchIf(
+      (cause) => cause.reason._tag === "NotFound",
+      () => Effect.succeedNone,
+    ),
     Effect.mapError(
       (cause) =>
         new ServerSettingsError({
@@ -977,7 +982,9 @@ const make = Effect.gen(function* () {
   // The file before this write, parsed; only read when policy defaults need it.
   const readStoredSettings = Effect.gen(function* () {
     if (!(yield* readConfigExists)) return undefined;
-    const parsed = decodeSettingsFileJsonExit(yield* readRawConfig);
+    const raw = yield* readRawConfig;
+    if (Option.isNone(raw)) return undefined;
+    const parsed = decodeSettingsFileJsonExit(raw.value);
     return Exit.isSuccess(parsed) ? parsed.value : undefined;
   });
 
@@ -1063,8 +1070,9 @@ const make = Effect.gen(function* () {
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
 
-    if (yield* readConfigExists) {
-      const file = decodeSettingsFile(yield* readRawConfig, managed);
+    const rawOption = (yield* readConfigExists) ? yield* readRawConfig : Option.none<string>();
+    if (Option.isSome(rawOption)) {
+      const file = decodeSettingsFile(rawOption.value, managed);
       if (file.legacy !== undefined) {
         legacyProviders = file.legacy.providers;
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };

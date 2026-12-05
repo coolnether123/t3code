@@ -13,6 +13,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { ToastProvider } from "~/components/ui/toast";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { readPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { act, render } from "../../../test/render";
 
 const { command, newThread, permissions, prepareThread, reads, shown } = vi.hoisted(() => ({

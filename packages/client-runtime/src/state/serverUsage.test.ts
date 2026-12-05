@@ -434,10 +434,14 @@ it.effect(
       );
       const forcedCalls = forcedHarness.inputs().slice(countBeforeForced);
       expect(
-        forcedCalls.map(({ awaitRefresh, maxStaleMs }) => ({ awaitRefresh, maxStaleMs })),
+        forcedCalls.map(({ awaitRefresh, maxStaleMs, refresh }) => ({
+          awaitRefresh,
+          maxStaleMs,
+          refresh,
+        })),
       ).toEqual([
-        { awaitRefresh: undefined, maxStaleMs: undefined },
-        { awaitRefresh: true, maxStaleMs: undefined },
+        { awaitRefresh: undefined, maxStaleMs: undefined, refresh: true },
+        { awaitRefresh: true, maxStaleMs: undefined, refresh: true },
       ]);
       unmountForced();
     }),

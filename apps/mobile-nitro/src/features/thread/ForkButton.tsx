@@ -68,16 +68,15 @@ export const ForkButton = memo(function ForkButton(props: {
         : { environmentId: threadRef.environmentId, threadId: projectedItem.sourceThreadId },
     [threadRef, projectedItem.sourceThreadId],
   );
-  const canFork = useAtomValue(environmentThreadDetails.threadAtom(sourceRef), (scoped) =>
-    canForkProjectedAssistantItem({
+  const canFork = useAtomValue(environmentThreadDetails.threadAtom(sourceRef), (scoped) => {
+    const support =
+      scoped === null ? null : resolveV2ItemSupport(scoped.projection, projectedItem.sourceItemId);
+    return canForkProjectedAssistantItem({
       projectedItem,
-      capabilities:
-        scoped === null
-          ? undefined
-          : resolveV2ItemSupport(scoped.projection, projectedItem.sourceItemId).providerSession
-              ?.capabilities,
-    }),
-  );
+      run: support?.run ?? null,
+      capabilities: support?.providerSession?.capabilities,
+    });
+  });
   const [busy, setBusy] = useState(false);
   const runId = projectedItem.item.runId;
   if (!canFork || runId === null) return null;

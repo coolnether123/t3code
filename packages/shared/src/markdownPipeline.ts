@@ -499,6 +499,7 @@ export function remarkAssistantInsights(this: Processor) {
       return output;
     });
     if (starts.size === 0) return;
+    // oxlint-disable-next-line oxc/no-this-in-exported-function -- Unified binds the processor as the plugin receiver.
     const parsed = this.parse(bom + lines.join("")) as Root;
     const restorePosition = (node: RootContent | PhrasingContent) => {
       if (node.position) {
