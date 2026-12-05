@@ -250,7 +250,11 @@ export function buildTranscriptUsageIndex(
 export class DedupeKeyRegistry {
   readonly #holders = new Map<number, number>();
   readonly #soleHolder = new Map<number, string>();
-  readonly #byPath = new Map<string, readonly number[]>();
+  readonly #byPath = new Map<string, Set<number>>();
+
+  has(path: string, keyHash: number): boolean {
+    return this.#byPath.get(path)?.has(keyHash) ?? false;
+  }
 
   isShared(keyHash: number, path: string): boolean {
     const holders = this.#holders.get(keyHash) ?? 0;
@@ -261,9 +265,15 @@ export class DedupeKeyRegistry {
   /** Replaces `path`'s keys and returns the transcripts whose indexes went stale. */
   register(path: string, keyHashes: readonly number[]): ReadonlySet<string> {
     this.remove(path);
-    const unique = [...new Set(keyHashes)];
+    return this.append(path, keyHashes);
+  }
+
+  append(path: string, keyHashes: readonly number[]): ReadonlySet<string> {
+    const known = this.#byPath.get(path) ?? new Set<number>();
     const stale = new Set<string>();
-    for (const keyHash of unique) {
+    for (const keyHash of keyHashes) {
+      if (known.has(keyHash)) continue;
+      known.add(keyHash);
       const holders = this.#holders.get(keyHash) ?? 0;
       if (holders === 1) {
         const sole = this.#soleHolder.get(keyHash);
@@ -274,7 +284,7 @@ export class DedupeKeyRegistry {
       }
       this.#holders.set(keyHash, holders + 1);
     }
-    this.#byPath.set(path, unique);
+    this.#byPath.set(path, known);
     return stale;
   }
 

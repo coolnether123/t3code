@@ -71,7 +71,7 @@ describe("history-only usage requests", () => {
         timeZone: "UTC",
         providers: ["codex"] as const,
       };
-      const missing = yield* baseline.readSummary(input);
+      const missing = yield* baseline.scanSummary(input);
       const fingerprints = missing.sources.map((source) => source.fingerprint);
       expect(fingerprints.length).toBeGreaterThan(0);
       const interval = {
@@ -109,7 +109,7 @@ describe("history-only usage requests", () => {
         Effect.provideService(HttpClient.HttpClient, offline),
       );
       readFileString.mockClear();
-      const result = yield* service.readSummary({ ...input, quotaIntervals: [interval] });
+      const result = yield* service.scanSummary({ ...input, quotaIntervals: [interval] });
       expect(result.quotaCosts).toHaveLength(fingerprints.length);
       expect(
         result.quotaCosts?.every(
@@ -171,12 +171,12 @@ describe("history-only usage requests", () => {
         includeQuotaHistory: true,
       };
       vi.mocked(readQuotaHistory).mockClear();
-      yield* service.readSummary(input);
-      yield* service.readSummary(input);
+      yield* service.scanSummary(input);
+      yield* service.scanSummary(input);
       expect(readQuotaHistory).toHaveBeenCalledTimes(2);
-      yield* service.readSummary({ ...input, refresh: true });
+      yield* service.scanSummary({ ...input, refresh: true });
       expect(readQuotaHistory).toHaveBeenCalledTimes(4);
-      yield* service.readSummary(input);
+      yield* service.scanSummary(input);
       expect(readQuotaHistory).toHaveBeenCalledTimes(4);
     }).pipe(Effect.provide(testLayer), Effect.scoped),
   );
@@ -207,7 +207,7 @@ describe("history-only usage requests", () => {
         }),
       );
       readFileString.mockClear();
-      const result = yield* service.readSummary({
+      const result = yield* service.scanSummary({
         sinceDay: UsageDay.make("2026-07-01"),
         untilDay: UsageDay.make("2026-08-30"),
         timeZone: "UTC",
@@ -249,7 +249,7 @@ describe("history-only usage requests", () => {
           HttpClient.make(() => Effect.die("Offline fixture")),
         ),
       );
-      const result = yield* service.readSummary({
+      const result = yield* service.scanSummary({
         sinceDay: UsageDay.make("2026-07-01"),
         untilDay: UsageDay.make("2026-08-30"),
         timeZone: "UTC",

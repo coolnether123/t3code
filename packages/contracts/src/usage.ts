@@ -89,6 +89,7 @@ export const UsageBucket = Schema.Struct({
     Schema.Literals(["transcript", "t3Request", "userReported", "unknown"]),
   ),
   sourcePath: Schema.optional(TrimmedNonEmptyString),
+  machine: Schema.optional(TrimmedNonEmptyString),
   /** Configured account of the source directory; absent when the server labels none. */
   account: Schema.optional(TrimmedNonEmptyString),
   totals: UsageTokenTotals,
@@ -109,6 +110,7 @@ export type UsageBucket = typeof UsageBucket.Type;
 
 export const UsageSourceFingerprint = Schema.Struct({
   hostId: TrimmedNonEmptyString,
+  machine: Schema.optionalKey(TrimmedNonEmptyString),
   provider: UsageProviderKind,
   resolvedHomePath: TrimmedNonEmptyString,
   /** Transcript directory device:inode distinguishes machines sharing a hostname and home path. */
@@ -610,7 +612,8 @@ export type UsageReportTotals = typeof UsageReportTotals.Type;
 
 export const UsageReportProviderRow = Schema.Struct({
   provider: UsageProviderKind,
-  /** Rows split by account when the server labels its sources; see usage-imports.json. */
+  /** Rows split by machine and account when the server labels its sources. */
+  machine: Schema.optional(TrimmedNonEmptyString),
   account: Schema.optional(TrimmedNonEmptyString),
   ...UsageReportTotals.fields,
 });
@@ -619,6 +622,7 @@ export type UsageReportProviderRow = typeof UsageReportProviderRow.Type;
 export const UsageReportModelRow = Schema.Struct({
   provider: UsageProviderKind,
   model: TrimmedNonEmptyString,
+  machine: Schema.optional(TrimmedNonEmptyString),
   account: Schema.optional(TrimmedNonEmptyString),
   ...UsageReportTotals.fields,
 });

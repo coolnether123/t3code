@@ -100,6 +100,7 @@ import {
   readTranscriptRecords,
   readRepeatedInputRecords,
   readTranscriptPrefixFingerprint,
+  readTranscriptCursorGuard,
   transcriptAppendIsSafe,
   selectTranscriptFilesForScan,
   transcriptCursorIsLineBoundary,
@@ -126,6 +127,7 @@ import {
   type CachedFileMeta,
 } from "./usageScanCache.ts";
 import { UsageScanStore } from "./usageScanStore.ts";
+import { UsageHistoryIndex, type IndexAppend, type IndexInput } from "./usageHistoryIndex.ts";
 import {
   buildTranscriptUsageIndex,
   DedupeKeyRegistry,
@@ -153,6 +155,7 @@ import {
   validQuotaIntervals,
 } from "./usageQuotaHistory.ts";
 import {
+  quotaCostLedgerKey,
   readQuotaCostLedger,
   upsertQuotaCostLedger,
   writeQuotaCostLedger,
@@ -451,12 +454,14 @@ const UsageImportsFile = Schema.Struct({
   version: Schema.Literal(1),
   /** Labels this machine's own provider homes when the report splits usage by account. */
   defaultAccount: Schema.optional(Schema.String),
+  defaultMachine: Schema.optional(Schema.String),
   sources: Schema.Array(
     Schema.Struct({
       /** A codex path is a Codex home; its sessions and archived_sessions are read. */
       provider: Schema.Literals(["chatgpt", "aistudio", "codex", "claude", "gemini"]),
       path: Schema.String,
       account: Schema.optional(Schema.String),
+      machine: Schema.optional(Schema.String),
     }),
   ),
 });
@@ -465,6 +470,7 @@ type UsageDir = {
   readonly provider: UsageProviderKind;
   readonly dir: string;
   readonly account?: string;
+  readonly machine?: string;
 };
 
 /**
@@ -514,11 +520,6 @@ export class UsageService extends Context.Service<
   }
 >()("t3/usage/UsageService") {}
 
-type UsageSummaryReaderWithReportSnapshots = (
-  input: UsageSummaryInput,
-  rememberReport?: boolean,
-) => Effect.Effect<UsageSummary, UsageReadError>;
-
 const EMPTY_PRICING: UsagePricing = {
   status: "unavailable",
   source: LITELLM_RATES_URL,
@@ -526,6 +527,18 @@ const EMPTY_PRICING: UsagePricing = {
   fetchedAt: null,
   knownModels: 0,
 };
+
+function usageAccessRevision(settings: ServerSettingsValue): string {
+  return JSON.stringify([
+    settings.usageHistoryRetentionDays,
+    Object.entries(settings.providerInstances).map(([id, instance]) => [
+      id,
+      instance.driver,
+      resolveProviderInstanceEnabled(instance),
+      instance.usageAccess,
+    ]),
+  ]);
+}
 
 const emptyUsageSummary = (input: {
   readonly clientContractVersion?: number | undefined;
@@ -636,6 +649,23 @@ export const make = Effect.gen(function* () {
   const usageHistory = yield* Effect.serviceOption(CodexUsageHistory.CodexUsageHistory);
   const serviceScope = yield* Scope.make("sequential");
   const scanSemaphore = yield* Semaphore.make(1);
+  const historyIndex = new UsageHistoryIndex();
+  const historyAppends = new WeakMap<CachedFileMeta, IndexAppend>();
+  let historySnapshot:
+    | {
+        readonly files: UsageHistoryIndex["snapshot"];
+        readonly sources: readonly UsageSource[];
+        readonly dirs: readonly UsageDir[];
+        readonly defaultAccount: string | undefined;
+        readonly readAt: string;
+        readonly pricing: UsagePricing;
+        readonly accessRequests: UsageSummary["accessRequests"];
+        readonly accessRevision: string;
+        readonly priceOverrides: ServerSettingsValue["usagePriceOverrides"];
+        readonly modelAliases: ServerSettingsValue["usageModelAliases"];
+        readonly rates: RateTable;
+      }
+    | undefined;
 
   const recentScanAt = new Map<string, number>();
   const backgroundAttempts = new Map<string, number>();
@@ -649,12 +679,10 @@ export const make = Effect.gen(function* () {
   // reports a coverage gap instead of substituting a byte-based token count.
   const repeatedInputTokenizer = createPythonTiktokenTokenizer({ timeoutMs: 2_000 });
   const summaryCache = new UsageSummaryCache(SUMMARY_CACHE_TTL_MS, MAX_SUMMARY_CACHE_ENTRIES);
-  const reportSnapshots = new UsageSummaryCache(SUMMARY_CACHE_TTL_MS, MAX_SUMMARY_CACHE_ENTRIES);
   const inFlightSummaries = new Map<
     string,
     {
       inputs: UsageSummaryInput[];
-      reportInputs: Map<string, UsageSummaryInput>;
       started: boolean;
       progress: UsageReadProgress;
       result: Deferred.Deferred<Exit.Exit<UsageSummary, UsageReadError>, never>;
@@ -710,6 +738,28 @@ export const make = Effect.gen(function* () {
   let quotaCostLedger: readonly QuotaCostLedgerRow[] =
     yield* readQuotaCostLedger(quotaCostLedgerPath);
   let quotaCostLedgerDirty = false;
+  const closedQuotaCost = (
+    fingerprint: UsageSource["fingerprint"],
+    interval: { readonly sinceTime: string; readonly untilTime: string },
+    now: number,
+  ) => {
+    const identity = quotaCostLedgerKey(fingerprint, "");
+    const sameSource = (row: QuotaCostLedgerRow) =>
+      quotaCostLedgerKey(row.fingerprint, "") === identity;
+    return quotaCostLedger.find(
+      (row) =>
+        sameSource(row) &&
+        row.sinceTime === interval.sinceTime &&
+        row.untilTime === interval.untilTime &&
+        (Date.parse(row.resetsAt) <= now ||
+          quotaCostLedger.some(
+            (next) =>
+              sameSource(next) &&
+              !/^(api-pace:|compare:|month:|codex-resets:)/.test(next.intervalId) &&
+              Date.parse(next.sinceTime) >= Date.parse(row.untilTime),
+          )),
+    );
+  };
   let rates: RateTable = new Map();
   let ratesRevision: string | null = null;
   let ratesFetchedAtMs: number | null = null;
@@ -850,6 +900,7 @@ export const make = Effect.gen(function* () {
   /** Resolves the transcript directory for each provider. */
   // The last usage-imports.json default account; resolved with the transcript directories.
   let defaultAccountLabel: string | undefined;
+  let defaultMachineLabel = hostname;
   const resolveTranscriptDirs = Effect.fn("UsageService.resolveTranscriptDirs")(function* (
     settings: ServerSettingsValue,
   ) {
@@ -916,16 +967,23 @@ export const make = Effect.gen(function* () {
     const claudeDesktopLocalAgentDir = resolveClaudeDesktopLocalAgentDir(hostEnvironment.APPDATA);
     const defaultAccount = imports?.defaultAccount?.trim() || undefined;
     defaultAccountLabel = defaultAccount;
+    defaultMachineLabel = imports?.defaultMachine?.trim() || hostname;
     const imported = (imports?.sources ?? [])
       .filter((source) => source.path.trim().length > 0)
       .flatMap((source) => {
         const account = source.account?.trim() || defaultAccount;
         const dir = path.resolve(source.path);
+        const machine = source.machine?.trim() || defaultMachineLabel;
         return (
           source.provider === "codex"
             ? [path.join(dir, "sessions"), path.join(dir, "archived_sessions")]
             : [dir]
-        ).map((dir) => ({ provider: source.provider, dir, ...(account ? { account } : {}) }));
+        ).map((dir) => ({
+          provider: source.provider,
+          dir,
+          machine,
+          ...(account ? { account } : {}),
+        }));
       });
     const directories: UsageDir[] = [
       ...(claudeDesktopLocalAgentDir === null ||
@@ -954,24 +1012,17 @@ export const make = Effect.gen(function* () {
       ),
     );
     // An import that names one of this machine's own homes relabels it rather than adding a copy.
-    const importedAccounts = new Map(
+    const importedSources = new Map(
       resolved
         .slice(resolved.length - imported.length)
-        .flatMap(({ provider, dir, account }) =>
-          account === undefined ? [] : [[provider + "\0" + dir, account] as const],
-        ),
+        .map((source) => [source.provider + "\0" + source.dir, source] as const),
     );
     const seen = new Set<string>();
     return resolved.flatMap((source): UsageDir[] => {
       const key = source.provider + "\0" + source.dir;
       if (seen.has(key)) return [];
       seen.add(key);
-      const account = importedAccounts.get(key) ?? source.account;
-      return [
-        account === undefined
-          ? { provider: source.provider, dir: source.dir }
-          : { ...source, account },
-      ];
+      return [importedSources.get(key) ?? source];
     });
   });
 
@@ -1250,6 +1301,7 @@ export const make = Effect.gen(function* () {
     provider: UsageProviderKind,
     requestedStartByte: number,
     knownArchiveFingerprint: string | null,
+    guardAppend = false,
   ): Effect.fn.Return<{ readonly records: readonly UsageRecord[]; readonly complete: boolean }> {
     const { path: filePath, size, mtimeMs, fileId } = file;
     const archive = filePath.endsWith(".jsonl.zst");
@@ -1291,7 +1343,14 @@ export const make = Effect.gen(function* () {
     const appendable =
       cached !== undefined &&
       (provider !== "codex" ||
-        (meta?.codexParserCurrent === true && cached.codexState?.providerState !== undefined));
+        (meta?.codexParserCurrent === true && cached.codexState?.providerState !== undefined)) &&
+      (archive ||
+        !guardAppend ||
+        (cached.cursorGuard !== undefined &&
+          cached.cursorGuard ===
+            (yield* Effect.promise(() =>
+              readTranscriptCursorGuard(filePath, requestedStartByte),
+            ))));
     const startByte = appendable ? requestedStartByte : 0;
     const parsed = yield* Effect.promise(() =>
       readTranscriptRecords(filePath, provider, {
@@ -1327,12 +1386,18 @@ export const make = Effect.gen(function* () {
       ...parsed.records,
     ]);
     const records = yield* resolveHistoricalTiers(parsedRecords);
+    const unchangedPrefix =
+      appendable && cached.records.every((record, index) => record === records[index]);
     const logicalSize = parsed.decodedSize ?? size;
     const nextByte = Math.min(logicalSize, Math.max(startByte, parsed.nextByte));
     const scanSkippedLines =
       (appendable ? (cached.scanSkippedLines ?? 0) : 0) + parsed.discardedLines;
     const reachedEnd = nextByte >= logicalSize && !parsed.discardingLine;
     const complete = reachedEnd && scanSkippedLines === 0;
+    const cursorGuard =
+      archive || (provider !== "codex" && provider !== "claude")
+        ? null
+        : yield* Effect.promise(() => readTranscriptCursorGuard(filePath, nextByte));
 
     // Written immediately: a later source can exhaust the response budget,
     // and the next request, including after a restart, must resume from this
@@ -1347,13 +1412,23 @@ export const make = Effect.gen(function* () {
         provider,
         records,
         ...(archiveFingerprint === null ? {} : { prefixFingerprint: archiveFingerprint }),
+        ...(cursorGuard === null ? {} : { cursorGuard }),
         ...(reachedEnd ? {} : { scanCursor: nextByte }),
         ...(scanSkippedLines === 0 ? {} : { scanSkippedLines }),
         ...(parsed.discardingLine ? { scanDiscardingLine: true } : {}),
         ...(parsed.codexState === undefined ? {} : { codexState: parsed.codexState }),
       },
-      { replaceRecords: !appendable || records !== parsedRecords },
+      { replaceRecords: !unchangedPrefix },
     );
+    if (guardAppend && unchangedPrefix && meta !== undefined) {
+      const revision = scanStore.meta(filePath);
+      if (revision !== undefined) {
+        historyAppends.set(revision, {
+          previousRevision: meta,
+          records: records.slice(cached.records.length),
+        });
+      }
+    }
     return { records, complete };
   });
 
@@ -1389,6 +1464,7 @@ export const make = Effect.gen(function* () {
     progress: UsageReadProgress | undefined,
     mode: "indexed" | "records" | "background",
     batched: boolean,
+    settleMs = 0,
   ) {
     if (input.sinceDay > input.untilDay) {
       return yield* new UsageReadError({
@@ -1598,6 +1674,24 @@ export const make = Effect.gen(function* () {
       });
     }
     const background = mode === "background";
+    const historyInputs: IndexInput[] = [];
+    const includeIndexedFile = (
+      filePath: string,
+      source: UsageSource["fingerprint"],
+    ): CachedFileMeta | undefined => {
+      const meta = scanStore.meta(filePath);
+      if (meta !== undefined) {
+        const append = historyAppends.get(meta);
+        historyInputs.push({
+          path: filePath,
+          source,
+          revision: meta,
+          ...(append === undefined ? {} : { append }),
+          load: () => scanStore.load(filePath)?.records ?? [],
+        });
+      }
+      return meta;
+    };
     const windowStartMs = background
       ? retentionCutoffMs
       : (hourlyWindow?.sinceTimeMs ?? DateTime.toEpochMillis(windowStart.value)) - MTIME_SLACK_MS;
@@ -1693,12 +1787,12 @@ export const make = Effect.gen(function* () {
     );
     const plannedSources = yield* Effect.forEach(
       activeDirs,
-      Effect.fnUntraced(function* ({ provider, dir }) {
+      Effect.fnUntraced(function* ({ provider, dir, machine = defaultMachineLabel }) {
         const volumeId = yield* Effect.promise(() => readDirectoryVolumeId(dir));
         const exists = yield* fileSystem
           .exists(dir)
           .pipe(Effect.catchCause(() => Effect.succeed(false)));
-        if (!exists) return { provider, dir, volumeId, exists: false as const };
+        if (!exists) return { provider, dir, machine, volumeId, exists: false as const };
 
         const coverageKey = `${provider}\u0000${dir}`;
         const coverage = scanStore.coverage(provider, dir);
@@ -1727,6 +1821,7 @@ export const make = Effect.gen(function* () {
         return {
           provider,
           dir,
+          machine,
           volumeId,
           exists: true as const,
           coverageKey,
@@ -1739,11 +1834,18 @@ export const make = Effect.gen(function* () {
     ).pipe(Effect.withSpan("UsageService.planTranscriptSources"));
 
     for (const source of plannedSources) {
-      const { provider, dir, volumeId } = source;
+      const { provider, dir, machine, volumeId } = source;
       const physicalId = yield* physicalSourceId(dir);
       const identity = physicalId === undefined ? {} : { physicalSourceId: physicalId };
+      const fingerprint = {
+        hostId,
+        ...(background ? { machine } : {}),
+        provider,
+        resolvedHomePath: dir,
+        volumeId,
+        ...identity,
+      };
       if (!source.exists) {
-        if (background) continue;
         const coverage = scanStore.coverage(provider, dir);
         const retainedFiles = [...scanStore.index()].flatMap(([filePath, meta]) => {
           if (meta.provider !== provider || !cacheEntryTouchesWindow(meta)) return [];
@@ -1755,12 +1857,24 @@ export const make = Effect.gen(function* () {
           ) {
             return [];
           }
+          if (background) {
+            includeIndexedFile(filePath, {
+              ...fingerprint,
+              volumeId: coverage?.volumeId ?? volumeId,
+            });
+            return [];
+          }
           const entry = scanStore.load(filePath);
           return entry === undefined ? [] : [[filePath, entry] as const];
         });
         const sessionIds = new Set<string>();
         let scannedFiles = 0;
         const retainedVolumeId = coverage?.volumeId ?? volumeId;
+        if (background) {
+          scannedFiles = historyInputs.filter(
+            (file) => file.source.resolvedHomePath === dir && file.source.provider === provider,
+          ).length;
+        }
         const quota = new QuotaCostAccumulator(
           provider === quotaProvider ? quotaIntervals : [],
           scanRates,
@@ -1798,12 +1912,13 @@ export const make = Effect.gen(function* () {
         sources.push({
           fingerprint: {
             hostId,
+            ...(background ? { machine } : {}),
             provider,
             resolvedHomePath: dir,
             volumeId: retainedVolumeId,
             ...identity,
           },
-          status: retainedFiles.length > 0 ? "partial" : "missing",
+          status: scannedFiles > 0 ? "partial" : "missing",
           scannedFiles,
           skippedFiles: 0,
           malformedRecords: retainedFiles.reduce(
@@ -1812,7 +1927,7 @@ export const make = Effect.gen(function* () {
           ),
           distinctSessions: sessionIds.size,
           message:
-            retainedFiles.length > 0
+            scannedFiles > 0
               ? "Usage is partial because the transcript directory is unavailable; retained cached transcripts are included."
               : provider === "chatgpt" || provider === "aistudio"
                 ? "Configured chat archive directory was not found on this environment."
@@ -1905,11 +2020,11 @@ export const make = Effect.gen(function* () {
           const resumePartial =
             cached !== undefined &&
             (provider !== "codex" || cached.codexParserCurrent === true) &&
-            cached.size === file.size &&
-            cached.mtimeMs === file.mtimeMs &&
             cached.provider === provider &&
             archiveMatches &&
-            cached.scanCursor !== undefined;
+            cached.scanCursor !== undefined &&
+            ((cached.size === file.size && cached.mtimeMs === file.mtimeMs) ||
+              (background && !archive && file.size > cached.size));
           const resumeByte = resumePartial ? cached!.scanCursor! : cached?.size;
           const cursorIsUsable =
             !warm &&
@@ -2011,6 +2126,8 @@ export const make = Effect.gen(function* () {
         });
       }
 
+      const selectedPaths = new Set(selection.files.map((file) => file.path));
+      const settled = (file: TranscriptFile) => startedAtMs - file.mtimeMs >= settleMs;
       let scannedFiles = 0;
       let skippedFiles = selection.deferredFiles;
       let incompleteFiles = 0;
@@ -2037,7 +2154,8 @@ export const make = Effect.gen(function* () {
       const supersededOriginals = new Set<string>();
       const duplicateArchives = new Set<string>();
       for (const file of selection.files) {
-        if (!file.path.endsWith(".jsonl.zst") || file.unavailable) continue;
+        if (!file.path.endsWith(".jsonl.zst") || file.unavailable || (background && !settled(file)))
+          continue;
         const original = file.path.slice(0, -4);
         if (presentPaths.has(original)) {
           duplicateArchives.add(file.path);
@@ -2070,8 +2188,15 @@ export const make = Effect.gen(function* () {
         }
       }
 
-      for (const file of selection.files) {
-        if (supersededOriginals.has(file.path) || duplicateArchives.has(file.path)) continue;
+      for (const file of background ? plannedFiles : selection.files) {
+        if (
+          supersededOriginals.has(file.path) ||
+          duplicateArchives.has(file.path) ||
+          (background &&
+            file.path.endsWith(".jsonl.zst") &&
+            presentPaths.has(file.path.slice(0, -4)))
+        )
+          continue;
         if (suppressedArchives.has(file.path)) {
           incompleteFiles += 1;
           continue;
@@ -2080,10 +2205,26 @@ export const make = Effect.gen(function* () {
         if (background) {
           if (file.unavailable) {
             unavailableFiles += 1;
-          } else if (!file.warm && !readRecords.has(file.path)) {
+          } else if (!file.warm && !settled(file)) {
+            incompleteFiles += 1;
+          } else if (!file.warm && !readRecords.has(file.path) && selectedPaths.has(file.path)) {
             transcriptIndexes.delete(file.path);
-            yield* readFileRecords(file, provider, file.startByte, file.archiveFingerprint);
+            const read = yield* readFileRecords(
+              file,
+              provider,
+              file.startByte,
+              file.archiveFingerprint,
+              true,
+            );
+            if (!read.complete && scanStore.meta(file.path)?.scanCursor === undefined)
+              incompleteFiles += 1;
           }
+          const indexedFile = includeIndexedFile(file.path, fingerprint);
+          if (indexedFile !== undefined) {
+            if (indexedFile.recordCount > 0) scannedFiles += 1;
+            if (indexedFile.scanCursor !== undefined) incompleteFiles += 1;
+          }
+          yield* Effect.yieldNow;
           continue;
         }
         if (file.unavailable) {
@@ -2354,7 +2495,7 @@ export const make = Effect.gen(function* () {
         });
       }
       sources.push({
-        fingerprint: { hostId, provider, resolvedHomePath: dir, volumeId, ...identity },
+        fingerprint,
         status:
           !scanCompleted || malformedRecords > 0
             ? "partial"
@@ -2371,7 +2512,7 @@ export const make = Effect.gen(function* () {
             : !listingComplete
               ? "Usage is partial because the transcript inventory exceeded its response budget."
               : incompleteFiles > 0
-                ? `Usage is partial while ${incompleteFiles} large transcript ${incompleteFiles === 1 ? "is" : "files are"} scanned in complete-line chunks.`
+                ? `Usage is partial while ${incompleteFiles} transcript ${incompleteFiles === 1 ? "is" : "files are"} indexed in complete-line chunks.`
                 : selection.deferredFiles > 0
                   ? `Usage is partial while the transcript cache warms; ${selection.deferredFiles} older or oversized transcript files were deferred.`
                   : unavailableFiles > 0
@@ -2458,10 +2599,14 @@ export const make = Effect.gen(function* () {
     const providerScans = yield* readProviderUsage({
       settings,
       windowStartMs,
-      inWindow: (timestamp) => {
-        const day = repeatedDayAt(timestamp);
-        return day >= input.sinceDay && day <= input.untilDay;
-      },
+      ...(background
+        ? {}
+        : {
+            inWindow: (timestamp: number) => {
+              const day = repeatedDayAt(timestamp);
+              return day >= input.sinceDay && day <= input.untilDay;
+            },
+          }),
       retentionCutoffMs,
       awaitRefresh: input.awaitRefresh === true,
       ...(additionalProviders === undefined ? {} : { providers: additionalProviders }),
@@ -2473,8 +2618,25 @@ export const make = Effect.gen(function* () {
         scan.provider !== (input.quotaProvider ?? "codex")
       )
         continue;
+      const fingerprint = {
+        hostId: scan.hostId ?? hostId,
+        ...(background ? { machine: scan.hostId ?? defaultMachineLabel } : {}),
+        provider: scan.provider,
+        resolvedHomePath: scan.dir,
+        volumeId: scan.volumeId ?? (yield* Effect.promise(() => readDirectoryVolumeId(scan.dir))),
+      };
       const sessions = new Set<string>();
-      for (const file of background ? [] : (scan.files ?? [])) {
+      for (const file of scan.files ?? []) {
+        if (background) {
+          historyInputs.push({
+            path: file.path,
+            source: fingerprint,
+            revision: file.records,
+            load: () =>
+              file.records.map((record) => ({ ...record, nativeSessionId: record.sessionId })),
+          });
+          continue;
+        }
         for (const record of file.records) {
           if (
             aggregator.add({ ...record, nativeSessionId: record.sessionId, sourcePath: scan.dir })
@@ -2483,12 +2645,7 @@ export const make = Effect.gen(function* () {
         }
       }
       sources.push({
-        fingerprint: {
-          hostId: scan.hostId ?? hostId,
-          provider: scan.provider,
-          resolvedHomePath: scan.dir,
-          volumeId: scan.volumeId ?? (yield* Effect.promise(() => readDirectoryVolumeId(scan.dir))),
-        },
+        fingerprint,
         status:
           scan.status === "failed" || scan.status === "partial"
             ? scan.status
@@ -2504,6 +2661,42 @@ export const make = Effect.gen(function* () {
         message: scan.message ?? null,
         ...(scan.refreshing === undefined ? {} : { refreshing: scan.refreshing }),
       });
+    }
+    const requests = yield* accessRequests(settings);
+    if (background) {
+      yield* historyIndex.update(
+        historyInputs.filter(
+          (input) =>
+            !dirs.some(
+              (dir) =>
+                dir.dir === input.source.resolvedHomePath && dir.provider === input.source.provider,
+            ) || scanStore.meta(input.path) !== undefined,
+        ),
+        indexRevision,
+        (record) => aggregator.price(applyCodexServiceTier(record, tiers, fastWindows)),
+        input.providers,
+      );
+      historySnapshot = {
+        files: historyIndex.snapshot,
+        sources:
+          input.providers === undefined
+            ? sources
+            : [
+                ...(historySnapshot?.sources ?? []).filter(
+                  (source) => !input.providers!.includes(source.fingerprint.provider),
+                ),
+                ...sources,
+              ],
+        dirs,
+        defaultAccount: defaultAccountLabel,
+        readAt: DateTime.formatIso(yield* DateTime.now),
+        pricing: scanPricing,
+        accessRequests: requests,
+        accessRevision: usageAccessRevision(settings),
+        priceOverrides: settings.usagePriceOverrides,
+        modelAliases: settings.usageModelAliases,
+        rates: scanRates,
+      };
     }
     const aggregated = aggregator.finish();
     const unlisted = [
@@ -2602,7 +2795,7 @@ export const make = Effect.gen(function* () {
             ),
           }),
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
-      accessRequests: yield* accessRequests(settings),
+      accessRequests: requests,
     } satisfies UsageSummary;
   });
 
@@ -2711,338 +2904,506 @@ export const make = Effect.gen(function* () {
     } satisfies UsageSummary;
   });
 
-  const readSummary: UsageSummaryReaderWithReportSnapshots = Effect.fn("UsageService.readSummary")(
-    function* (requested: UsageSummaryInput, rememberReport = false) {
-      const { modelFilter: requestedFilter, ...unfiltered } = requested;
-      const modelFilter = canonicalModelFilter(requestedFilter);
-      const input = modelFilter === undefined ? unfiltered : { ...unfiltered, modelFilter };
-      const startedAtMs = yield* Clock.currentTimeMillis;
-      let resolvedDirs: readonly UsageDir[] = [];
-      let progress: UsageReadProgress = {
-        sources: [],
-        pendingSources: [],
-        quotaCosts: [],
-        quotaHistory: undefined,
-        providerQuotaHistories: undefined,
-        aggregator: undefined,
-      };
-      let savedCosts: UsageQuotaCost[] = [];
-      const withSavedCosts = (summary: UsageSummary): UsageSummary => ({
-        ...summary,
-        quotaCosts:
-          input.quotaIntervals === undefined
-            ? undefined
-            : [
-                ...savedCosts,
-                ...(summary.quotaCosts ?? []).filter(
-                  (cost) =>
-                    !savedCosts.some(
-                      (saved) =>
-                        saved.intervalId === cost.intervalId &&
-                        JSON.stringify(saved.fingerprint) === JSON.stringify(cost.fingerprint),
-                    ),
-                ),
-              ],
-        quotaCostSnapshots: !isWholeQuotaWindow(input)
-          ? []
+  const readSummary = Effect.fn("UsageService.readSummary")(function* (
+    requested: UsageSummaryInput,
+  ) {
+    const { modelFilter: requestedFilter, ...unfiltered } = requested;
+    const modelFilter = canonicalModelFilter(requestedFilter);
+    const input = modelFilter === undefined ? unfiltered : { ...unfiltered, modelFilter };
+    const startedAtMs = yield* Clock.currentTimeMillis;
+    let resolvedDirs: readonly UsageDir[] = [];
+    let progress: UsageReadProgress = {
+      sources: [],
+      pendingSources: [],
+      quotaCosts: [],
+      quotaHistory: undefined,
+      providerQuotaHistories: undefined,
+      aggregator: undefined,
+    };
+    let savedCosts: UsageQuotaCost[] = [];
+    const withSavedCosts = (summary: UsageSummary): UsageSummary => ({
+      ...summary,
+      quotaCosts:
+        input.quotaIntervals === undefined
+          ? undefined
           : [
-              ...(summary.quotaCostSnapshots ?? []),
-              ...savedCosts.flatMap((cost) => {
-                const row = quotaCostLedger.find(
-                  (row) =>
-                    JSON.stringify(row.fingerprint) === JSON.stringify(cost.fingerprint) &&
-                    row.sinceTime ===
-                      input.quotaIntervals?.find((interval) => interval.id === cost.intervalId)
-                        ?.sinceTime &&
-                    row.untilTime ===
-                      input.quotaIntervals?.find((interval) => interval.id === cost.intervalId)
-                        ?.untilTime,
-                );
-                return row ? [{ ...row, intervalId: cost.intervalId }] : [];
-              }),
-            ],
-      });
-      return yield* Effect.gen(function* () {
-        const read = Effect.gen(function* () {
-          if (input.sinceDay > input.untilDay) {
-            return yield* new UsageReadError({
-              reason: "invalidWindow",
-              detail: `sinceDay '${input.sinceDay}' is after untilDay '${input.untilDay}'`,
-            });
-          }
-          if (input.quotaHistoryOnly) return yield* readSummaryUnlocked(input, undefined, progress);
-          yield* ensureCachedRates;
-          const context = yield* resolveReadContext();
-          resolvedDirs = context.dirs;
-          const permissions = Object.entries(context.settings.providerInstances).map(
-            ([id, instance]) => [
-              id,
-              instance.driver,
-              resolveProviderInstanceEnabled(instance),
-              instance.usageAccess,
-            ],
-          );
-          const key = encodeBatchKey([
-            permissions,
-            context.dirs,
-            repeatedAwareSummaryCacheKey(
-              input,
-              context.settings.usagePriceOverrides,
-              context.settings.usageModelAliases,
-            ),
-          ]);
-          const reportKey = rememberReport ? encodeBatchKey([key, context.dirs]) : undefined;
-          if (!input.refresh && reportKey !== undefined) {
-            const snapshot = reportSnapshots.get(reportKey, yield* Clock.currentTimeMillis);
-            if (snapshot !== undefined) return snapshot;
-          }
-          // Establish source identities before waiting for a scan so saved interval
-          // calculations remain usable when this request reaches its deadline.
-          const sources = yield* Effect.forEach(
-            context.dirs.filter(
-              ({ provider }) =>
-                (input.quotaIntervals === undefined ||
-                  provider === (input.quotaProvider ?? "codex")) &&
-                (input.providers === undefined || input.providers.includes(provider)),
-            ),
-            Effect.fnUntraced(function* ({ provider, dir }) {
-              const volumeId = yield* Effect.promise(() => readDirectoryVolumeId(dir));
-              const exists = yield* fileSystem.exists(dir).pipe(Effect.orElseSucceed(() => false));
-              return {
-                fingerprint: {
-                  hostId,
-                  provider,
-                  resolvedHomePath: dir,
-                  volumeId,
-                },
-                status: exists ? ("partial" as const) : ("missing" as const),
-                scannedFiles: 0,
-                skippedFiles: 0,
-                malformedRecords: 0,
-                distinctSessions: 0,
-                message: exists
-                  ? "Usage is partial because its response budget expired before this source finished."
-                  : "No transcript directory on this environment.",
-              };
-            }),
-            { concurrency: 8 },
-          );
-          progress.pendingSources.push(...sources);
-          if (!validQuotaIntervals(input.quotaIntervals ?? [], input.sinceDay, input.untilDay)) {
-            return yield* new UsageReadError({
-              reason: "invalidWindow",
-              detail:
-                "Quota intervals must be ordered, disjoint, and inside the scanned window with two days of padding.",
-            });
-          }
-          const intervals = input.quotaIntervals ?? [];
-          const saved = (isWholeQuotaWindow(input) ? sources : [])
-            .filter((source) => source.status !== "missing")
-            .flatMap((source) =>
-              intervals.flatMap((interval) => {
-                const row = quotaCostLedger.find(
-                  (row) =>
-                    JSON.stringify(row.fingerprint) === JSON.stringify(source.fingerprint) &&
-                    row.sinceTime === interval.sinceTime &&
-                    row.untilTime === interval.untilTime &&
-                    (Date.parse(row.resetsAt) <= startedAtMs ||
-                      quotaCostLedger.some(
-                        (next) =>
-                          JSON.stringify(next.fingerprint) === JSON.stringify(row.fingerprint) &&
-                          !/^(api-pace:|compare:|month:|codex-resets:)/.test(next.intervalId) &&
-                          Date.parse(next.sinceTime) >= Date.parse(row.untilTime),
-                      )),
-                );
-                return row ? [{ ...row, intervalId: interval.id, complete: true }] : [];
-              }),
-            );
-          savedCosts = saved;
-          if (
-            intervals.length > 0 &&
-            saved.length > 0 &&
-            saved.length ===
-              sources.filter((source) => source.status !== "missing").length * intervals.length
-          ) {
-            const history = yield* readSummaryUnlocked(
-              { ...input, quotaHistoryOnly: true },
-              undefined,
-            );
-            return {
-              ...history,
-              sources: sources.map((source) => ({
-                ...source,
-                status: source.status === "missing" ? ("missing" as const) : ("ok" as const),
-                message: null,
-              })),
-              quotaCosts: saved,
-              quotaCostSnapshots: saved,
-              pricing: pricing(),
-            };
-          }
-
-          if (!input.refresh) {
-            const cached = summaryCache.get(key, yield* Clock.currentTimeMillis);
-            if (cached !== undefined) return cached;
-          }
-          const selectedInput =
-            intervals.length === 0
-              ? input
-              : {
-                  ...input,
-                  quotaIntervals: intervals.filter(
-                    (interval) =>
-                      saved.filter((row) => row.intervalId === interval.id).length !==
-                      sources.filter((source) => source.status !== "missing").length,
+              ...savedCosts,
+              ...(summary.quotaCosts ?? []).filter(
+                (cost) =>
+                  !savedCosts.some(
+                    (saved) =>
+                      saved.intervalId === cost.intervalId &&
+                      JSON.stringify(saved.fingerprint) === JSON.stringify(cost.fingerprint),
                   ),
-                };
-          // Readers with different response deadlines share the same underlying scan.
-          const scanInput = { ...selectedInput, awaitRefresh: true, provisional: false };
-          const batchKey = encodeBatchKey([
-            usageReadBatchKey(scanInput),
-            permissions,
-            context.settings.usagePriceOverrides,
-            context.settings.usageModelAliases,
-            ratesRevision,
-            context.dirs,
-          ]);
-          let shared = inFlightSummaries.get(batchKey);
-          if (shared?.started) {
-            const active = mergeUsageReads(shared.inputs);
-            const covered =
-              active.sinceDay <= scanInput.sinceDay &&
-              active.untilDay >= scanInput.untilDay &&
-              (!scanInput.includeQuotaHistory ||
-                active.includeQuotaHistory === true ||
-                active.quotaIntervals !== undefined) &&
-              (scanInput.providers !== undefined ||
-                scanInput.quotaIntervals !== undefined ||
-                active.providers === undefined) &&
-              (active.providers === undefined ||
-                (scanInput.providers ?? [scanInput.quotaProvider ?? "codex"]).every((provider) =>
-                  active.providers!.includes(provider),
-                )) &&
-              (scanInput.quotaIntervals ?? []).every((interval) =>
-                active.quotaIntervals?.some(
-                  (candidate) => JSON.stringify(candidate) === JSON.stringify(interval),
-                ),
+              ),
+            ],
+      quotaCostSnapshots: !isWholeQuotaWindow(input)
+        ? []
+        : [
+            ...(summary.quotaCostSnapshots ?? []),
+            ...savedCosts.flatMap((cost) => {
+              const row = quotaCostLedger.find(
+                (row) =>
+                  JSON.stringify(row.fingerprint) === JSON.stringify(cost.fingerprint) &&
+                  row.sinceTime ===
+                    input.quotaIntervals?.find((interval) => interval.id === cost.intervalId)
+                      ?.sinceTime &&
+                  row.untilTime ===
+                    input.quotaIntervals?.find((interval) => interval.id === cost.intervalId)
+                      ?.untilTime,
               );
-            if (!covered) shared = undefined;
-          }
-          if (
-            shared &&
-            (input.quotaIntervals ?? []).some((interval) =>
-              shared!.inputs.some((other) =>
-                other.quotaIntervals?.some(
-                  (candidate) =>
-                    candidate.id === interval.id &&
-                    JSON.stringify(candidate) !== JSON.stringify(interval),
-                ),
-              ),
-            )
-          )
-            shared = undefined;
-          if (shared === undefined) {
-            const batch = {
-              inputs: [scanInput],
-              reportInputs: new Map(reportKey === undefined ? [] : [[reportKey, input]]),
-              started: false,
-              progress,
-              result: Deferred.makeUnsafe<Exit.Exit<UsageSummary, UsageReadError>>(),
-            };
-            inFlightSummaries.set(batchKey, batch);
-            shared = batch;
-            // Capture queued windows after acquiring the lock. They use one
-            // inventory, parse and priced index pass, including overlapping quotas.
-            yield* Effect.forkIn(
-              Effect.yieldNow.pipe(
-                Effect.andThen(
-                  scanSemaphore.withPermits(1)(
-                    Effect.gen(function* () {
-                      const queued = mergeUsageReads(batch.inputs);
-                      if (queued.includeQuotaHistory || queued.quotaIntervals !== undefined) {
-                        yield* readSummaryUnlocked(
-                          { ...queued, quotaHistoryOnly: true },
-                          undefined,
-                          batch.progress,
-                          true,
-                        );
-                      }
-                      yield* ensureLegacyScanCacheImported;
-                      batch.started = true;
-                      return yield* readSummaryUnlocked(
-                        mergeUsageReads(batch.inputs),
-                        context,
-                        batch.progress,
-                        true,
-                      ).pipe(Effect.ensuring(Effect.sync(() => scanStore.release())));
-                    }),
-                  ),
-                ),
-                // A report caller can time out while the shared scan is still running.
-                Effect.tap((summary) =>
-                  Clock.currentTimeMillis.pipe(
-                    Effect.map((now) => {
-                      for (const [key, input] of batch.reportInputs) {
-                        reportSnapshots.set(key, now, projectUsageRead(summary, input));
-                      }
-                    }),
-                  ),
-                ),
-                Effect.onExit((exit) =>
-                  Effect.sync(() => {
-                    if (inFlightSummaries.get(batchKey) === batch)
-                      inFlightSummaries.delete(batchKey);
-                  }).pipe(Effect.andThen(Deferred.succeed(batch.result, exit))),
-                ),
-              ),
-              serviceScope,
-              { startImmediately: true },
-            );
-          } else {
-            if (!shared.started) shared.inputs.push(scanInput);
-            if (reportKey !== undefined) shared.reportInputs.set(reportKey, input);
-            progress = shared.progress;
-          }
-          const exit = yield* Deferred.await(shared.result);
-          if (Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause);
-          const summary = withSavedCosts(projectUsageRead(exit.value, input));
-          if (
-            summary.sources.length > 0 &&
-            summary.sources.every((source) => source.status === "missing")
-          ) {
-            summaryCache.set(key, yield* Clock.currentTimeMillis, summary);
-          }
-          return summary;
-        });
-        if (input.awaitRefresh) return yield* read;
-        const result = yield* read.pipe(Effect.timeoutOption(MAX_USAGE_READ_DURATION_MS));
-        if (Option.isSome(result)) return result.value;
-        if (resolvedDirs.length === 0) {
+              return row ? [{ ...row, intervalId: cost.intervalId }] : [];
+            }),
+          ],
+    });
+    return yield* Effect.gen(function* () {
+      const read = Effect.gen(function* () {
+        if (input.sinceDay > input.untilDay) {
           return yield* new UsageReadError({
-            reason: "scanFailed",
-            detail: "Usage response budget expired before source coverage could be established.",
+            reason: "invalidWindow",
+            detail: `sinceDay '${input.sinceDay}' is after untilDay '${input.untilDay}'`,
           });
         }
-        return withSavedCosts(
-          projectUsageRead(
-            yield* partialSummaryAtDeadline(input, startedAtMs, resolvedDirs, progress),
-            input,
-          ),
+        if (input.quotaHistoryOnly) return yield* readSummaryUnlocked(input, undefined, progress);
+        yield* ensureCachedRates;
+        const context = yield* resolveReadContext();
+        resolvedDirs = context.dirs;
+        const permissions = Object.entries(context.settings.providerInstances).map(
+          ([id, instance]) => [
+            id,
+            instance.driver,
+            resolveProviderInstanceEnabled(instance),
+            instance.usageAccess,
+          ],
         );
-      });
-    },
-  );
+        const key = encodeBatchKey([
+          permissions,
+          context.dirs,
+          repeatedAwareSummaryCacheKey(
+            input,
+            context.settings.usagePriceOverrides,
+            context.settings.usageModelAliases,
+          ),
+        ]);
+        // Establish source identities before waiting for a scan so saved interval
+        // calculations remain usable when this request reaches its deadline.
+        const sources = yield* Effect.forEach(
+          context.dirs.filter(
+            ({ provider }) =>
+              (input.quotaIntervals === undefined ||
+                provider === (input.quotaProvider ?? "codex")) &&
+              (input.providers === undefined || input.providers.includes(provider)),
+          ),
+          Effect.fnUntraced(function* ({ provider, dir }) {
+            const volumeId = yield* Effect.promise(() => readDirectoryVolumeId(dir));
+            const exists = yield* fileSystem.exists(dir).pipe(Effect.orElseSucceed(() => false));
+            return {
+              fingerprint: {
+                hostId,
+                provider,
+                resolvedHomePath: dir,
+                volumeId,
+              },
+              status: exists ? ("partial" as const) : ("missing" as const),
+              scannedFiles: 0,
+              skippedFiles: 0,
+              malformedRecords: 0,
+              distinctSessions: 0,
+              message: exists
+                ? "Usage is partial because its response budget expired before this source finished."
+                : "No transcript directory on this environment.",
+            };
+          }),
+          { concurrency: 8 },
+        );
+        progress.pendingSources.push(...sources);
+        if (!validQuotaIntervals(input.quotaIntervals ?? [], input.sinceDay, input.untilDay)) {
+          return yield* new UsageReadError({
+            reason: "invalidWindow",
+            detail:
+              "Quota intervals must be ordered, disjoint, and inside the scanned window with two days of padding.",
+          });
+        }
+        const intervals = input.quotaIntervals ?? [];
+        const saved = (isWholeQuotaWindow(input) ? sources : [])
+          .filter((source) => source.status !== "missing")
+          .flatMap((source) =>
+            intervals.flatMap((interval) => {
+              const row = closedQuotaCost(source.fingerprint, interval, startedAtMs);
+              return row ? [{ ...row, intervalId: interval.id, complete: true }] : [];
+            }),
+          );
+        savedCosts = saved;
+        if (
+          intervals.length > 0 &&
+          saved.length > 0 &&
+          saved.length ===
+            sources.filter((source) => source.status !== "missing").length * intervals.length
+        ) {
+          const history = yield* readSummaryUnlocked(
+            { ...input, quotaHistoryOnly: true },
+            undefined,
+          );
+          return {
+            ...history,
+            sources: sources.map((source) => ({
+              ...source,
+              status: source.status === "missing" ? ("missing" as const) : ("ok" as const),
+              message: null,
+            })),
+            quotaCosts: saved,
+            quotaCostSnapshots: saved,
+            pricing: pricing(),
+          };
+        }
 
-  const readSummaryWithQuota: UsageSummaryReaderWithReportSnapshots = Effect.fn(
-    "UsageService.readSummaryWithQuota",
-  )(function* (
-    { includeAntigravityQuota, ...scanInput }: UsageSummaryInput,
-    rememberReport = false,
-  ) {
-    const summary = yield* readSummary(scanInput, rememberReport);
+        if (!input.refresh) {
+          const cached = summaryCache.get(key, yield* Clock.currentTimeMillis);
+          if (cached !== undefined) return cached;
+        }
+        const selectedInput =
+          intervals.length === 0
+            ? input
+            : {
+                ...input,
+                quotaIntervals: intervals.filter(
+                  (interval) =>
+                    saved.filter((row) => row.intervalId === interval.id).length !==
+                    sources.filter((source) => source.status !== "missing").length,
+                ),
+              };
+        // Readers with different response deadlines share the same underlying scan.
+        const scanInput = { ...selectedInput, awaitRefresh: true, provisional: false };
+        const batchKey = encodeBatchKey([
+          usageReadBatchKey(scanInput),
+          permissions,
+          context.settings.usagePriceOverrides,
+          context.settings.usageModelAliases,
+          ratesRevision,
+          context.dirs,
+        ]);
+        let shared = inFlightSummaries.get(batchKey);
+        if (shared?.started) {
+          const active = mergeUsageReads(shared.inputs);
+          const covered =
+            active.sinceDay <= scanInput.sinceDay &&
+            active.untilDay >= scanInput.untilDay &&
+            (!scanInput.includeQuotaHistory ||
+              active.includeQuotaHistory === true ||
+              active.quotaIntervals !== undefined) &&
+            (scanInput.providers !== undefined ||
+              scanInput.quotaIntervals !== undefined ||
+              active.providers === undefined) &&
+            (active.providers === undefined ||
+              (scanInput.providers ?? [scanInput.quotaProvider ?? "codex"]).every((provider) =>
+                active.providers!.includes(provider),
+              )) &&
+            (scanInput.quotaIntervals ?? []).every((interval) =>
+              active.quotaIntervals?.some(
+                (candidate) => JSON.stringify(candidate) === JSON.stringify(interval),
+              ),
+            );
+          if (!covered) shared = undefined;
+        }
+        if (
+          shared &&
+          (input.quotaIntervals ?? []).some((interval) =>
+            shared!.inputs.some((other) =>
+              other.quotaIntervals?.some(
+                (candidate) =>
+                  candidate.id === interval.id &&
+                  JSON.stringify(candidate) !== JSON.stringify(interval),
+              ),
+            ),
+          )
+        )
+          shared = undefined;
+        if (shared === undefined) {
+          const batch = {
+            inputs: [scanInput],
+            started: false,
+            progress,
+            result: Deferred.makeUnsafe<Exit.Exit<UsageSummary, UsageReadError>>(),
+          };
+          inFlightSummaries.set(batchKey, batch);
+          shared = batch;
+          // Capture queued windows after acquiring the lock. They use one
+          // inventory, parse and priced index pass, including overlapping quotas.
+          yield* Effect.forkIn(
+            Effect.yieldNow.pipe(
+              Effect.andThen(
+                scanSemaphore.withPermits(1)(
+                  Effect.gen(function* () {
+                    const queued = mergeUsageReads(batch.inputs);
+                    if (queued.includeQuotaHistory || queued.quotaIntervals !== undefined) {
+                      yield* readSummaryUnlocked(
+                        { ...queued, quotaHistoryOnly: true },
+                        undefined,
+                        batch.progress,
+                        true,
+                      );
+                    }
+                    yield* ensureLegacyScanCacheImported;
+                    batch.started = true;
+                    return yield* readSummaryUnlocked(
+                      mergeUsageReads(batch.inputs),
+                      context,
+                      batch.progress,
+                      true,
+                    ).pipe(Effect.ensuring(Effect.sync(() => scanStore.release())));
+                  }),
+                ),
+              ),
+              Effect.onExit((exit) =>
+                Effect.sync(() => {
+                  if (inFlightSummaries.get(batchKey) === batch) inFlightSummaries.delete(batchKey);
+                }).pipe(Effect.andThen(Deferred.succeed(batch.result, exit))),
+              ),
+            ),
+            serviceScope,
+            { startImmediately: true },
+          );
+        } else {
+          if (!shared.started) shared.inputs.push(scanInput);
+          progress = shared.progress;
+        }
+        const exit = yield* Deferred.await(shared.result);
+        if (Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause);
+        const summary = withSavedCosts(projectUsageRead(exit.value, input));
+        if (
+          summary.sources.length > 0 &&
+          summary.sources.every((source) => source.status === "missing")
+        ) {
+          summaryCache.set(key, yield* Clock.currentTimeMillis, summary);
+        }
+        return summary;
+      });
+      if (input.awaitRefresh) return yield* read;
+      const result = yield* read.pipe(Effect.timeoutOption(MAX_USAGE_READ_DURATION_MS));
+      if (Option.isSome(result)) return result.value;
+      if (resolvedDirs.length === 0) {
+        return yield* new UsageReadError({
+          reason: "scanFailed",
+          detail: "Usage response budget expired before source coverage could be established.",
+        });
+      }
+      return withSavedCosts(
+        projectUsageRead(
+          yield* partialSummaryAtDeadline(input, startedAtMs, resolvedDirs, progress),
+          input,
+        ),
+      );
+    });
+  });
+
+  const scanSummaryWithQuota = Effect.fn("UsageService.scanSummaryWithQuota")(function* ({
+    includeAntigravityQuota,
+    ...input
+  }: UsageSummaryInput) {
+    const summary: UsageSummary = yield* readSummary(input);
     return includeAntigravityQuota
       ? { ...summary, antigravityQuota: yield* readAntigravityQuota(true) }
       : summary;
+  });
+
+  const readHistoryIndex = Effect.fn("UsageService.readHistoryIndex")(function* (
+    input: UsageSummaryInput,
+    settings?: ServerSettingsValue,
+  ) {
+    if (input.sinceDay > input.untilDay) {
+      return yield* new UsageReadError({
+        reason: "invalidWindow",
+        detail: `sinceDay '${input.sinceDay}' is after untilDay '${input.untilDay}'`,
+      });
+    }
+    if (!validQuotaIntervals(input.quotaIntervals ?? [], input.sinceDay, input.untilDay)) {
+      return yield* new UsageReadError({
+        reason: "invalidWindow",
+        detail:
+          "Quota intervals must be ordered, disjoint, and inside the scanned window with two days of padding.",
+      });
+    }
+    const currentSettings = settings ?? (yield* readSettings);
+    const snapshot =
+      historySnapshot?.accessRevision === usageAccessRevision(currentSettings)
+        ? historySnapshot
+        : undefined;
+    const now = yield* Clock.currentTimeMillis;
+    const empty: UsageSummary = {
+      ...emptyUsageSummary(input),
+      readAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+      pricing: snapshot?.pricing ?? pricing(),
+    };
+    const quota =
+      input.includeQuotaHistory || input.quotaHistoryOnly || input.quotaIntervals !== undefined
+        ? yield* readSummaryAttempt(
+            { ...input, quotaHistoryOnly: true },
+            undefined,
+            undefined,
+            "background",
+            false,
+          )
+        : undefined;
+    if (quota === RESTART_READ) return empty;
+    if (input.quotaHistoryOnly) return { ...empty, ...quota };
+
+    const sinceTimeMs = input.sinceTime === undefined ? NaN : Date.parse(input.sinceTime);
+    const untilTimeMs = input.untilTime === undefined ? NaN : Date.parse(input.untilTime);
+    if (
+      input.resolution === "hour" &&
+      !(untilTimeMs > sinceTimeMs && untilTimeMs - sinceTimeMs <= MAX_HOURLY_WINDOW_MS)
+    ) {
+      return yield* new UsageReadError({
+        reason: "invalidWindow",
+        detail: "Hourly usage window must be greater than zero and at most 24 hours",
+      });
+    }
+
+    if (snapshot === undefined) return { ...empty, ...quota };
+    const contractVersion = input.clientContractVersion ?? USAGE_CONTRACT_VERSION;
+    const wants = (provider: UsageProviderKind) =>
+      (input.providers === undefined || input.providers.includes(provider)) &&
+      (contractVersion >= 8 || !["cursor", "antigravity", "pi"].includes(provider)) &&
+      (contractVersion >= 7 || (provider !== "chatgpt" && provider !== "aistudio")) &&
+      (contractVersion >= 6 || provider !== "opencode");
+    const aggregator = new UsageAggregator({
+      sinceDay: input.sinceDay,
+      untilDay: input.untilDay,
+      timeZone: input.timeZone,
+      resolution: input.resolution ?? "day",
+      ...(input.resolution === "hour" ? { sinceTimeMs, untilTimeMs } : {}),
+      ...(input.groupBy === undefined ? {} : { groupBy: input.groupBy }),
+      ...(input.providers === undefined ? {} : { providers: input.providers }),
+      ...(input.runIds === undefined ? {} : { runIds: input.runIds }),
+      ...(input.sessionIds === undefined ? {} : { sessionIds: input.sessionIds }),
+      ...(input.turnIds === undefined ? {} : { turnIds: input.turnIds }),
+      ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
+      rates: snapshot.rates,
+      modelAliases: resolveModelAliases(snapshot.modelAliases),
+      rateModel: (provider, model) => providerRateModels.get(provider)?.(model),
+      priceOverrides: createOverrideRateTable(snapshot.priceOverrides),
+    });
+    const window = aggregator.window();
+    const aliases = resolveModelAliases(snapshot.modelAliases);
+    const overrides = createOverrideRateTable(snapshot.priceOverrides);
+    const bySource = new Map<
+      string,
+      {
+        files: number;
+        sessions: Set<string>;
+        quota: QuotaCostAccumulator;
+      }
+    >();
+    const keyOf = (source: UsageSource["fingerprint"]) =>
+      `${source.provider}\0${source.resolvedHomePath}`;
+    const intervalProvider = input.quotaProvider ?? "codex";
+    let processed = 0;
+    for (const { index, source } of snapshot.files) {
+      if (index.latestMs < window.sinceTimeMs || !wants(source.provider)) continue;
+      const key = keyOf(source);
+      let rollup = bySource.get(key);
+      if (rollup === undefined) {
+        rollup = {
+          files: 0,
+          sessions: new Set(),
+          quota: new QuotaCostAccumulator(
+            source.provider === intervalProvider ? (input.quotaIntervals ?? []) : [],
+            snapshot.rates,
+            overrides,
+            intervalProvider,
+            aliases,
+          ),
+        };
+        bySource.set(key, rollup);
+      }
+      let contributed = false;
+      for (const group of index.groups) {
+        if (aggregator.addGroup(group)) {
+          contributed = true;
+          if (group.sessionId.length > 0) rollup.sessions.add(group.sessionId);
+          if (input.quotaIntervals !== undefined)
+            rollup.quota.addGroup(group, window.sinceTimeMs, window.untilTimeMs);
+        }
+        if (++processed % 512 === 0) yield* yieldBeforeCacheImport;
+      }
+      for (const priced of index.shared) {
+        if (aggregator.addPriced(priced)) {
+          contributed = true;
+          if (priced.record.sessionId.length > 0) rollup.sessions.add(priced.record.sessionId);
+          if (input.quotaIntervals !== undefined) rollup.quota.addPriced(priced);
+        }
+        if (++processed % 512 === 0) yield* yieldBeforeCacheImport;
+      }
+      if (contributed) rollup.files += 1;
+    }
+    const quotaCosts: UsageQuotaCost[] = [];
+    const sources = snapshot.sources.flatMap((source): UsageSource[] => {
+      const provider = source.fingerprint.provider;
+      if (!wants(provider)) return [];
+      const usage = bySource.get(keyOf(source.fingerprint));
+      const scannedFiles = usage?.files ?? 0;
+      if (source.fingerprint.provider === intervalProvider && input.quotaIntervals !== undefined) {
+        const saved = new Set<string>();
+        if (isWholeQuotaWindow(input) && source.status !== "missing") {
+          for (const interval of input.quotaIntervals) {
+            const row = closedQuotaCost(source.fingerprint, interval, now);
+            if (row === undefined) continue;
+            saved.add(interval.id);
+            quotaCosts.push({
+              ...row,
+              intervalId: interval.id,
+              complete: true,
+              fingerprint: source.fingerprint,
+            });
+          }
+        }
+        for (const { start: _start, end: _end, ...cost } of usage?.quota.rows ?? []) {
+          if (saved.has(cost.intervalId)) continue;
+          quotaCosts.push({
+            ...cost,
+            complete: source.status === "ok",
+            fingerprint: source.fingerprint,
+          });
+        }
+      }
+      return [
+        {
+          ...source,
+          scannedFiles,
+          distinctSessions: usage?.sessions.size ?? 0,
+          status:
+            source.status === "ok" &&
+            scannedFiles === 0 &&
+            (provider === "chatgpt" || provider === "aistudio")
+              ? "missing"
+              : source.status,
+        },
+      ];
+    });
+    const machines = new Map(
+      sources.map(({ fingerprint }) => [keyOf(fingerprint), fingerprint.machine]),
+    );
+    const buckets = labelBucketAccounts(
+      aggregator.finish().buckets,
+      snapshot.dirs,
+      snapshot.defaultAccount,
+    );
+    return {
+      ...empty,
+      ...quota,
+      readAt: snapshot.readAt,
+      pricing: snapshot.pricing,
+      buckets: buckets.map((bucket) => {
+        const machine = machines.get(`${bucket.provider}\0${bucket.sourcePath ?? ""}`);
+        return machine === undefined ? bucket : { ...bucket, machine };
+      }),
+      sources,
+      ...(snapshot.accessRequests === undefined ? {} : { accessRequests: snapshot.accessRequests }),
+      scanDurationMs: Math.max(0, (yield* Clock.currentTimeMillis) - now),
+      quotaCostSnapshots:
+        quota?.quotaCostSnapshots ?? (isWholeQuotaWindow(input) ? quotaCostLedger : []),
+      ...(input.quotaIntervals === undefined ? {} : { quotaCosts }),
+    } satisfies UsageSummary;
   });
 
   const readReport = Effect.fn("UsageService.readReport")(function* (input: UsageReportInput) {
@@ -3158,7 +3519,6 @@ export const make = Effect.gen(function* () {
 
     const settings = yield* readSettings;
     if (input.mode === "pricing") {
-      yield* ensureRates(input.refresh === true);
       const now = yield* DateTime.now;
       const summary: UsageSummary = {
         ...emptyUsageSummary(input),
@@ -3198,12 +3558,34 @@ export const make = Effect.gen(function* () {
               quotaIntervals: input.quotaIntervals,
             }),
     };
-    const summary = yield* readSummaryWithQuota(summaryInput, input.mode !== "quota");
+    const indexed = yield* readHistoryIndex(summaryInput, settings);
+    const summary = summaryInput.includeAntigravityQuota
+      ? { ...indexed, antigravityQuota: yield* readAntigravityQuota(true) }
+      : indexed;
     const report = projectUsageReport(
       summary,
       input,
-      makeUsageReportCalculation(summary.pricing, settings.usagePriceOverrides),
+      makeUsageReportCalculation(
+        summary.pricing,
+        historySnapshot?.priceOverrides ?? settings.usagePriceOverrides,
+      ),
     );
+    if (
+      report.coverage.status === "missing" &&
+      historySnapshot?.accessRevision !== usageAccessRevision(settings)
+    ) {
+      return {
+        ...report,
+        coverage: {
+          ...report.coverage,
+          status: "partial" as const,
+          providers: (report.coverage.providers ?? []).map((provider) => ({
+            ...provider,
+            status: "partial" as const,
+          })),
+        },
+      };
+    }
     if (report.mode !== "runs" || (report.runs.length === 0 && report.dailyRuns.length === 0))
       return report;
 
@@ -3264,6 +3646,7 @@ export const make = Effect.gen(function* () {
 
   const refreshHistory = Effect.fn("UsageService.refreshHistory")(function* (
     providers?: readonly UsageProviderKind[],
+    settleMs = 0,
   ) {
     yield* ensureCachedRates;
     const context = yield* resolveReadContext();
@@ -3281,12 +3664,26 @@ export const make = Effect.gen(function* () {
         undefined,
         "background",
         false,
+        settleMs,
       ).pipe(Effect.ensuring(Effect.sync(() => scanStore.release()))),
     );
   });
 
+  const readSummaryWithQuota = Effect.fn("UsageService.readSummaryWithQuota")(function* ({
+    includeAntigravityQuota,
+    ...input
+  }: UsageSummaryInput) {
+    if (includeRepeatedInput(input))
+      return yield* scanSummaryWithQuota({ ...input, includeAntigravityQuota });
+    const summary = yield* readHistoryIndex(input);
+    return includeAntigravityQuota
+      ? { ...summary, antigravityQuota: yield* readAntigravityQuota(true) }
+      : summary;
+  });
+
   return {
     refreshHistory,
+    scanSummary: scanSummaryWithQuota,
     readSummary: readSummaryWithQuota,
     readReport: readReport as UsageService["Service"]["readReport"],
     refreshRates,
@@ -3298,7 +3695,7 @@ export const layer = Layer.effect(
   Effect.tap(make, ({ refreshHistory }) =>
     forkParked(
       Effect.forever(
-        refreshHistory().pipe(
+        refreshHistory(undefined, 2000).pipe(
           Effect.catchCause(() => Effect.logWarning("Usage history refresh failed")),
           Effect.andThen(Effect.sleep(Duration.millis(SUMMARY_CACHE_TTL_MS))),
         ),

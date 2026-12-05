@@ -924,6 +924,33 @@ export async function readTranscriptPrefixFingerprint(
   }
 }
 
+/**
+ * A small identity guard around the start and saved cursor. Inode and size
+ * catch replacement and truncation; the guard catches in-place edits to either
+ * boundary without hashing the existing transcript on each append.
+ */
+export async function readTranscriptCursorGuard(
+  filePath: string,
+  offset: number,
+): Promise<string | null> {
+  if (offset <= 0) return null;
+  const size = Math.min(offset, 512);
+  try {
+    const file = await NodeFSP.open(filePath, "r");
+    try {
+      const first = Buffer.allocUnsafe(size);
+      const last = Buffer.allocUnsafe(size);
+      if ((await file.read(first, 0, size, 0)).bytesRead !== size) return null;
+      if ((await file.read(last, 0, size, offset - size)).bytesRead !== size) return null;
+      return NodeCrypto.createHash("sha256").update(first).update(last).digest("hex");
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
 export interface TranscriptAppendCursor {
   readonly offset: number;
   readonly prefixFingerprint: string;
