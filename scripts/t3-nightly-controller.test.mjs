@@ -151,6 +151,7 @@ async function scenario(kind) {
               "release.json",
               JSON.stringify({
                 commit: sha,
+                appVersion: job.environment?.APP_VERSION,
                 artifacts: [
                   {
                     path: "artifact.txt",
@@ -192,9 +193,7 @@ async function scenario(kind) {
           );
           NodeAssert.equal(
             args[3],
-            followsMain
-              ? git(["rev-parse", "refs/remotes/upstream/main"], cwd).text
-              : git(["rev-parse", tag], cwd).text,
+            git(["rev-parse", `refs/t3-sync/upstream/${tag}^{commit}`], cwd).text,
           );
           const message = git(["log", "-1", "--format=%B"], cwd).text;
           NodeAssert.equal(message.match(/Otis-Task:/g)?.length, 1);

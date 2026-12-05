@@ -320,6 +320,17 @@ describe("CLIProxyAPI built-in management API", () => {
     }),
   );
 
+  const antigravitySummary = {
+    buckets: [
+      {
+        bucketId: "gemini-weekly",
+        window: "weekly",
+        remainingFraction: 0.75,
+        resetTime: "2099-01-01T00:00:00Z",
+      },
+    ],
+  };
+
   it.effect("reads an Antigravity summary and keys the account by its Google ID", () =>
     Effect.gen(function* () {
       const test = fixture({

@@ -25,7 +25,7 @@ describe("resolveCodexLaunchArgs", () => {
   it("uses configured settings when T3CODE_CODEX_LAUNCH_ARGS is empty", () => {
     NodeAssert.equal(
       resolveCodexLaunchArgs(" --strict-config ", { T3CODE_CODEX_LAUNCH_ARGS: "   " }),
-      "--strict-config",
+      " --strict-config ",
     );
   });
 

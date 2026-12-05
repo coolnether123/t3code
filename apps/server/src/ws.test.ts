@@ -45,6 +45,7 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
   type OrchestrationProjectShell,
+  type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -199,11 +200,13 @@ import {
   hasCompatibleOrchestrationProtocol,
   isLegacyUsageProtocol,
   resolveAvailableEditorsForConfig,
+  resolveOpenDiscoveryForConfig,
   shouldUseBoundedThreadSnapshot,
   layerWsRpc,
   subscribeOrchestrationV2Shell,
   subscribeOrchestrationV2Thread,
   WS_RPC_SERVER_OPTIONS,
+  withLateConfigDiscovery,
 } from "./ws.ts";
 
 it("keeps the ticket-only usage connection restricted to its legacy read methods", () => {

@@ -1342,7 +1342,12 @@ export function acpMcpContext(
                   : [{ name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER, value: exposure }]),
               ],
             },
-            ...userServers,
+            ...new Map(
+              [...servers, ...acpUserMcpServers(sourceServers, resolveCommand)].map((server) => [
+                server.name,
+                server,
+              ]),
+            ).values(),
           ]
         : [],
     endpoint: session.endpoint,

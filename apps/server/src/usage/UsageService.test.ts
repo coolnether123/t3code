@@ -883,7 +883,7 @@ describe("UsageService", () => {
           assert.strictEqual(sources[0]?.scannedFiles, 2);
           assert.strictEqual(sources[0]?.distinctSessions, 2);
           const local = muse(
-            yield* service.readSummary({ ...window, timeZone: "America/Los_Angeles" }),
+            yield* service.scanSummary({ ...window, timeZone: "America/Los_Angeles" }),
           );
           assert.strictEqual(
             local.reduce((sum, b) => sum + b.records, 0),
@@ -891,7 +891,7 @@ describe("UsageService", () => {
           );
           assert.strictEqual(local[0]?.day, "2026-08-01");
           const hourly = muse(
-            yield* service.readSummary({
+            yield* service.scanSummary({
               ...window,
               resolution: "hour",
               sinceTime: "2026-08-01T00:00:00.000Z",
@@ -905,10 +905,10 @@ describe("UsageService", () => {
           const appended = encodeUnknownJsonString(entry("appended", "child"));
           const file = NodePath.join(child, "session.jsonl");
           yield* Effect.promise(() => NodeFSP.appendFile(file, appended.slice(0, -10)));
-          assert.deepStrictEqual(muse(yield* service.readSummary(window)), buckets);
+          assert.deepStrictEqual(muse(yield* service.scanSummary(window)), buckets);
           const restarted = yield* UsageService.make;
           yield* Effect.promise(() => NodeFSP.appendFile(file, appended.slice(-10) + "\n"));
-          const grown = muse(yield* restarted.readSummary(window));
+          const grown = muse(yield* restarted.scanSummary(window));
           assert.strictEqual(
             grown.reduce((sum, b) => sum + b.records, 0),
             4,
@@ -928,7 +928,7 @@ describe("UsageService", () => {
               },
             },
           });
-          const repriced = muse(yield* restarted.readSummary(window)).find(
+          const repriced = muse(yield* restarted.scanSummary(window)).find(
             (b) => b.model === "muse-unknown",
           );
           assert.strictEqual(repriced?.unpricedRecords, 0);

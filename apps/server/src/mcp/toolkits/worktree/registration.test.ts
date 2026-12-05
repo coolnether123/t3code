@@ -9,6 +9,7 @@ import { GitManager } from "../../../git/GitManager.ts";
 import { MilestoneHub } from "../../../milestones/MilestoneHub.ts";
 import { TaskFolders } from "../../../workspace/TaskFolders.ts";
 import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
+import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ChromeAutomation from "../../../browser/ChromeAutomation.ts";
 import * as ExternalLauncher from "../../../process/externalLauncher.ts";
@@ -79,6 +80,7 @@ const layerStubServices = Layer.mergeAll(
   Layer.mock(MilestoneHub)({}),
   Layer.mock(TaskFolders)({}),
   Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
+  Layer.mock(McpSignIn.McpSignIn)({}),
   Layer.mock(AssetSigner.AssetSigner)({}),
   Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
   Layer.mock(PullRequestService.PullRequestService)({ servesProject: () => Effect.succeed(false) }),

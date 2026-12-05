@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Hands a real file on disk to a real desktop browser.
 import * as NodeEvents from "node:events";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveWorkspaceFilePath } from "@t3tools/shared/path";
 
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts";
