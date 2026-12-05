@@ -5402,9 +5402,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               `;
             case "unread-steers":
               return sql`
-                SELECT item.thread_id FROM orchestration_v2_projection_turn_items AS item
-                JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
-                WHERE item.type = 'user_message' AND item.status = 'pending'
+                SELECT owner.thread_id FROM orchestration_v2_projection_threads AS owner
+                CROSS JOIN orchestration_v2_projection_turn_items AS item
+                  INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+                  ON item.thread_id = owner.thread_id
+                CROSS JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
+                WHERE owner.deleted_at IS NULL
+                  AND item.type = 'user_message' AND item.status = 'pending'
                   AND run.status IN ('completed', 'interrupted', 'failed', 'cancelled')
                   AND CASE WHEN json_valid(item.payload_json)
                     THEN json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')

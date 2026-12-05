@@ -158,6 +158,36 @@ describe("CodexAdapterV2 assistant message streaming", () => {
 });
 
 describe("CodexAdapterV2 runtime policy", () => {
+  it.effect("activates the existing Otis personality only for the ongoing Otis conversation", () =>
+    Effect.gen(function* () {
+      const input = {
+        nativeThreadId: "synthetic",
+        codexInput: [{ type: "text" as const, text: "hello" }],
+        runtimePolicy: {
+          runtimeMode: "approval-required" as const,
+          interactionMode: "default" as const,
+          cwd: null,
+        },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" },
+      };
+      const otis = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        ...input,
+        otisConversation: true,
+      });
+      const ordinary = yield* CodexAdapterV2.buildCodexTurnStartParams(input);
+      assert.include(
+        otis.collaborationMode?.settings.developer_instructions ?? "",
+        "activate_otis",
+      );
+      assert.notInclude(
+        ordinary.collaborationMode?.settings.developer_instructions ?? "",
+        "activate_otis",
+      );
+      assert.include(otis.additionalContext?.t3_code_otis?.value ?? "", "activate_otis");
+      assert.isUndefined(ordinary.additionalContext?.t3_code_otis);
+    }),
+  );
+
   it.effect("routes subscription-sharing subagents through T3 delegation", () =>
     Effect.gen(function* () {
       const build = (subscriptionSharing: boolean) =>
@@ -1044,7 +1074,7 @@ describe("CodexAdapterV2 process exit", () => {
           stderr: () => Sink.drain,
         }),
         {},
-        Effect.succeed(terminationError),
+        () => Effect.succeed(terminationError),
       );
       const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
         instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
@@ -3358,7 +3388,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           stderr: () => Sink.drain,
         }),
         {},
-        Effect.never,
+        () => Effect.never,
       );
 
       const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
@@ -8110,7 +8140,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     {
       name: "an image-only result becomes the reply",
       reply: null,
-      images: [{ savedPath: "/tmp/a.png" }],
+      images: [{ savedPath: "/tmp/a.png", fileId: "file-generated-image" }],
       expected: "![](</tmp/a.png>)",
     },
   ])("projects generated images: $name", ({ reply, images, expected }) =>
@@ -9266,7 +9296,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
     },
   );
-  it.effect("stops a completed run's background command without a client-supplied run", () => {
+  it.live("stops a completed run's background command without a client-supplied run", () => {
     const transcript = makeBackgroundStopTranscript(true);
     return Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -15789,14 +15819,20 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const second = yield* answerNext;
         yield* harness.firstTerminal;
 
+        // The fork's remembered prompt lists each file with its diff, so compare only the file lines.
+        const listedFiles = (prompt: string | undefined) =>
+          (prompt ?? "")
+            .split("\n")
+            .filter((line) => /^(ADD|UPDATE|DELETE) /.test(line))
+            .toSorted();
         assert.deepEqual(
           [first, second].map((request) => [
             request.nativeRequestRef?.nativeId,
-            approvalItem(harness.events, request)?.prompt,
+            listedFiles(approvalItem(harness.events, request)?.prompt),
           ]),
           [
-            ["patch-b", "update /w/b.ts"],
-            ["patch-a", "add /w/a.ts\nupdate /w/c.ts -> /w/d.ts\ndelete /w/e.ts"],
+            ["patch-b", ["UPDATE /w/b.ts"]],
+            ["patch-a", ["ADD /w/a.ts", "DELETE /w/e.ts", "UPDATE /w/c.ts -> /w/d.ts"]],
           ],
         );
         assert.deepEqual(
@@ -16106,7 +16142,16 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               reason,
             ],
             ["pnpm install\ncwd /w/app\nnetwork https example.com", reason],
-            [[...manyFiles.map((file) => `add ${file.path}`), "write /w"].join("\n"), reason],
+            [
+              [
+                "write /w",
+                "21 proposed file changes:",
+                ...manyFiles.map((file) => `ADD ${file.path}`),
+                ...manyFiles.flatMap((file, index) => ["", `Change ${index + 1} diff:`, file.diff]),
+                "",
+              ].join("\n"),
+              reason,
+            ],
             ["pnpm run build\ncwd /w/app", reason],
           ],
         );

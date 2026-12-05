@@ -1,3 +1,5 @@
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import { ContextMeter } from "./ContextMeter";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -12,7 +14,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon } from "lucide-react";
+import { CopyIcon, ChevronDownIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -26,6 +28,7 @@ import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { Badge } from "../ui/badge";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { toastManager } from "../ui/toast";
+import { MakeParent } from "../otis/sidebar/MakeParent";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
 import { threadEnvironment } from "../../state/threads";
@@ -44,10 +47,16 @@ import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
+import { useMultiChatTranscriptCopy } from "../MultiChatTranscriptLoader";
+import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { Button } from "../ui/button";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ChatHeaderProps {
+  contextWindow?: ContextWindowSnapshot | null;
+  contextProviderIsClaude?: boolean;
+  onToggleThreadPanel?: () => void;
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
@@ -73,6 +82,9 @@ function resolveRenameCommit(input: {
 }
 
 export const ChatHeader = memo(function ChatHeader({
+  contextWindow,
+  contextProviderIsClaude = false,
+  onToggleThreadPanel,
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
@@ -86,6 +98,17 @@ export const ChatHeader = memo(function ChatHeader({
   onOpenProjectSettings,
   onFindInThread,
 }: ChatHeaderProps) {
+  const fullChatCopy = useMultiChatTranscriptCopy();
+  const draftCopy = useCopyToClipboard({ target: namedClipboardTarget("chat draft") });
+  const copyChat = () => {
+    if (isServerThread)
+      void fullChatCopy.startCopy([scopeThreadRef(activeThreadEnvironmentId, activeThreadId)]);
+    else
+      draftCopy.copyToClipboard(
+        document.querySelector("[data-chat-transcript]")?.textContent ?? "",
+        undefined,
+      );
+  };
   const gt = useGT();
   const activeProjectName = activeProject?.isScratch ? gt`No project` : activeProject?.title;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
@@ -257,7 +280,7 @@ export const ChatHeader = memo(function ChatHeader({
     <div
       ref={breadcrumbContainerRef}
       className={cn(
-        "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
+        "@container/chat-header flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
         rightPanelOpen ? "pr-10" : "pr-24",
       )}
       onContextMenu={handleHeaderContextMenu}
@@ -411,7 +434,25 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      <Button variant="ghost" size="icon" aria-label={gt`Copy chat`} onClick={copyChat}>
+        <CopyIcon />
+      </Button>
+      {isServerThread &&
+        readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope) && (
+          <MakeParent
+            key={activeThreadId}
+            environmentId={activeThreadEnvironmentId}
+            threadId={activeThreadId}
+          />
+        )}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      {contextWindow && onToggleThreadPanel && (
+        <ContextMeter
+          usage={contextWindow}
+          claude={contextProviderIsClaude}
+          onOpen={onToggleThreadPanel}
+        />
+      )}
     </div>
   );
 });

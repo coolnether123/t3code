@@ -594,6 +594,22 @@ export async function deleteSelectedThreadEntries<
   return { deletedThreadKeys, firstFailure };
 }
 
+export function buildMultiSelectThreadContextMenuItems(input: {
+  count: number;
+  hasRunningThread: boolean;
+}): readonly ContextMenuItem<"copy" | "mark-unread" | "archive" | "delete">[] {
+  return [
+    { id: "copy", label: m(msg`Copy chats (${{ count: input.count }})`) },
+    { id: "mark-unread", label: m(msg`Mark unread (${{ count: input.count }})`) },
+    {
+      id: "archive",
+      label: m(msg`Archive (${{ count: input.count }})`),
+      disabled: input.hasRunningThread,
+    },
+    { id: "delete", label: m(msg`Delete (${{ count: input.count }})`), destructive: true },
+  ];
+}
+
 /**
  * `delegatedUnderParent` holds the tasks linked environments run for a thread
  * the sidebar lists, by thread key; they show under that thread, as subagents do.

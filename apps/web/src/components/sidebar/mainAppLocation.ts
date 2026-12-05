@@ -6,12 +6,23 @@ import { resolveThreadRouteTarget, type ThreadRouteTarget } from "../../threadRo
 
 /** Settings and Usage open as modals over the last main-app view. */
 export function isAppModalPage(pathname: string) {
-  return pathname === "/settings" || pathname.startsWith("/settings/") || pathname === "/usage";
+  return (
+    pathname === "/settings" ||
+    pathname.startsWith("/settings/") ||
+    pathname === "/usage" ||
+    pathname === "/usage-resets"
+  );
 }
 
 export function isSidebarUtilityPage(pathname: string) {
   return (
+    pathname === "/settings" ||
+    pathname.startsWith("/settings/") ||
     pathname.startsWith("/projects/") ||
+    pathname === "/usage" ||
+    pathname === "/usage-resets" ||
+    pathname === "/repeated-input" ||
+    pathname === "/codex" ||
     pathname === "/pull-requests" ||
     pathname === "/issues" ||
     pathname === "/workflows"

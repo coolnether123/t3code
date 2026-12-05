@@ -12614,5 +12614,143 @@
   "0ee67c40e79362f8": "Workspace folder missing",
   "2df76011417604dd": "This thread will continue in an empty folder. Its conversation stays here.",
   "9ed416604a3e6a5f": "The conversation stays with the thread. Files stay in their current folder.",
-  "6837963e9a802a65": "Current folder"
+  "6837963e9a802a65": "Current folder",
+  "f2bd584dd919eea1": "Skills & repeated input",
+  "ae718f151c87307e": "Interface",
+  "264b44508a3af0e7": "Agent interface",
+  "26a6d3cb3aaebeab": "Hide coding tools you don't use: branches, Git, pull requests, issues, repositories, project scripts and Open in editor. Turn this off to bring them back.",
+  "8c1e9eab4726fd83": "Plans",
+  "a93d0fa5e8c950b4": [["plan"], " runs out about ", ["time"], ", ", ["gap"], " before its reset."],
+  "625838703d9dada8": [
+    ["to"],
+    " will leave about ",
+    ["unused"],
+    "% unused when it resets ",
+    ["time"],
+    ". Move ",
+    ["from"],
+    " work to ",
+    ["to"],
+    " until then."
+  ],
+  "8423e1923d8eb8f4": "No plan has spare room this week.",
+  "dc2dba10a4ff852d": [["percent"], "% left"],
+  "58745aad3bed1f1f": "of the week",
+  "6a3cdae7292cad2d": ["Resets ", ["time"], " · in ", ["countdown"]],
+  "56a480500d13653e": ["Reset was due ", ["time"]],
+  "6b1220234ea7fdd9": ["Buys about ", ["hours"], " hours of work."],
+  "7f82a386b35d63ab": ["Runs out about ", ["time"], ", ", ["gap"], " before reset."],
+  "99016ff19c187aca": ["About ", ["unused"], "% will be unused at reset."],
+  "5cd494f9b329df9a": ["Out until ", ["time"], "."],
+  "7bbd2a8c79a625d6": [
+    "Last reading ",
+    ["time"],
+    ". Prediction paused until a new reading arrives."
+  ],
+  "9f4d8eee0c2c1d49": ["Not enough use since ", ["time"], " to predict."],
+  "728e748d557aa601": ["No readings for the ", ["plan"], " weekly limit yet."],
+  "99f02a9f9c627c2f": "Reading limits…",
+  "b1022ad03d46fadc": ["Prediction at the last 24 hours’ pace (", ["pace"], "% a day)."],
+  "0928c0b3c2ee661b": [
+    "Prediction at the pace since the reset ",
+    ["time"],
+    " (",
+    ["pace"],
+    "% a day)."
+  ],
+  "5d306d71877d35c6": "Refreshing readings, API costs and public resets…",
+  "b75cd217ad6be8c4": "Refresh did not finish. Check your connection and try again.",
+  "04c2895f54858707": "Codex monitor",
+  "75f3415878dc61e0": "Refresh Codex usage",
+  "56d3f4a265db57b9": "Refreshing…",
+  "6b07c63ae0cd7252": "Refresh",
+  "f358ba59500abd89": "Refresh checks saved readings, API costs and reset news.",
+  "e42c05f3955fb538": "Update this server to read quota history.",
+  "915c92ecde05b381": "Pending",
+  "54a8a70d7dd7fda1": "Learning",
+  "a48d1d23fbdcba34": [
+    "Observed cost is complete through ",
+    ["date"],
+    "; newer transcript usage is still being read."
+  ],
+  "1e3b57c196b851d8": [
+    "Remaining value is provisional, calibrated from ",
+    ["since"],
+    " to ",
+    ["until"],
+    ". Current-cycle calibration replaces it after enough measured usage."
+  ],
+  "de651b2711ea5888": [
+    ["points"],
+    " of 5 percentage points observed. The ",
+    ["percent"],
+    "% cycle total includes usage before monitoring and cannot price this shorter interval."
+  ],
+  "f98806ee64e3f475": ["Last complete calculation: ", ["date"], "."],
+  "4d5d23d68babb64e": [
+    "No reset observed since ",
+    ["date"],
+    ". New resets will appear here with the usage left beforehand."
+  ],
+  "4364419a0e970ff2": ["Usage window changed · ", ["percent"], "% left beforehand"],
+  "afae25ec872c9ba3": ["Usage returned · ", ["percent"], "% left beforehand"],
+  "8b0f4fd2fc72dc41": [["start"], " to ", ["end"]],
+  "998b92b424cfe574": [["cost"], " observed cost through ", ["date"], " · "],
+  "d169dfaad17c7da3": [["cost"], " observed cost · "],
+  "52ac906cd94a08a5": "Dollar estimate not established",
+  "59cb5a00dc388215": ["≈ ", ["value"], " unused"],
+  "4d0fd4438b48f742": ["Tracking and computers ", ["indicator"]],
+  "60bd79b45a5ab3a0": [
+    "Monitoring since ",
+    ["date"],
+    ". ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " reading"],
+        "other": [["count"], " readings"]
+      }
+    ],
+    ". Older history stays saved but is excluded after a day-long monitoring gap."
+  ],
+  "c8bba0b961454015": ["Selected: ", ["name"]],
+  "98ac25eaa88af567": ["Include ", ["name"]],
+  "e852052cfbb10d12": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " banked reset grant is"],
+        "other": [["count"], " banked reset grants are"]
+      }
+    ],
+    " excluded from period boundaries because redemption is account-specific."
+  ],
+  "f7d2b0548aa1f11c": ["Include ", ["name"], " in public reset estimates"],
+  "be767567f0b53731": ["Reset ", ["date"]],
+  "15166c1be00d83be": "Unavailable",
+  "dace4b2c1b85abff": ["From ", ["date"]],
+  "df9b7851acaca9a3": [" · ", ["count"], " usage rows"],
+  "1ddc747329a18315": [" · ", ["tokens"], " tokens"],
+  "794c799ae95f95cd": "Unpriced",
+  "ef791b90da3c8390": "Back to usage",
+  "dc16b3b1d3f87eee": "Reading Codex usage…",
+  "3fd9aaab63dc961d": "No saved quota observations yet. Start the background collector on a connected computer.",
+  "8c54652cff47ee7f": "API-equivalent value",
+  "0ea11e77692fcfec": "Used while monitored",
+  "aa1d0f7c44dcaa8c": "Remaining quota at API prices",
+  "3ee85ada4b6ff6fa": "Token-price estimate, not a bill or cash balance. Codex only.",
+  "49bf3fb8dd3bc94b": "Resets while monitored",
+  "9588b5fc439b9196": "The collector records every five minutes while the computer is awake and signed in. Public reset news is checked every five minutes while this page is open, without sending account or usage data.",
+  "8a20c8ca5e3c6ac5": "Quota source",
+  "01f9068564f4a49f": "Computers in dollar estimates",
+  "0becfed262c1a9e1": "Choose computers using the same Codex account. Percentages are never added across machines. Account identity and copied chats cannot be verified here.",
+  "20e709d707c821fa": "Estimated use between public resets",
+  "7a883e1af1cd0fbd": "Codex Resets",
+  "6fafc54cd616754a": "T3 backdates regular public reset announcements, then totals recorded Codex transcript usage between them at current API rates. No account or transcript data is sent to the source. Announcement and propagation times may differ, so these are API-equivalent estimates.",
+  "0d901a9cfcf632e5": "Reading public reset history…",
+  "c7ec165fd93597fb": "Codex Resets is unavailable. Saved quota observations still work normally.",
+  "92160aa522f50636": "The public history does not contain two regular resets yet.",
+  "553bde22ae3397aa": "Quota history & reset tracking"
 }

@@ -53,3 +53,7 @@ Create a separate Claude instance with its own config directory (e.g. `~/.claude
 | `ANTHROPIC_API_KEY`    | Explicitly empty                         |
 
 Add unlisted OpenRouter models via **Add custom model** in the instance settings. See the [OpenRouter Claude Code guide](https://openrouter.ai/docs/cookbook/coding-agents/claude-code-integration) or [Claude Code Router](https://github.com/musistudio/claude-code-router) for local router setup.
+
+If Claude stops after repeated usage-limit retries, T3 Code shows a usage-limit
+error. Wait for the limit to reset, then send the message again. If Claude recovers
+before stopping, a later failure keeps its own error message.

@@ -142,6 +142,11 @@ export class GitWorkflowService extends Context.Service<
     readonly removeWorktree: (
       input: VcsRemoveWorktreeInput,
     ) => Effect.Effect<void, GitCommandError>;
+    /** True only when every commit on the branch is already reachable from the project's HEAD. */
+    readonly isBranchMerged: (input: {
+      readonly cwd: string;
+      readonly branch: string;
+    }) => Effect.Effect<boolean, GitCommandError>;
     readonly pruneWorktrees: (input: {
       readonly cwd: string;
     }) => Effect.Effect<void, GitCommandError>;
@@ -544,6 +549,19 @@ export const make = Effect.gen(function* () {
     ),
     // A bare project has no work tree to resolve; the driver checks the worktree belongs to `cwd`.
     removeWorktree: git.removeWorktree,
+    isBranchMerged: Effect.fn("GitWorkflowService.isBranchMerged")((input) =>
+      ensureGitCommand("GitWorkflowService.isBranchMerged", input.cwd).pipe(
+        Effect.andThen(
+          git.execute({
+            operation: "GitWorkflowService.isBranchMerged",
+            cwd: input.cwd,
+            args: ["merge-base", "--is-ancestor", input.branch, "HEAD"],
+            allowNonZeroExit: true,
+          }),
+        ),
+        Effect.map((result) => result.exitCode === 0),
+      ),
+    ),
     pruneWorktrees: Effect.fn("GitWorkflowService.pruneWorktrees")(function (input) {
       return ensureGitCommand("GitWorkflowService.pruneWorktrees", input.cwd).pipe(
         Effect.andThen(git.pruneWorktrees(input)),

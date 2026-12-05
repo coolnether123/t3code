@@ -1,3 +1,4 @@
+import { SubagentBackend } from "./model.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import * as DateTime from "effect/DateTime";
@@ -562,6 +563,7 @@ export function missingWorkspacePath(message: string | null | undefined): string
 }
 
 export const OrchestrationV2AppThread = Schema.Struct({
+  subagentBackend: Schema.optional(SubagentBackend),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -1604,6 +1606,7 @@ export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpire
 export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
 
 export const OrchestrationV2ConversationMessage = Schema.Struct({
+  voiceDelegation: Schema.optional(Schema.Boolean),
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -2152,6 +2155,9 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("system_notice"),
+    activity: Schema.optional(
+      Schema.Struct({ kind: Schema.String, payload: Schema.optional(Schema.Unknown) }),
+    ),
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
@@ -2689,6 +2695,17 @@ export type OrchestrationV2ThreadShellSnapshot = typeof OrchestrationV2ThreadShe
 
 export const OrchestrationV2ShellSnapshot = Schema.Struct({
   ...OrchestrationV2ThreadShellSnapshot.fields,
+  voice: Schema.optionalKey(
+    Schema.Struct({
+      coverage: Schema.Literals(["complete", "unavailable"]),
+      count: Schema.Int,
+      openCalls: Schema.Array(Schema.Struct({ callId: Schema.String, threadId: Schema.String })),
+      activeSessions: Schema.Array(
+        Schema.Struct({ threadId: Schema.String, status: Schema.String }),
+      ),
+      observedAt: Schema.String,
+    }),
+  ),
   projects: Schema.Array(OrchestrationProjectShell),
   olderSettled: Schema.optionalKey(OrchestrationV2OlderSettledThreads),
 });
@@ -3064,6 +3081,9 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("system_notice"),
+    activity: Schema.optional(
+      Schema.Struct({ kind: Schema.String, payload: Schema.optional(Schema.Unknown) }),
+    ),
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
@@ -3448,6 +3468,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.create"),
+    subagentBackend: Schema.optional(SubagentBackend),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     threadId: ThreadId,
@@ -3617,6 +3638,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.metadata.update"),
+    subagentBackend: Schema.optional(SubagentBackend),
     commandId: CommandId,
     threadId: ThreadId,
     title: Schema.optional(TrimmedNonEmptyString),

@@ -382,9 +382,24 @@ export const mergeProviderSnapshot = (
   if (!previousProvider) {
     return nextProvider;
   }
+  const models = mergeProviderModels(nextProvider, previousProvider.models, nextProvider.models);
+  const useLastKnownCatalog =
+    nextProvider.enabled &&
+    nextProvider.installed &&
+    nextProvider.status === "error" &&
+    nextProvider.auth.status === "unknown" &&
+    nextProvider.models.every((model) => model.isCustom) &&
+    previousProvider.enabled &&
+    previousProvider.auth.status !== "unauthenticated" &&
+    models.some((model) => !model.isCustom);
+  const isPendingProbe =
+    nextProvider.enabled &&
+    !nextProvider.installed &&
+    nextProvider.status === "warning" &&
+    nextProvider.auth.status === "unknown" &&
+    models.some((model) => !model.isCustom);
   const savedAccount = carrySavedAntigravityAccount(previousProvider, nextProvider);
   const { message: _uncheckedMessage, ...nextWithoutMessage } = nextProvider;
-  const models = mergeProviderModels(nextProvider, previousProvider.models, nextProvider.models);
   // Folder catalogs were compared with the old machine catalog, so every folder rescans.
   const previousWorkspaceSnapshots = Equal.equals(models, previousProvider.models)
     ? previousProvider.workspaceSnapshots
@@ -423,13 +438,19 @@ export const mergeProviderSnapshot = (
     previousProvider.workspaceRescannedAt !== undefined
       ? { workspaceRescannedAt: previousProvider.workspaceRescannedAt }
       : {}),
-    ...(shouldRetainMissingOpenCodeMetadata(nextProvider)
+    ...(shouldRetainMissingOpenCodeMetadata(nextProvider) || useLastKnownCatalog || isPendingProbe
       ? {
           slashCommands:
             nextProvider.slashCommands.length === 0
               ? previousProvider.slashCommands
               : nextProvider.slashCommands,
           skills: nextProvider.skills.length === 0 ? previousProvider.skills : nextProvider.skills,
+        }
+      : {}),
+    ...(useLastKnownCatalog
+      ? {
+          status: "warning" as const,
+          message: `${nextProvider.displayName ?? nextProvider.driver} status check failed; showing the last known models.`,
         }
       : {}),
   };

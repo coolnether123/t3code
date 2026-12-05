@@ -22,6 +22,7 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import { isCallLinkedSession } from "../speech/callOperator.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
@@ -155,14 +156,37 @@ export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>)
   );
 
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
+  declare(
+    (params: P) =>
+      requireThreadCaller.pipe(
+        Effect.flatMap((scope) =>
+          isCallLinkedSession(scope.thread.threadId)
+            ? loadCaller().pipe(
+                Effect.tap(assertLiveCaller),
+                Effect.flatMap((caller) => withCallerScope(caller, handle(params))),
+              )
+            : handle(params),
+        ),
+      ),
+    undefined,
+  );
+
+const withCallerScope = <A, E, R>(caller: Caller, effect: Effect.Effect<A, E, R>) =>
+  caller.auxiliary && caller.caller && caller.scope.thread
+    ? effect.pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...caller.scope,
+          auxiliaryOwnerThreadId: caller.caller.id,
+        }),
+      )
+    : effect;
 
 export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
     (params: P) =>
       requireThreadCaller.pipe(
         Effect.andThen(writingCaller),
-        Effect.flatMap(() => handle(params)),
+        Effect.flatMap((caller) => withCallerScope(caller, handle(params))),
       ),
     undefined,
   );
@@ -437,6 +461,7 @@ const linksUnavailable = new OrchestratorMcpFailure({
 const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenFromOutsideClients,
   McpInvocationContext.hiddenWithoutBackgroundWait,
+  McpInvocationContext.hasThreadComputerCapability,
 ]);
 
 /**
@@ -457,10 +482,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     const tool = toolkit.tools[name];
     if (tool === undefined) continue;
     const remote = remoteCheckOf(declaration);
-    if (
-      remote === undefined &&
-      !THREAD_ONLY.has(Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen))
-    )
+    const enabledWhen = Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen);
+    if (remote === undefined && !THREAD_ONLY.has(enabledWhen))
       return yield* Effect.die(
         `${name} acts as its calling thread, so outside clients must not be offered it.`,
       );

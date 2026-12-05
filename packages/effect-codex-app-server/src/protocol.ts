@@ -39,9 +39,21 @@ export interface CodexAppServerIncomingRequest {
   readonly params?: unknown;
 }
 
+export interface CodexAppServerTerminationContext {
+  readonly code?: number;
+  readonly pid?: number;
+  readonly cause?: unknown;
+  readonly stderr?: string;
+  readonly stderrTruncated?: boolean;
+  readonly method?: string;
+  readonly requestId?: string;
+}
+
 export interface CodexAppServerPatchedProtocolOptions {
   readonly stdio: Stdio.Stdio;
-  readonly terminationError?: Effect.Effect<CodexError.CodexAppServerError>;
+  readonly terminationError?: (
+    context: CodexAppServerTerminationContext,
+  ) => Effect.Effect<CodexError.CodexAppServerError>;
   readonly logIncoming?: boolean;
   readonly logOutgoing?: boolean;
   // Test override; production uses MAX_INCOMING_MESSAGE_BYTES.
@@ -238,7 +250,12 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     ) =>
       options.terminationError === undefined
         ? Effect.succeed(fallback)
-        : options.terminationError.pipe(
+        : Effect.flatMap(Ref.get(pending), (requests) => {
+            const first = requests.entries().next().value;
+            return options.terminationError!(
+              first ? { requestId: first[0], method: first[1].method } : {},
+            );
+          }).pipe(
             Effect.timeoutOrElse({
               duration: EXIT_STATUS_GRACE,
               orElse: () => Effect.succeed(fallback),

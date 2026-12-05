@@ -220,6 +220,49 @@ describe("scoped default model selections", () => {
 });
 
 describe("instance-scoped model selection", () => {
+  it("marks models unavailable only for a failed desktop-backed Codex instance", () => {
+    const codex = provider({ instanceId: "codex", models: ["gpt-5.6-sol"] });
+    const failedCodex = {
+      ...codex,
+      status: "error" as const,
+      message: "Codex desktop daemon is not running on this Mac.",
+    };
+    const entry = {
+      ...deriveProviderInstanceEntries([failedCodex])[0]!,
+      useDesktopAppDaemon: true,
+    };
+    const options = getAppModelOptionsForInstance(settingsWithProviderInstances(), entry);
+
+    expect(options[0]).toMatchObject({
+      slug: "gpt-5.6-sol",
+      isUnavailable: true,
+    });
+
+    const regularCodex = deriveProviderInstanceEntries([failedCodex])[0]!;
+    expect(
+      getAppModelOptionsForInstance(settingsWithProviderInstances(), regularCodex)[0]
+        ?.isUnavailable,
+    ).toBeUndefined();
+  });
+
+  it("preserves server-provided legacy model metadata", () => {
+    const baseProvider = provider({
+      instanceId: "claudeAgent",
+      models: ["claude-opus-4-8"],
+    });
+    const providers = [
+      {
+        ...baseProvider,
+        models: [{ ...baseProvider.models[0]!, isLegacy: true }],
+      },
+    ];
+    const stock = deriveProviderInstanceEntries(providers)[0]!;
+
+    expect(getAppModelOptionsForInstance(settingsWithProviderInstances(), stock)[0]?.isLegacy).toBe(
+      true,
+    );
+  });
+
   it("keeps custom models on the provider instance that declared them", () => {
     const providers = [
       provider({
@@ -1505,22 +1548,25 @@ describe("composer fallback to another instance of the same driver", () => {
       },
     );
 
-    it("does not alias-expand the fallback instance's custom model", () => {
+    it.each([
+      ["gpt-5.4", "5.4"],
+      ["5.4", "gpt-5.4"],
+    ])("does not alias-expand %s to the fallback custom model %s", (savedModel, customModel) => {
       const { state, traits } = composerFor({
         providers: [
           { ...provider({ provider: codex, instanceId: "codex" }), enabled: false },
           {
             ...provider({ provider: codex, instanceId: "codex_team" }),
-            models: [reasoningModel("5.4", "reasoningEffort", { isCustom: true })],
+            models: [reasoningModel(customModel, "reasoningEffort", { isCustom: true })],
           },
         ],
-        customModels: { codex_team: ["5.4"] },
-        threadModelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.4", [
+        customModels: { codex_team: [customModel] },
+        threadModelSelection: createModelSelection(ProviderInstanceId.make("codex"), savedModel, [
           { id: "reasoningEffort", value: "xhigh" },
         ]),
       });
 
-      expect(state.selectedModel).toBe("5.4");
+      expect(state.selectedModel).toBe(customModel);
       expect(traits.modelOptionsForDispatch).toBeUndefined();
     });
 

@@ -40,6 +40,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import { vitePlusCommand } from "./check-changed-command.ts";
+import { checkFileBatches } from "./lib/check-file-batches.ts";
 
 const GiB = 1024 ** 3;
 
@@ -259,13 +260,17 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // macOS counts its file cache as used, so available memory there would
   // starve a large Mac. Elsewhere availableMemory() honors a cgroup limit.
   const platform = yield* HostProcess.Platform;
+  const batches = (files: ReadonlyArray<string>, maxFiles = Number.POSITIVE_INFINITY) =>
+    platform === "win32" ? checkFileBatches(files, 16_000, maxFiles) : [files];
   const concurrency = Option.getOrElse(
     yield* override("concurrency", input.concurrency, "CHECK_CHANGED_CONCURRENCY"),
     () =>
-      defaultConcurrency(
-        NodeOS.availableParallelism(),
-        platform === "darwin" ? NodeOS.totalmem() : process.availableMemory(),
-      ),
+      platform === "win32"
+        ? 1
+        : defaultConcurrency(
+            NodeOS.availableParallelism(),
+            platform === "darwin" ? NodeOS.totalmem() : process.availableMemory(),
+          ),
   );
   const timeoutSeconds = Option.getOrElse(
     yield* override("timeout", input.timeout, "CHECK_CHANGED_TIMEOUT"),
@@ -487,10 +492,19 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const steps: Array<Step<never>> = [
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
     ...(present.length > 0
-      ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]
+      ? batches(present).map((batch, index) =>
+          command(`format ${index + 1}`, [
+            "fmt",
+            "--check",
+            "--no-error-on-unmatched-pattern",
+            ...batch,
+          ]),
+        )
       : []),
     ...(code.length > 0
-      ? [command("lint", ["lint", "--no-error-on-unmatched-pattern", ...code])]
+      ? batches(code).map((batch, index) =>
+          command(`lint ${index + 1}`, ["lint", "--no-error-on-unmatched-pattern", ...batch]),
+        )
       : []),
     ...(runKnip ? [command("knip", ["run", "knip:check"])] : []),
     ...graphql.map((dir) =>
@@ -516,27 +530,25 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       : []),
     // From the repo root, the root vite.config.ts hands each file to its package's config.
     ...(vitestTests.length > 0
-      ? [
-          {
-            ...command(`test (${vitestTests.length} files)`, [
-              "test",
-              "run",
-              "--passWithNoTests",
-              ...vitestTests,
-            ]),
-            serial: true,
-          },
-        ]
+      ? batches(vitestTests, 40).map((batch, index) => ({
+          ...command(`test ${index + 1} (${batch.length} files)`, [
+            "test",
+            "run",
+            "--passWithNoTests",
+            ...batch,
+          ]),
+          serial: true,
+        }))
       : []),
     ...(nodeTests.length > 0
-      ? [
-          command(`node --test (${nodeTests.length} files)`, [
+      ? batches(nodeTests).map((batch, index) =>
+          command(`node --test ${index + 1} (${batch.length} files)`, [
             "exec",
             "node",
             "--test",
-            ...nodeTests,
+            ...batch,
           ]),
-        ]
+        )
       : []),
     ...(compilerApps.length > 0
       ? [

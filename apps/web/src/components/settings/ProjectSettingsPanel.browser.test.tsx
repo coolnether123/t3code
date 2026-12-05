@@ -26,7 +26,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render, type Screen } from "../../../test/render";
@@ -182,6 +182,10 @@ function deferred<T>() {
 }
 
 function setup() {
+  const drafts = useComposerDraftStore.getState();
+  onTestFinished(() => {
+    useComposerDraftStore.setState(drafts, true);
+  });
   vi.clearAllMocks();
   state.sessions.clear();
   for (const id of [primaryId, remoteId])
