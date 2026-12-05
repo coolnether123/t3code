@@ -1,5 +1,9 @@
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { useClosedViewStore } from "./closedViewStore";
@@ -41,6 +45,44 @@ async function reloadRightPanelStore() {
 }
 
 describe("rightPanelStore", () => {
+  it("keeps section tabs scoped by destination and restores a closed section beside existing tabs", async () => {
+    const store = useRightPanelStore.getState();
+    const project = scopeProjectRef(refA.environmentId, ProjectId.make("project-a"));
+    store.openFile(refA, "src/app.ts");
+    store.openSection(refA, project, "payables", "Payables");
+    store.openSection(refA, project, "payables", "Payables renamed");
+    const selected = selectActiveRightPanelSurface(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    )!;
+    expect(selected).toMatchObject({
+      kind: "section",
+      project,
+      sectionId: "payables",
+      title: "Payables renamed",
+    });
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces,
+    ).toHaveLength(2);
+    store.closeSurface(refA, selected.id);
+    expect(
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)?.kind,
+    ).toBe("file");
+    const closed = useClosedViewStore.getState().entries[0]!;
+    await reopenClosedView(closed, {
+      workspaceAvailable: true,
+      openPreview: () => {
+        throw new Error("Section tabs do not open browser sessions");
+      },
+    });
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual(
+      selected,
+    );
+    await reloadRightPanelStore();
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual(
+      selected,
+    );
+  });
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {
     const store = useRightPanelStore.getState();
     const unhost = hostRightPanel(refB, refA);
@@ -51,6 +93,13 @@ describe("rightPanelStore", () => {
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB).surfaces,
     ).toEqual([]);
+    store.openAgentBrowser(refB, "agent-lease:side-chat:page");
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      id: "agent-browser:agent-lease:side-chat:page",
+      kind: "agent-browser",
+      resourceId: "agent-lease:side-chat:page",
+      threadRef: refB,
+    });
     unhost();
     store.openFile(refB, "src/app.ts");
     expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refB)?.id).toBe(
@@ -1440,6 +1489,19 @@ describe("rightPanelStore", () => {
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA),
     ).toMatchObject({ isOpen: true, activeSurfaceId: "diff" });
+
+    store.openAgentBrowser(refA, "agent-lease:lease-a:page-a");
+    store.reconcileBrowserSurfaces(refA, []);
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA),
+    ).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: "agent-browser:agent-lease:lease-a:page-a",
+      surfaces: [
+        { kind: "diff" },
+        { kind: "agent-browser", resourceId: "agent-lease:lease-a:page-a" },
+      ],
+    });
   });
 
   it("moves a surface to a new index and keeps it there through browser reconciliation", () => {

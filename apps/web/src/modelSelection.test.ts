@@ -151,12 +151,12 @@ describe("scoped default model selections", () => {
         ...DEFAULT_SERVER_SETTINGS,
         providerModelPreferences: {
           [ProviderInstanceId.make("codex")]: {
-            hiddenModels: ["gpt-6-astra"],
+            hiddenModels: ["gpt-6-luna"],
             modelOrder: [],
           },
         },
       },
-      providers: [provider({ instanceId: "codex", models: ["gpt-6-astra", "gpt-6-sol"] })],
+      providers: [provider({ instanceId: "codex", models: ["gpt-6-luna", "gpt-6-sol"] })],
     };
     const inherited = { ...configured, settings: DEFAULT_SERVER_SETTINGS };
     expect(defaultModelSelectionsAreMixed(DEFAULT_CLIENT_SETTINGS, [configured, inherited])).toBe(
@@ -220,6 +220,49 @@ describe("scoped default model selections", () => {
 });
 
 describe("instance-scoped model selection", () => {
+  it("marks models unavailable only for a failed desktop-backed Codex instance", () => {
+    const codex = provider({ instanceId: "codex", models: ["gpt-5.6-sol"] });
+    const failedCodex = {
+      ...codex,
+      status: "error" as const,
+      message: "Codex desktop daemon is not running on this Mac.",
+    };
+    const entry = {
+      ...deriveProviderInstanceEntries([failedCodex])[0]!,
+      useDesktopAppDaemon: true,
+    };
+    const options = getAppModelOptionsForInstance(settingsWithProviderInstances(), entry);
+
+    expect(options[0]).toMatchObject({
+      slug: "gpt-5.6-sol",
+      isUnavailable: true,
+    });
+
+    const regularCodex = deriveProviderInstanceEntries([failedCodex])[0]!;
+    expect(
+      getAppModelOptionsForInstance(settingsWithProviderInstances(), regularCodex)[0]
+        ?.isUnavailable,
+    ).toBeUndefined();
+  });
+
+  it("preserves server-provided legacy model metadata", () => {
+    const baseProvider = provider({
+      instanceId: "claudeAgent",
+      models: ["claude-opus-4-8"],
+    });
+    const providers = [
+      {
+        ...baseProvider,
+        models: [{ ...baseProvider.models[0]!, isLegacy: true }],
+      },
+    ];
+    const stock = deriveProviderInstanceEntries(providers)[0]!;
+
+    expect(getAppModelOptionsForInstance(settingsWithProviderInstances(), stock)[0]?.isLegacy).toBe(
+      true,
+    );
+  });
+
   it("keeps custom models on the provider instance that declared them", () => {
     const providers = [
       provider({
@@ -1027,7 +1070,7 @@ describe("instance-scoped model selection", () => {
     );
   });
   it("falls back to the text generation default, not the chat default, for a removed model", () => {
-    const codex = provider({ instanceId: "codex", models: ["gpt-6-astra", "gpt-6-luna"] });
+    const codex = provider({ instanceId: "codex", models: ["gpt-6-astra", "gpt-6.2-sol"] });
     const providers = [
       { ...codex, models: codex.models.map((m, i) => (i === 0 ? { ...m, isDefault: true } : m)) },
     ];

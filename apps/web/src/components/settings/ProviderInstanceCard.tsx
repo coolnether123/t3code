@@ -69,6 +69,7 @@ import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { PROVIDER_PRESENTATION } from "../usage/usageProviders";
 import { UsageAccessReads } from "../usage/UsageAccessReads";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
+import { ProviderContinuationSettings } from "./ProviderContinuationSettings";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
@@ -1493,6 +1494,18 @@ export function ProviderInstanceCard({
               ))}
             </div>
           ) : null}
+        </SettingsSection>
+      ) : null}
+
+      {environmentId !== undefined && instance.driver === "codex" ? (
+        <SettingsSection title={gt`Chat continuation`}>
+          <ProviderContinuationSettings
+            environmentId={environmentId}
+            instanceId={instanceId}
+            instance={instance}
+            disabled={readOnly || !canWriteSettings}
+            onUpdate={onUpdate}
+          />
         </SettingsSection>
       ) : null}
 

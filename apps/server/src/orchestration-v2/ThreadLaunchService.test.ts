@@ -220,6 +220,7 @@ function makeHarness(options: HarnessOptions = {}) {
       isGitRepository: options.isGitRepository ?? (() => Effect.succeed(true)),
     }),
     Layer.succeed(ProjectService.ProjectService, {
+      ensureSection: () => Effect.die("unused"),
       create: () => Effect.die("unused"),
       bootstrap: () => Effect.die("unused"),
       update: () => Effect.die("unused"),
@@ -1018,7 +1019,7 @@ it.effect("arms durable title generation after accepting the first message", () 
         kind: { type: "initial", messageId: MessageId.make("Generate my title:id") },
       });
       const generated = yield* threads.getThreadProjection(launched.threadId);
-      assert.equal(generated.thread.title, "Generated title");
+      assert.match(generated.thread.title, /^\d{1,2}\/\d{1,2} Generated title$/u);
       assert.deepEqual(
         harness.generateThreadTitle.mock.calls[0]?.[0]?.modelSelection,
         DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
@@ -1041,10 +1042,10 @@ it.effect("arms durable title generation after accepting the first message", () 
         kind: { type: "regenerate" },
       });
       const regenerated = yield* threads.getThreadProjection(launched.threadId);
-      assert.equal(regenerated.thread.title, "Regenerated title");
+      assert.match(regenerated.thread.title, /^\d{1,2}\/\d{1,2} Regenerated title$/u);
       assert.equal(
         harness.generateThreadTitle.mock.calls[1]?.[0]?.previousTitle,
-        "Generated title",
+        generated.thread.title,
       );
 
       yield* threads.dispatch({
@@ -1052,6 +1053,7 @@ it.effect("arms durable title generation after accepting the first message", () 
         commandId: CommandId.make("command:title-generation:user-rename"),
         threadId: launched.threadId,
         title: "Keep my title",
+        renameTitle: true,
       });
       const renamed = yield* threads.getThreadProjection(launched.threadId);
       yield* TestClock.adjust(Duration.seconds(1));
@@ -2342,6 +2344,69 @@ it.effect.each(["failed", "interrupted"] as const)(
     }).pipe(Effect.provide(harness.layer));
   },
 );
+
+it.effect("keeps launch parent identity on retries and refuses reparenting before sending", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const parent = yield* launches.launch(
+      launchInput({ command: "parent:create", thread: "thread:parent" }),
+    );
+    const input = {
+      ...launchInput({ command: "child:create", thread: "thread:child" }),
+      parentThreadId: parent.threadId,
+      projectId: otherProjectId,
+    };
+    const child = yield* launches.launch(input);
+    const retry = yield* launches.launch(input);
+    assert.isTrue(retry.resumed);
+    assert.deepEqual(retry.projection.thread.lineage, {
+      parentThreadId: parent.threadId,
+      relationshipToParent: "child",
+      rootThreadId: parent.threadId,
+    });
+    const { parentThreadId: _parentThreadId, ...withoutParent } = input;
+    const rejected = yield* launches
+      .launch({
+        ...withoutParent,
+        initialMessage: { text: "Do not send after losing parent context", attachments: [] },
+      })
+      .pipe(Effect.flip);
+    assert.equal(rejected._tag, "ThreadLaunchError");
+    assert.deepEqual((yield* threads.getThreadProjection(child.threadId)).messages, []);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("reconciles the committed parent before concurrent launches can send", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const parents = yield* Effect.forEach(["a", "b"], (name) =>
+      launches.launch(
+        launchInput({ command: `race-parent:${name}`, thread: `race-parent:${name}` }),
+      ),
+    );
+    const childId = ThreadId.make("race-child");
+    const results = yield* Effect.forEach(
+      parents,
+      (parent) =>
+        launches
+          .launch({
+            ...launchInput({ command: "race-create", thread: childId, message: parent.threadId }),
+            parentThreadId: parent.threadId,
+          })
+          .pipe(Effect.result),
+      { concurrency: "unbounded" },
+    );
+    assert.equal(results.filter(Result.isSuccess).length, 1);
+    assert.equal(results.filter(Result.isFailure).length, 1);
+    const child = yield* threads.getThreadProjection(childId);
+    assert.equal(child.messages.length, 1);
+    assert.equal(child.messages[0]?.text, child.thread.lineage.parentThreadId);
+  }).pipe(Effect.provide(harness.layer));
+});
 
 it.effect("replays a server-allocated launch", () =>
   Effect.gen(function* () {

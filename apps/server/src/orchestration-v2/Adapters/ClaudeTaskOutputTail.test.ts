@@ -22,6 +22,31 @@ const makeTaskFile = Effect.gen(function* () {
 
 // TestClock cannot interleave with real filesystem I/O; tests that wait on a poll use the live clock.
 describe("tailClaudeTaskOutput", () => {
+  it.effect("uses the supplied user id and disables file tailing without one", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      assert.equal(
+        claudeTaskOutputRoot({ CLAUDE_CODE_TMPDIR: "task-temp" }, path, 501),
+        path.resolve("task-temp", "claude-501"),
+      );
+      const cwd = path.resolve("project");
+      assert.equal(
+        claudeTaskOutputRoot({ CLAUDE_CODE_TMPDIR: "task-temp" }, path, 501, cwd, "darwin"),
+        path.resolve(cwd, "task-temp", "claude-501"),
+      );
+      assert.equal(
+        claudeTaskOutputRoot({ TMPDIR: "launchd-temp" }, path, 501, cwd, "darwin"),
+        path.resolve("/tmp", "claude-501"),
+      );
+      assert.equal(
+        claudeTaskOutputRoot({ TMPDIR: "linux-temp" }, path, 501, cwd, "linux"),
+        path.resolve(cwd, "linux-temp", "claude-501"),
+      );
+      assert.isUndefined(
+        claudeTaskOutputRoot({ CLAUDE_CODE_TMPDIR: "task-temp" }, path, undefined),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
   it.live("follows a file that appears after the task starts, across split characters", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -140,7 +165,7 @@ describe("claudeTaskOutputRoot", () => {
           environment: Record<string, string>,
           platform: NodeJS.Platform,
           cwd: string | null = null,
-        ) => claudeTaskOutputRoot(environment, path, cwd, platform);
+        ) => claudeTaskOutputRoot(environment, path, process.getuid?.(), cwd, platform);
         assert.equal(root({ TMPDIR: "/var/folders/x/T/" }, "linux"), `/var/folders/x/T/${user}`);
         assert.equal(root({ TMP: "/tmp/user/1000" }, "linux"), `/tmp/user/1000/${user}`);
         assert.equal(root({}, "linux"), `/tmp/${user}`);

@@ -76,6 +76,8 @@ import { cancelledBeforeStart, latestRestartContinuation } from "./RestartBackgr
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { resolveContinuationRoute } from "../provider/continuationRoute.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -486,6 +488,7 @@ export interface ThreadManagementServiceShape {
     Orchestrator.OrchestratorV2Error
   >;
   readonly getThreadShell: Orchestrator.OrchestratorV2["Service"]["getThreadShell"];
+  readonly getAuxiliaryOwner: ProviderSessionManager.ProviderSessionManagerV2["Service"]["getAuxiliaryOwner"];
   readonly listAppOwnedChildThreadIds: Orchestrator.OrchestratorV2["Service"]["listAppOwnedChildThreadIds"];
   readonly getThreadLinkMetadata: Orchestrator.OrchestratorV2["Service"]["getThreadLinkMetadata"];
   readonly getThreadTitles: Orchestrator.OrchestratorV2["Service"]["getThreadTitles"];
@@ -642,6 +645,7 @@ const make = Effect.gen(function* () {
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+  const projects = yield* Effect.serviceOption(ProjectService.ProjectService);
   const worktreeRestore = yield* ThreadWorktreeRestore;
 
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
@@ -838,11 +842,89 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const dispatch: ThreadManagementServiceShape["dispatch"] = (command) =>
-    ensureCommandTranscripts(command).pipe(
-      Effect.andThen(assertDispatchTargetEnabled(command)),
-      Effect.andThen(orchestrator.dispatch(command)),
-    );
+  const dispatch: ThreadManagementServiceShape["dispatch"] = Effect.fn(
+    "ThreadManagementService.dispatch",
+  )(function* (command) {
+    let routed = command;
+    if (
+      command.type === "thread.create" &&
+      command.clientName !== undefined &&
+      command.sectionId === undefined &&
+      command.modelSelection.instanceId !== "codex-jared" &&
+      !(yield* hasReceipt(command.commandId))
+    ) {
+      yield* assertDispatchTargetEnabled(command);
+      if (Option.isNone(projects)) {
+        return yield* new Orchestrator.OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Client section filing is unavailable.",
+        });
+      }
+      const section = yield* projects.value
+        .ensureSection({
+          commandId: CommandId.make(`${command.commandId}:client-section`),
+          projectId: command.projectId,
+          name: command.clientName,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new Orchestrator.OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause,
+              }),
+          ),
+        );
+      routed = { ...command, sectionId: section.id };
+    }
+    if (
+      command.type === "message.dispatch" &&
+      command.dispatchMode.type !== "start_guarded_continuation" &&
+      !(yield* hasReceipt(command.commandId))
+    ) {
+      const projection = yield* orchestrator.getThreadRecords(command.threadId, []);
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(
+          (cause) =>
+            new Orchestrator.OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause,
+            }),
+        ),
+      );
+      const modelSelection = yield* Effect.try({
+        try: () =>
+          resolveContinuationRoute(
+            settings.providerInstances,
+            command.modelSelection ?? projection.thread.modelSelection,
+          ),
+        catch: (cause) =>
+          new Orchestrator.OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause,
+          }),
+      });
+      if (
+        modelSelection.instanceId !==
+        (command.modelSelection ?? projection.thread.modelSelection).instanceId
+      )
+        routed = { ...command, modelSelection };
+    }
+    if (
+      routed.type === "message.dispatch" &&
+      routed.dispatchMode.type === "start_guarded_continuation" &&
+      (yield* hasReceipt(routed.commandId))
+    ) {
+      return yield* orchestrator.dispatch(routed);
+    }
+    yield* ensureCommandTranscripts(routed);
+    yield* assertDispatchTargetEnabled(routed);
+    return yield* orchestrator.dispatch(routed);
+  });
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
     input,
@@ -2017,6 +2099,7 @@ const make = Effect.gen(function* () {
     listOlderSettledThreads: orchestrator.listOlderSettledThreads,
     readShellSnapshot: orchestrator.readShellSnapshot,
     getThreadShell: orchestrator.getThreadShell,
+    getAuxiliaryOwner: sessions.getAuxiliaryOwner,
     listAppOwnedChildThreadIds: Effect.fn("ThreadManagementService.listAppOwnedChildThreadIds")(
       function (threadId) {
         return ensureProjectionTranscript(threadId).pipe(

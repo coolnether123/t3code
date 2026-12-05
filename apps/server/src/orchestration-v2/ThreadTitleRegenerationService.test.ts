@@ -125,6 +125,7 @@ function makeHarness(
 function createThread(input: {
   readonly command: string;
   readonly thread: string;
+  readonly title?: string;
   readonly worktreePath?: string;
 }) {
   return Effect.gen(function* () {
@@ -135,7 +136,7 @@ function createThread(input: {
       commandId: CommandId.make(input.command),
       threadId,
       projectId,
-      title: "Seed title",
+      title: input.title ?? "Seed title",
       modelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
@@ -529,10 +530,43 @@ describe("ThreadTitleRegenerationService", () => {
             assert.deepEqual(call?.attachments, attachments);
             const projection = yield* threads.getThreadProjection(threadId);
             assert.equal(projection.messages[0]?.text, text);
-            assert.equal(projection.thread.title, "Generated title");
+            assert.match(projection.thread.title, /^\d{1,2}\/\d{1,2} Generated title$/u);
           }).pipe(Effect.provide(harness.layer));
         }
       }),
+  );
+
+  it.effect("keeps a named empty chat unchanged on its first and subsequent turns", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness();
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threadId = yield* createThread({ command: "named:create", thread: "named:existing" });
+        for (const suffix of ["first", "next"]) {
+          const commandId = CommandId.make(`named:${suffix}`);
+          yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId,
+            threadId,
+            messageId: MessageId.make(`named:${suffix}:message`),
+            text: "Continue the same task",
+            titleSeed: "11/9 A new title",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "defer_start" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          assert.equal((yield* threads.getThreadProjection(threadId)).thread.title, "Seed title");
+          assert.isFalse(
+            (yield* outbox.listByCommandId(commandId)).some(
+              (effect) => effect.request.type === "thread-title.generate",
+            ),
+          );
+        }
+      }).pipe(Effect.provide(harness.layer));
+    }),
   );
 
   it.effect("arms and clears the regeneration marker through metadata commands", () =>
@@ -566,9 +600,17 @@ describe("ThreadTitleRegenerationService", () => {
         yield* armRegeneration({ command: "command:title:arm:2", threadId });
         yield* threads.dispatch({
           type: "thread.metadata.update",
+          commandId: CommandId.make("command:title:automatic-rewrite"),
+          threadId,
+          title: "11/9 Unrequested replacement",
+        });
+        assert.equal((yield* threads.getThreadProjection(threadId)).thread.title, "Seed title");
+        yield* threads.dispatch({
+          type: "thread.metadata.update",
           commandId: CommandId.make("command:title:arm:rename"),
           threadId,
           title: "Manual title",
+          renameTitle: true,
         });
         const renamed = yield* threads.getThreadProjection(threadId);
         assert.equal(renamed.thread.title, "Manual title");
@@ -644,7 +686,7 @@ describe("ThreadTitleRegenerationService", () => {
           assert.equal(call?.cwd, testCase.cwd);
           assert.include(call?.message, "USER:\nInvestigate the flaky login test");
           const projection = yield* threads.getThreadProjection(threadId);
-          assert.equal(projection.thread.title, "Fresh title");
+          assert.match(projection.thread.title, /^\d{1,2}\/\d{1,2} Fresh title$/u);
           assert.isNotOk(projection.thread.titleRegeneration);
           assert.deepInclude(projection.thread.lastTitleRegeneration, {
             requestId,
@@ -699,7 +741,7 @@ describe("ThreadTitleRegenerationService", () => {
         assert.notInclude(call?.forkSource?.history, "Later work the fork never saw");
         assert.notInclude(call?.forkSource?.history, "Rolled back attempt");
         const fork = yield* threads.getThreadRecords(forkThreadId, []);
-        assert.equal(fork.thread.title, "Generated title");
+        assert.match(fork.thread.title, /^\d{1,2}\/\d{1,2} Generated title$/u);
       }).pipe(Effect.provide(harness.layer));
     }),
   );
@@ -799,7 +841,7 @@ describe("ThreadTitleRegenerationService", () => {
         assert.include(call?.forkSource?.history, "Rolled back attempt");
         assert.notInclude(call?.forkSource?.history, "Later work the fork never saw");
         const fork = yield* threads.getThreadRecords(forkThreadId, []);
-        assert.equal(fork.thread.title, "Generated title");
+        assert.match(fork.thread.title, /^\d{1,2}\/\d{1,2} Generated title$/u);
       }).pipe(Effect.provide(harness.layer));
     }),
   );
@@ -1054,36 +1096,40 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
-  it.effect("records an unchanged outcome when the model keeps the current title", () =>
-    Effect.gen(function* () {
-      const harness = makeHarness({
-        generateTitle: () => Effect.succeed({ title: "Seed title" }),
-      });
-      yield* Effect.gen(function* () {
-        const threads = yield* ThreadManagement.ThreadManagementService;
-        const titleRegeneration = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
-        const threadId = yield* createThread({
-          command: "command:title:unchanged:create",
-          thread: "thread:title:unchanged",
+  it.effect(
+    "records an unchanged outcome when the model keeps the date-prefixed current title",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness({
+          generateTitle: () => Effect.succeed({ title: "11/12 Seed title" }),
         });
-        yield* dispatchUserMessage({
-          command: "command:title:unchanged:message",
-          threadId,
-          text: "Some conversation",
-        });
-        const requestId = yield* armRegeneration({
-          command: "command:title:unchanged:1",
-          threadId,
-        });
+        yield* Effect.gen(function* () {
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const titleRegeneration = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+          const threadId = yield* createThread({
+            command: "command:title:unchanged:create",
+            thread: "thread:title:unchanged",
+            title: "11/12 Seed title",
+          });
+          yield* dispatchUserMessage({
+            command: "command:title:unchanged:message",
+            threadId,
+            text: "Some conversation",
+          });
+          const requestId = yield* armRegeneration({
+            command: "command:title:unchanged:1",
+            threadId,
+          });
 
-        yield* titleRegeneration.execute({ threadId, requestId, kind: { type: "regenerate" } });
+          yield* titleRegeneration.execute({ threadId, requestId, kind: { type: "regenerate" } });
 
-        const projection = yield* threads.getThreadProjection(threadId);
-        assert.deepInclude(projection.thread.lastTitleRegeneration, {
-          requestId,
-          status: "unchanged",
-        });
-      }).pipe(Effect.provide(harness.layer));
-    }),
+          const projection = yield* threads.getThreadProjection(threadId);
+          assert.deepInclude(projection.thread.lastTitleRegeneration, {
+            requestId,
+            status: "unchanged",
+          });
+          assert.equal(projection.thread.title, "11/12 Seed title");
+        }).pipe(Effect.provide(harness.layer));
+      }),
   );
 });

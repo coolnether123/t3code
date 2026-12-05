@@ -981,7 +981,13 @@ function layerClaudeAgentSdkReplay(
   );
 }
 
-/** Replays write recorded Bash output to task_started files under a scenario-owned CLAUDE_CODE_TMPDIR. */
+/**
+ * While a foreground Bash call runs, Claude Code writes its output to a task
+ * file the adapter tails. A replay has no Claude Code process, so it writes the
+ * file each recorded `task_started` names, holding that call's recorded output,
+ * under a scenario-owned `CLAUDE_CODE_TMPDIR`.
+ */
+const REPLAY_USER_ID = 501;
 const writeReplayTaskOutputFiles = Effect.fn("ClaudeReplay.writeTaskOutputFiles")(function* (
   transcript: ClaudeAgentSdkReplayTranscript,
 ) {
@@ -1009,6 +1015,7 @@ const writeReplayTaskOutputFiles = Effect.fn("ClaudeReplay.writeTaskOutputFiles"
   const root = claudeTaskOutputRoot(
     { CLAUDE_CODE_TMPDIR: tmpRoot },
     path,
+    REPLAY_USER_ID,
     null,
     yield* HostProcess.Platform,
   );
@@ -1061,6 +1068,7 @@ function layerClaudeProviderAdapterRegistryReplay(
     Layer.provide(
       Layer.mergeAll(
         layerClaudeAgentSdkReplay(transcript, options),
+        Layer.succeed(HostProcess.UserId, REPLAY_USER_ID),
         IdAllocator.layer,
         ProviderInstallationGate.layer,
         NodeServices.layer,

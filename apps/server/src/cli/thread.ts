@@ -6,8 +6,11 @@ import {
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
   ProjectId,
+  ModelSelection,
   RunId,
   ThreadId,
+  EnvironmentId,
+  ProviderInstanceId,
   TrimmedNonEmptyString,
   type OrchestratorMcpThreadDetail,
   type OrchestratorMcpThreadListItem,
@@ -190,6 +193,34 @@ const ThreadLaunchResult = Schema.Struct({
   projectId: ProjectId,
   runId: Schema.NullOr(RunId),
 });
+const decodeModelSelection = Schema.decodeEffect(ModelSelection);
+
+export const resolveStartModelSelection = Effect.fn("cli.thread.resolveStartModelSelection")(
+  function* (input: {
+    readonly provider: Option.Option<string>;
+    readonly model: Option.Option<string>;
+    readonly reasoningEffort: Option.Option<string>;
+  }) {
+    if (Option.isSome(input.provider) !== Option.isSome(input.model)) {
+      return yield* new ThreadUsageError({ detail: "--provider and --model go together." });
+    }
+    if (Option.isNone(input.provider) || Option.isNone(input.model)) {
+      if (Option.isSome(input.reasoningEffort)) {
+        return yield* new ThreadUsageError({
+          detail: "--reasoning-effort requires --provider and --model.",
+        });
+      }
+      return undefined;
+    }
+    return yield* decodeModelSelection({
+      instanceId: input.provider.value,
+      model: input.model.value,
+      ...(Option.isNone(input.reasoningEffort)
+        ? {}
+        : { options: [{ id: "reasoningEffort", value: input.reasoningEffort.value }] }),
+    }).pipe(Effect.mapError(() => new ThreadUsageError({ detail: "Invalid model selection." })));
+  },
+);
 
 const toolFailureDetail = (result: typeof ToolResult.Type) => {
   const text = result.content?.find((part) => part.text !== undefined)?.text ?? "";
@@ -990,6 +1021,32 @@ const threadListCommand = Command.make("list", {
   ),
 );
 
+/** Never turn an incomplete agent origin into an unrelated top-level thread. */
+const decodeStartParent = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    threadId: ThreadId,
+    environmentId: EnvironmentId,
+    providerInstanceId: ProviderInstanceId,
+  }),
+);
+export const resolveStartParent = Effect.fn("cli.thread.startParent")(function* () {
+  const env = yield* HostProcess.Environment;
+  const values = [env.T3CODE_THREAD_ID, env.T3CODE_ENVIRONMENT_ID, env.T3CODE_PROVIDER_INSTANCE_ID];
+  if (values.every((value) => value === undefined)) return undefined;
+  return yield* decodeStartParent({
+    threadId: values[0],
+    environmentId: values[1],
+    providerInstanceId: values[2],
+  }).pipe(
+    Effect.mapError(
+      () =>
+        new ThreadUsageError({
+          detail: "The T3 parent identity is incomplete. No thread was created.",
+        }),
+    ),
+  );
+});
+
 const threadStartCommand = Command.make("start", {
   ...projectLocationFlags,
   project: Argument.String("project").pipe(
@@ -1012,6 +1069,10 @@ const threadStartCommand = Command.make("start", {
   ),
   model: Flag.String("model").pipe(
     Flag.withDescription("Model slug. Defaults to the project's default model."),
+    Flag.optional,
+  ),
+  reasoningEffort: Flag.String("reasoning-effort").pipe(
+    Flag.withDescription("Explicit provider reasoning effort. Requires --provider and --model."),
     Flag.optional,
   ),
   option: Flag.String("option").pipe(
@@ -1039,8 +1100,15 @@ const threadStartCommand = Command.make("start", {
     Effect.gen(function* () {
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
+      const parent = yield* resolveStartParent();
       const workspaceStrategy = yield* launchWorkspaceStrategy(flags);
-      const modelSelection = yield* launchModelSelection(flags);
+      const modelSelection = yield* launchModelSelection({
+        ...flags,
+        option: Option.match(flags.reasoningEffort, {
+          onNone: () => flags.option,
+          onSome: (effort) => [`reasoningEffort=${effort}`, ...flags.option],
+        }),
+      });
       const title = yield* decodeTitle(
         Option.getOrElse(flags.title, () => titleFromMessage(message)),
       ).pipe(Effect.mapError(() => new ThreadUsageError({ detail: "The title is empty." })));
@@ -1052,6 +1120,7 @@ const threadStartCommand = Command.make("start", {
             "t3_thread_launch",
             {
               projectId: project.id,
+              ...(parent === undefined ? {} : { parent }),
               title,
               ...(flags.generateTitle ? { generateTitle: true } : {}),
               message,
@@ -1184,6 +1253,26 @@ const threadShowCommand = Command.make("show", {
   ),
 );
 
+const threadWaitCommand = Command.make("wait", {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  run: Flag.String("run").pipe(
+    Flag.withSchema(RunId),
+    Flag.withDescription("Observed run id to wait for, following its restart continuation."),
+  ),
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("Wait for an existing run without sending another message."),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const threadId = yield* decodeThreadId(flags.thread);
+      yield* withThreadTools(flags, (tools) =>
+        finishRun(tools, { threadId, runId: flags.run, json: flags.json, followWakes: true }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
 export const threadCommand = Command.make("thread").pipe(
   Command.withDescription("Start, message, and read threads on the running server."),
   Command.withSubcommands([
@@ -1191,5 +1280,6 @@ export const threadCommand = Command.make("thread").pipe(
     threadStartCommand,
     threadSendCommand,
     threadShowCommand,
+    threadWaitCommand,
   ]),
 );

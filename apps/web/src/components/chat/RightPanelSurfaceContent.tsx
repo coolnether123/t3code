@@ -14,6 +14,8 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
+import { AgentBrowserView } from "../preview/AgentBrowserView";
+import { SectionPanel } from "../sections/SectionPanel";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
 import type { ShortcutMatchContext } from "../../keybindings";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
@@ -91,6 +93,18 @@ export function RightPanelSurfaceContent(props: {
   const gt = useGT();
   if (surface === null) return null;
   switch (surface.kind) {
+    case "agent-browser":
+      return (
+        <AgentBrowserView
+          threadRef={surface.threadRef}
+          tabId={surface.resourceId}
+          visible={visible}
+        />
+      );
+    case "section":
+      return (
+        <SectionPanel key={surface.id} projectRef={surface.project} sectionId={surface.sectionId} />
+      );
     case "preview":
       return (
         <Suspense fallback={null}>

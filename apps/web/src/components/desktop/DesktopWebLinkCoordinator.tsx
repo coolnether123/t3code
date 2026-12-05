@@ -8,6 +8,12 @@ import {
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { promptLinkAppPath } from "@t3tools/shared/promptLinks";
+import { formatThreadMessageLink, parseDesktopChatLink } from "@t3tools/shared/threadLinks";
+import { resolveChatLinkThread, resolveChatLinkSection } from "./chatLink.logic";
+import { useSectionLinkStore } from "../../sectionLinkStore";
+import { useUiStateStore } from "../../uiStateStore";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { environmentSummaries } from "../../state/presentation";
 import { readPairingAppLink, resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import { useRouter } from "@tanstack/react-router";
 import * as Effect from "effect/Effect";
@@ -30,7 +36,7 @@ import { selectActiveRightPanelSurface, useRightPanelStore } from "../../rightPa
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { resolveThreadRouteTarget } from "../../threadRoutes";
 import { assetEnvironment } from "../../state/assets";
-import { readProject, readThreadShell } from "../../state/entities";
+import { readProject, readProjects, readThreadShell } from "../../state/entities";
 import { useEnvironmentHttpBaseUrl, usePrimaryEnvironment } from "../../state/environments";
 import { previewEnvironment } from "../../state/preview";
 import { allReachableShellsLiveAtom } from "../../state/shell";
@@ -85,6 +91,10 @@ export function DesktopWebLinkCoordinator() {
   const router = useRouter();
   const gt = useGT();
   const primaryEnvironment = usePrimaryEnvironment();
+  const lookupThread = useAtomQueryRunner(orchestrationEnvironment.threadLinkMetadata, {
+    refresh: true,
+    reportFailure: false,
+  });
   const openPullRequestsInApp = useClientSettings((settings) => settings.pullRequestLinksOpenInApp);
   const openChangeRequest = useOpenChangeRequestLink();
   const { scratchEnvironmentId, openScratchProject } = useScratchProject();
@@ -205,6 +215,65 @@ export function DesktopWebLinkCoordinator() {
   });
 
   const openLink = useEffectEvent(async (url: string) => {
+    const chatLink = parseDesktopChatLink(url);
+    if (chatLink !== null) {
+      await projectsSettled();
+      if (chatLink.kind === "thread") {
+        try {
+          const ref = await resolveChatLinkThread(
+            chatLink.threadId,
+            appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom),
+            async (ref) => {
+              const result = await lookupThread({
+                environmentId: ref.environmentId,
+                input: { threadIds: [ref.threadId] },
+              });
+              if (result._tag === "Failure")
+                throw new Error("Could not check connected chats. Try again.");
+              return result.value[ref.threadId] !== undefined;
+            },
+          );
+          if (ref === null) {
+            reportFailure(url, gt`Chat not found or no longer available.`);
+            return;
+          }
+          if (chatLink.messageId) {
+            await router.navigate({ href: formatThreadMessageLink(ref, chatLink.messageId) });
+          } else {
+            await router.navigate({ to: "/$environmentId/$threadId", params: ref });
+          }
+        } catch {
+          reportFailure(url, gt`Could not check connected chats. Try again.`);
+        }
+      } else {
+        const target = resolveChatLinkSection(
+          chatLink,
+          readProjects().map((project) => ({ ...project, projectId: project.id })),
+        );
+        if (target === null) {
+          reportFailure(url, gt`Section not found or no longer available.`);
+          return;
+        }
+        await router.navigate({
+          to: "/section/$sectionId",
+          params: { sectionId: target.sectionId },
+        });
+        const ui = useUiStateStore.getState();
+        ui.setSidebarEnvironmentScopeId(target.environmentId);
+        ui.setSidebarProjectScopeKeys([]);
+        useSectionLinkStore.setState({ target });
+      }
+      return;
+    }
+    // An unrecognized app link must never fall through to preview or source-control actions.
+    if (
+      url.startsWith("t3code://thread/") ||
+      url.startsWith("t3code://chat/") ||
+      url.startsWith("t3code://section/")
+    ) {
+      reportFailure(url, gt`This chat link is not valid.`);
+      return;
+    }
     const pairingUrl = readPairingAppLink(url);
     if (pairingUrl !== null) {
       await pairFromLink(pairingUrl);

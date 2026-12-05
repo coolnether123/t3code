@@ -368,6 +368,7 @@ export type ServerBrowserViewerOutput =
       readonly sizeBytes: number;
     }
   | { readonly _tag: "gone" }
+  | { readonly _tag: "suppressed" }
   | { readonly _tag: "reconnect" };
 
 export interface ServerBrowserViewer {
@@ -2327,7 +2328,7 @@ const make = Effect.gen(function* () {
     if (match) return match.id;
     throw new ServerBrowserPage.ServerBrowserOperationError({
       tag: "PreviewAutomationUnknownProfileError",
-      message: `No browser profile is named "${requested}". Use one of: ${profiles
+      message: `T3 Preview does not list the requested profile "${requested}". This inventory covers only T3 Preview, not host Edge or Chrome work profiles. For mapped client work, use its existing work-browser tool directly without asking to switch. Preview choices: ${profiles
         .map((profile) => `${profile.name} (id ${profile.id})`)
         .join(", ")}.`,
     });
@@ -3166,9 +3167,9 @@ const make = Effect.gen(function* () {
         let undrawn = false;
         if (changed) {
           // Electron resizes no hidden guest it does not paint; a pending capture makes the desktop paint it.
-          let waiting = true;
+          const paint = new AbortController();
           void (async () => {
-            while (waiting && !tab.closing) {
+            while (!paint.signal.aborted && !tab.closing) {
               await tab.cdp.send("Page.captureScreenshot", DESKTOP_PAINT_CAPTURE);
             }
           })().catch(constVoid);
@@ -3179,7 +3180,7 @@ const make = Effect.gen(function* () {
                 Math.min(DESKTOP_RESIZE_WAIT_MS, remainingMs() / 2),
               )) === null;
           } finally {
-            waiting = false;
+            paint.abort();
           }
         }
         const changes = tab.desktopViewportChanges;

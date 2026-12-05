@@ -244,6 +244,11 @@ function relationshipHint(
 ) {
   if (sideChat) return resolve(msg("Open side chat"));
   if (edge.kind === "transfer") return resolve(msg("Open context transfer in this chat"));
+  if (edge.kind === "child") {
+    return edge.sourceThreadId === currentThreadId
+      ? resolve(msg("Open child thread in this chat"))
+      : resolve(msg("Open parent thread in this chat"));
+  }
   if (edge.kind === "subagent") {
     return edge.sourceThreadId === currentThreadId
       ? resolve(msg("Open subagent"))
@@ -573,6 +578,13 @@ export function ThreadRelationshipsPanel(props: {
       ? scopeThreadRef(props.environmentId, parentShell.id)
       : null;
   const parentProjection = useQuietThreadProjection(parentRef)?.projection;
+  const delegatedParentRef = currentThread?.delegatedFrom
+    ? scopeThreadRef(
+        currentThread.delegatedFrom.environmentId,
+        currentThread.delegatedFrom.threadId,
+      )
+    : null;
+  const delegatedParent = useQuietThreadShell(delegatedParentRef);
   const navigate = useNavigate();
   const trigger = useSideThreadTrigger();
   const mergeBack = useAtomCommand(threadEnvironment.mergeBack);
@@ -692,6 +704,7 @@ export function ThreadRelationshipsPanel(props: {
 
   const {
     related = [],
+    children = [],
     active = [],
     previous = [],
     sideChats = [],
@@ -699,6 +712,7 @@ export function ThreadRelationshipsPanel(props: {
     const isParent = isParentThreadRelationship(edge, props.threadId);
     if (!isParent && graph.nodes.get(threadId)?.thread?.lineage.sideChat === true)
       return "sideChats";
+    if (!isParent && edge.kind === "child") return "children";
     if (edge.kind !== "subagent" || isParent) return "related";
     return isFinishedAgentStatus(edge.status) ? "previous" : "active";
   });
@@ -728,7 +742,16 @@ export function ThreadRelationshipsPanel(props: {
   const reopened = useReopenedRemoteTasks(ref);
   const { remoteActive = [], remotePrevious = [] } = groupBy(
     (projection?.subagents ?? [])
-      .filter((agent): agent is RemoteSubagent => agent.remoteChild !== undefined)
+      .filter(
+        (agent): agent is RemoteSubagent =>
+          agent.remoteChild !== undefined &&
+          !hiddenKeys.has(
+            threadKey({
+              environmentId: agent.remoteChild.environmentId,
+              threadId: agent.remoteChild.threadId,
+            }),
+          ),
+      )
       // A reopened task runs again; its recorded times belong to the earlier run.
       .map((remote) => ({
         remote: reopened.has(remote.id)
@@ -743,7 +766,7 @@ export function ThreadRelationshipsPanel(props: {
     rows: ReadonlyArray<LineageRow>;
     expanded: boolean;
   }> = [
-    { id: "related", label: null, rows: related, expanded: true },
+    { id: "children", label: null, rows: children, expanded: true },
     { id: "active", label: null, rows: [...active, ...remoteActive], expanded: true },
     {
       id: "previous",
@@ -760,23 +783,25 @@ export function ThreadRelationshipsPanel(props: {
     reopened.size;
 
   // A linked environment's agent may have delegated this thread from there.
-  const delegatedFrom = currentThread?.delegatedFrom;
+  const delegatedFrom =
+    delegatedParentRef !== null &&
+    (hiddenKeys.has(threadKey(delegatedParentRef)) || (hidingAnywhere && delegatedParent === null))
+      ? undefined
+      : currentThread?.delegatedFrom;
 
   const lineageVisible =
     props.showLineage &&
     (related.length > 0 ||
-      active.length > 0 ||
-      previous.length > 0 ||
-      runningCount > 0 ||
-      remoteActive.length > 0 ||
-      remotePrevious.length > 0 ||
       delegatedFrom !== undefined ||
       // Disconnect lives in this heading, so a thread with only side chats still shows it.
       (canDetach && sideChats.length > 0));
+  const childrenCount =
+    children.length + active.length + previous.length + remoteActive.length + remotePrevious.length;
+  const childrenVisible = props.showLineage && (childrenCount > 0 || runningCount > 0);
   const sideChatsVisible = props.showSideChats && sideChats.length > 0;
   const runningSideChats = sideChats.filter(({ edge }) => edge.status === "running").length;
 
-  if (!lineageVisible && !sideChatsVisible) {
+  if (!lineageVisible && !sideChatsVisible && !childrenVisible) {
     return null;
   }
 
@@ -996,10 +1021,32 @@ export function ThreadRelationshipsPanel(props: {
             {threadTitle}
           </span>
         </span>
-        {agent ? null : (
+        {agent || edge.kind === "child" ? null : (
           <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
         )}
-        {agent && !failed && (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
+        {edge.kind === "child" && node?.thread ? (
+          <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
+            {threadRelationshipStatusLabel(rowStatus)}
+            <AgentElapsed
+              compact
+              agent={{
+                status: ["running", "queued", "preparing", "starting", "waiting"].includes(
+                  rowStatus ?? "",
+                )
+                  ? "running"
+                  : "completed",
+                startedAt: DateTime.formatIso(
+                  node.thread.latestRunStartedAt ??
+                    node.thread.latestRunRequestedAt ??
+                    node.thread.createdAt,
+                ),
+                completedAt: node.thread.latestRunCompletedAt
+                  ? DateTime.formatIso(node.thread.latestRunCompletedAt)
+                  : DateTime.formatIso(node.thread.updatedAt),
+              }}
+            />
+          </span>
+        ) : agent && !failed && (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
           <span
             className={`shrink-0 text-2xs font-normal tabular-nums text-muted-foreground ${canStopWorkflow ? "min-w-6 text-end" : ""} ${trailingVisibilityClass}`}
           >
@@ -1203,6 +1250,22 @@ export function ThreadRelationshipsPanel(props: {
               />
             </ThreadLineageRowList>
           )}
+          <ThreadLineageGroup
+            key={`${scopedThreadKey(ref)}:related`}
+            label={null}
+            rows={related}
+            expanded
+          >
+            {(visibleRows) => visibleRows.map(renderRelationshipRow)}
+          </ThreadLineageGroup>
+        </ThreadDetailsSection>
+      ) : null}
+      {childrenVisible ? (
+        <ThreadDetailsSection
+          headingId="thread-details-children-heading"
+          title={gt`Children · ${{ childrenCount }}`}
+          data-thread-children-panel
+        >
           {groups.map((group) => (
             <ThreadLineageGroup
               key={`${threadScopeKey}:${group.id}`}

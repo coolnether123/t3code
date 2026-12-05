@@ -87,6 +87,9 @@ import {
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import { sectionTurnContext } from "./sectionTurnContext.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ProcessRunner from "../processRunner.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -414,6 +417,7 @@ export const layer: Layer.Layer<
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
   | RuntimePolicy.RuntimePolicyV2
+  | ProcessRunner.ProcessRunner
   | TurnItemPositionStore.TurnItemPositionStoreV2
   | TaskFolders.TaskFolders
   | ThreadWorktreeRestore
@@ -433,6 +437,7 @@ export const layer: Layer.Layer<
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
+    const runner = yield* ProcessRunner.ProcessRunner;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
@@ -693,6 +698,46 @@ export const layer: Layer.Layer<
         return;
       }
       captureStartingRun(run);
+      const sectionProject = yield* projects.getById(projection.thread.projectId);
+      const previousSectionRun = projection.runs
+        .filter(
+          (candidate) => candidate.ordinal < run.ordinal && candidate.sectionContext !== undefined,
+        )
+        .at(-1);
+      const turnSection =
+        run.sectionContext ??
+        sectionTurnContext({
+          sections: Option.isSome(sectionProject) ? (sectionProject.value.sections ?? []) : [],
+          sectionId: projection.thread.sectionId,
+          previous: previousSectionRun?.sectionContext,
+          move: projection.thread.sectionMove,
+        });
+      let workroomStartup = "";
+      const hostHome = yield* HostProcess.HomeDirectory;
+      if (
+        run.ordinal === 1 &&
+        run.modelSelection.instanceId === "codex-christine" &&
+        Option.isSome(sectionProject) &&
+        path.resolve(sectionProject.value.workspaceRoot) === path.join(hostHome, "Codex_Workroom")
+      ) {
+        const startup = yield* runner.run({
+          command: "/usr/bin/python3",
+          args: [
+            "-c",
+            "import sys;from pathlib import Path;root=Path(sys.argv[1]);sys.path.insert(0,str(root/'Automation_Harnesses/t3_backend'));from startup_parity import prepare_startup;value=prepare_startup(root,account_home=Path.home()/'.codex',prompt='Follow the current user assignment and section rules.');print(value['prompt'])",
+            path.join(hostHome, "Codex_Workroom"),
+          ],
+          timeout: "20 seconds",
+          maxOutputBytes: 256 * 1024,
+        });
+        if (startup.code !== 0 || startup.stdout.trim().length === 0) {
+          return yield* new ProviderTurnStartError({
+            runId,
+            cause: "Current Workroom startup sources unavailable",
+          });
+        }
+        workroomStartup = startup.stdout;
+      }
       const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
       const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
       const providerThread = projection.providerThreads.find(
@@ -844,6 +889,27 @@ export const layer: Layer.Layer<
           });
         },
       );
+      const guardedContinuation = run.guardedContinuation;
+      const originalNativeThread = (candidate: OrchestrationV2ProviderThread) =>
+        candidate.nativeThreadRef?.strength === "strong" &&
+        candidate.nativeThreadRef.driver === providerThread.driver &&
+        candidate.nativeThreadRef.nativeId === guardedContinuation?.nativeThreadId &&
+        candidate.providerInstanceId === run.providerInstanceId;
+      const guardedStartFailure = (error: Error) =>
+        settleStartFailure({
+          signal: "guarded-continuation-native-thread",
+          title: "The original provider conversation could not be resumed",
+          error,
+        });
+      if (
+        guardedContinuation !== undefined &&
+        (!originalNativeThread(providerThread) ||
+          providerThread.id !== projection.thread.activeProviderThreadId ||
+          nativeForkTransfer !== undefined)
+      ) {
+        yield* guardedStartFailure(new Error("The original native thread binding changed."));
+        return;
+      }
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS
@@ -969,6 +1035,16 @@ export const layer: Layer.Layer<
           });
           return;
         }
+      }
+      if (turnSection.sectionId !== null && providerThread.driver !== "codex") {
+        yield* settleStartFailure({
+          signal: "section-context-unsupported",
+          title: "Section rules require Codex",
+          error: new Error("This provider cannot receive section context separately from history."),
+          message:
+            "Section rules require Codex. Switch this chat to Codex to continue; other providers do not support section context yet.",
+        });
+        return;
       }
       const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
       if (recreateResult._tag === "Failure") {
@@ -1357,7 +1433,10 @@ export const layer: Layer.Layer<
         }
         yield* settleStartFailure({
           signal: "provider-thread-load-failure",
-          title: "Provider turn failed to start",
+          title:
+            loaded.failure._tag === "ProviderAdapterThreadInUseError"
+              ? loaded.failure.detail
+              : "Provider turn failed to start",
           error: loaded.failure,
         });
         return undefined;
@@ -2130,6 +2209,12 @@ export const layer: Layer.Layer<
               }),
         );
         if (resumed._tag === "Success") {
+          if (guardedContinuation !== undefined && !originalNativeThread(resumed.success)) {
+            yield* guardedStartFailure(
+              new Error("The provider returned a different native thread."),
+            );
+            return undefined;
+          }
           const context = handoffContextForThread(resumed.success);
           context.budget = yield* Effect.cached(context.budget);
           resumedHandoffContext = context;
@@ -2146,6 +2231,12 @@ export const layer: Layer.Layer<
             Effect.catchTags({ ContextHandoffBudgetError: () => Effect.succeed(false) }),
           );
           if (fits) return resumed.success;
+          if (guardedContinuation !== undefined) {
+            yield* guardedStartFailure(
+              new Error("The original native thread lacks context budget."),
+            );
+            return undefined;
+          }
           const freshThread = { ...resumed.success, nativeThreadRef: null };
           const freshContext = handoffContextForThread(freshThread);
           const { handoff } = yield* recoveryHandoff;
@@ -2165,6 +2256,10 @@ export const layer: Layer.Layer<
         resumedHandoffContext = undefined;
         resumedRetryHandoff = undefined;
         if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
+        if (guardedContinuation !== undefined && resumed._tag === "Failure") {
+          yield* guardedStartFailure(resumed.failure);
+          return undefined;
+        }
         // Another client is still writing to the native thread, or the provider may have
         // resumed it without answering. A fresh session would split the conversation.
         if (
@@ -2341,6 +2436,7 @@ export const layer: Layer.Layer<
       };
       const runningRun: OrchestrationV2Run = {
         ...run,
+        sectionContext: turnSection,
         status: "running",
         startedAt: run.startedAt ?? now,
       };
@@ -2817,6 +2913,12 @@ export const layer: Layer.Layer<
         },
         modelSelection: run.modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
+        ...(workroomStartup.length > 0 ||
+        turnSection.sectionId !== null ||
+        turnSection.moveId !== undefined ||
+        Object.keys(turnSection.taskScope).length > 0
+          ? { sectionContext: [workroomStartup, turnSection.text].filter(Boolean).join("\n\n") }
+          : {}),
       });
     });
 

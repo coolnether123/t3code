@@ -648,6 +648,14 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     ) {
       return false;
     }
+    // A failed check that is not a sign-in problem keeps probing so the
+    // provider recovers on its own without a watching client.
+    if (
+      state.snapshot.enabled &&
+      state.snapshot.status === "error" &&
+      state.snapshot.auth.status !== "unauthenticated"
+    )
+      return true;
     const instanceId = state.snapshot.instanceId;
     const [genericDemand, instanceDemand] = yield* Effect.all([
       host.shouldRunBackgroundWork({ type: "provider-status" }),

@@ -1,3 +1,19 @@
+import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
+import { useThreadRouteRef } from "../../hooks/useThreadRouteTarget";
+import { DesktopWebLinkCoordinator } from "../desktop/DesktopWebLinkCoordinator";
+import { OtisChrome } from "../otis/OtisChrome";
+import { SidebarProvider } from "../ui/sidebar";
+import { SidebarWaitingGroup } from "../sidebar/SidebarWaitingGroup";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+  Link,
+  useLocation,
+} from "@tanstack/react-router";
+import "../otis/otis.css";
 import { injectHtmlRenderBootstrap } from "@t3tools/shared/htmlRender";
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { AudioPreview } from "../files/AudioPreview";
@@ -19,6 +35,7 @@ import {
   ThreadId,
   type OrchestrationV2Subagent,
   type ServerProvider,
+  type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts";
 import { type LegendListRef } from "@legendapp/list/react";
 import {
@@ -36,6 +53,8 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
 import "~/index.css";
 
+import { formatThreadMessageLink } from "@t3tools/shared/threadLinks";
+import { useThreadMessageLink } from "./useThreadMessageLink";
 import { environmentProjects } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
@@ -44,7 +63,7 @@ import { MessagesTimeline } from "./MessagesTimeline";
 import { V2LifecycleRow } from "./V2LifecycleRow";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../../lib/workspaceFocus";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
-import { makeStreamingTimelineFixture } from "../../test-fixtures";
+import { makeStreamingTimelineFixture, makeThreadFixture } from "../../test-fixtures";
 import {
   type PendingApproval,
   deriveTimelineEntriesFromVisibleTurnItems,
@@ -124,6 +143,9 @@ vi.mock(import("~/state/query"), async (original) => ({
     refresh: () => {},
   })) as never,
 }));
+
+// The shared query stub carries pull request data, not feedback records.
+vi.mock("./MessageFeedbackButtons", () => ({ MessageFeedbackButtons: () => null }));
 
 const stubbedAsset = vi.hoisted(() => ({ url: "", failed: false }));
 vi.mock(import("~/assets/assetUrls"), async (original) => {
@@ -2108,6 +2130,35 @@ function usageLimitEntries(resetAt: string) {
 }
 
 describe("MessagesTimeline usage limit notice", () => {
+  it("shows an unavailable Codex writer handoff as one plain instruction without duplicating it", async () => {
+    const at = DateTime.makeUnsafe(CREATED_AT);
+    const instruction =
+      "Close this chat in the other Codex window, then send again here. You do not need a new chat.";
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [
+        v2Item("error", {
+          status: "failed",
+          title: instruction,
+          startedAt: at,
+          completedAt: at,
+          updatedAt: at,
+          failure: {
+            class: "provider_error",
+            message: instruction,
+            code: null,
+            retryable: true,
+            resetAt: null,
+          },
+        }),
+      ],
+      optimisticMessages: [],
+    });
+    await using screen = await renderTimeline(entries);
+    await expect.element(page.getByText(instruction, { exact: true })).toBeVisible();
+    expect(screen.text().split(instruction).length - 1).toBe(1);
+    expect(screen.text()).not.toContain("Provider turn failed to start");
+  });
+
   it("labels the retry time with the viewer's timezone", async () => {
     await using screen = await renderTimeline(usageLimitEntries("2026-03-17T19:30:00.000Z"));
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -2135,6 +2186,214 @@ describe("MessagesTimeline usage limit notice", () => {
       await session.send("Emulation.setTimezoneOverride", { timezoneId: "" });
     }
   });
+});
+
+it("opens a message outside the rendered window and consumes the link", async () => {
+  const thread = { environmentId: ENVIRONMENT_ID, threadId: ThreadId.make("chat-1") };
+  const id = MessageId.make("message-70");
+  const entries = Array.from({ length: 160 }, (_, i) =>
+    message(`Question ${i}`, {}, `message-${i}`),
+  );
+  const props = baseProps();
+  using _projection = vi.spyOn(environmentThreadDetails, "quietThreadAtom").mockReturnValue(
+    Atom.make({
+      projection: { visibleTurnItems: [v2Item("user_message", { messageId: id })] },
+    }) as never,
+  );
+  using toast = vi.spyOn(toastManager, "add");
+  function Timeline() {
+    const link = useThreadMessageLink(thread);
+    return <MessagesTimeline {...props} messageLink={link} timelineEntries={entries} />;
+  }
+  const container = document.createElement("div");
+  container.style.cssText = "height:500px;width:900px;display:flex;flex-direction:column";
+  const path = "/environment-local/chat-1";
+  await using screen = await render(<Timeline />, { container, router: path });
+  const viewport = props.listRef.current!.getScrollableNode()!;
+  await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+  expect(container.querySelector('[data-message-id="message-70"]')).toBeNull();
+  await screen.router!.navigate({ href: formatThreadMessageLink(thread, id) });
+  await vi.waitFor(() => {
+    const row = container.querySelector("[data-message-link-highlighted]")!;
+    expect(row.getAttribute("data-message-id")).toBe(id);
+    const box = row.getBoundingClientRect();
+    const view = viewport.getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(view.top);
+    expect(box.bottom).toBeLessThanOrEqual(view.bottom);
+  });
+  const highlighted = container.querySelector("[data-message-link-highlighted]")!;
+  await Promise.all(highlighted.getAnimations().map((animation) => animation.finished));
+  await vi.waitFor(() => expect(screen.router!.state.location.href).toBe(path));
+  expect(container.querySelector("[data-message-link-highlighted]")).toBeNull();
+  await screen.router!.navigate({
+    href: formatThreadMessageLink(thread, MessageId.make("missing")),
+  });
+  await vi.waitFor(() => expect(screen.router!.state.location.href).toBe(path));
+  expect(toast).not.toHaveBeenCalled();
+});
+
+it.each(["desktop", "web"])("lands the Deck %s link in the second environment", async (entry) => {
+  const id = MessageId.make("spoken:turn/70");
+  const threadId = ThreadId.make("chat-1");
+  const secondary = EnvironmentId.make("second-mac");
+  const targets = [ENVIRONMENT_ID, secondary].map(
+    (environmentId) =>
+      new BearerConnectionTarget({
+        environmentId,
+        connectionId: environmentId,
+        label: environmentId,
+      }),
+  );
+  const desktop = "t3code://threads/second-mac/chat-1?message=spoken%3Aturn%2F70";
+  const web = new URL(
+    "https://elora-1.taila26515.ts.net:3774/second-mac/chat-1?message=spoken%3Aturn%2F70",
+  );
+  const props = baseProps();
+  const entries = Array.from({ length: 160 }, (_, i) =>
+    message(`Question ${i}`, {}, i === 70 ? id : `message-${i}`),
+  );
+  using projection = vi.spyOn(environmentThreadDetails, "quietThreadAtom").mockReturnValue(
+    Atom.make({
+      projection: { visibleTurnItems: [v2Item("user_message", { messageId: id })] },
+    }) as never,
+  );
+  let receive: ((url: string) => void) | undefined;
+  const setReady = vi.fn(async (_listening: boolean) => {});
+  using _bridge = stubGlobal(
+    "desktopBridge",
+    entry === "desktop"
+      ? {
+          getLocalEnvironmentEnabled: () => false,
+          getClientSettings: async () => null,
+          webLinks: {
+            onOpen: (listener: (url: string) => void) => {
+              receive = listener;
+              return () => {
+                receive = undefined;
+              };
+            },
+            setReady,
+          },
+        }
+      : undefined,
+  );
+  function Chat() {
+    const ref = useThreadRouteRef();
+    const environmentId = targets.find(
+      (target) => target.environmentId === ref?.environmentId,
+    )?.environmentId;
+    const link = useThreadMessageLink(ref);
+    return (
+      <>
+        {entry === "desktop" && <DesktopWebLinkCoordinator />}
+        {environmentId && (
+          <MessagesTimeline
+            key={environmentId}
+            {...props}
+            activeThreadEnvironmentId={environmentId}
+            messageLink={link}
+            timelineEntries={environmentId === secondary ? entries : []}
+          />
+        )}
+      </>
+    );
+  }
+  const container = document.createElement("div");
+  container.style.cssText = "height:500px;width:900px;display:flex;flex-direction:column";
+  const root = createRootRoute();
+  const chat = createRoute({
+    getParentRoute: () => root,
+    path: "/$environmentId/$threadId",
+    component: Chat,
+  });
+  const router = createRouter({
+    routeTree: root.addChildren([chat]),
+    history: createMemoryHistory({
+      initialEntries: [
+        entry === "desktop" ? `/${ENVIRONMENT_ID}/chat-1` : web.pathname + web.search,
+      ],
+    }),
+  });
+  await using _screen = await render(<RouterProvider router={router} />, {
+    container,
+    // The thread route supplies the same scoped params as the application.
+    router: false,
+  });
+  if (entry === "desktop") {
+    await vi.waitFor(() => expect(setReady).toHaveBeenCalledWith(true));
+    receive!(desktop);
+  }
+  await vi.waitFor(() => {
+    expect(router.state.location.pathname).toBe(web.pathname);
+    const row = container.querySelector("[data-message-link-highlighted]")!;
+    expect(row.getAttribute("data-message-id")).toBe(id);
+    const box = row.getBoundingClientRect();
+    const view = props.listRef.current!.getScrollableNode()!.getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(view.top);
+    expect(box.bottom).toBeLessThanOrEqual(view.bottom);
+  });
+  expect(projection).toHaveBeenCalledWith({ environmentId: secondary, threadId });
+  const highlighted = container.querySelector("[data-message-link-highlighted]")!;
+  await Promise.all(highlighted.getAnimations().map((animation) => animation.finished));
+  await vi.waitFor(() => expect(router.state.location.href).toBe(web.pathname));
+  expect(container.querySelector("[data-message-link-highlighted]")).toBeNull();
+});
+
+it("opens a waiting chat and lands on its linked message with the waiting group visible", async () => {
+  const thread = makeThreadFixture({ environmentId: ENVIRONMENT_ID, title: "Receipts" });
+  const ref = { environmentId: ENVIRONMENT_ID, threadId: thread.id };
+  const path = `/${ENVIRONMENT_ID}/${thread.id}`;
+  const target = MessageId.make("receipt");
+  const props = baseProps();
+  const entries = [message("Earlier question"), message("Check this receipt", {}, target)];
+  using _projection = vi.spyOn(environmentThreadDetails, "quietThreadAtom").mockReturnValue(
+    Atom.make({
+      projection: { visibleTurnItems: [v2Item("user_message", { messageId: target })] },
+    }) as never,
+  );
+  function Chat() {
+    const open = useLocation({ select: (location) => location.pathname === path });
+    const link = useThreadMessageLink(open ? ref : null);
+    return open && <MessagesTimeline {...props} messageLink={link} timelineEntries={entries} />;
+  }
+  function WaitingSection() {
+    const [expanded, setExpanded] = useState(false);
+    return (
+      <ul>
+        <SidebarWaitingGroup
+          entries={[
+            { thread, kind: "input", sectionId: null, sectionName: "Unsorted", since: CREATED_AT },
+          ]}
+          onReveal={() => setExpanded(true)}
+        />
+        {expanded && (
+          <li>
+            <Link to="/$environmentId/$threadId" params={ref}>
+              {thread.title}
+            </Link>
+          </li>
+        )}
+      </ul>
+    );
+  }
+  await using screen = await render(
+    <SidebarProvider>
+      <WaitingSection />
+      <main className="flex h-96 flex-1 flex-col">
+        <Chat />
+      </main>
+    </SidebarProvider>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Unsorted 1" }));
+  await userEvent.click(screen.getByRole("link", { name: "Receipts" }));
+  await expect.element(screen.getByText("Earlier question")).toBeVisible();
+  await screen.router!.navigate({ href: formatThreadMessageLink(ref, target) });
+  await vi.waitFor(() => {
+    const row = screen.container.querySelector("[data-message-link-highlighted]");
+    expect(row?.getAttribute("data-message-id")).toBe(target);
+    expect(row).toBeVisible();
+  });
+  await expect.element(screen.getByRole("list", { name: "Waiting on you" })).toBeVisible();
 });
 
 const CITATION_REQUEST = {
@@ -3556,6 +3815,115 @@ it("renders automatic compaction as one live divider that finishes with its reas
     .toBeVisible();
   expect(container.querySelectorAll('[role="separator"]')).toHaveLength(1);
   expect(container.textContent).not.toContain("Compacting before");
+});
+
+it("shows Otis call status as navy pills in timeline order", async () => {
+  setup();
+  const fixture = makeStreamingTimelineFixture();
+  const source = fixture.visibleTurnItems.find(({ item }) => item.type === "user_message")!;
+  const sourceItem = source.item;
+  if (sourceItem.type !== "user_message") throw new Error("Expected user message fixture");
+  const at = DateTime.makeUnsafe("2026-10-25T15:23:00.000Z");
+  const call: OrchestrationV2ProjectedTurnItem = {
+    ...source,
+    sourceItemId: TurnItemId.make("call-ended"),
+    item: {
+      ...sourceItem,
+      id: TurnItemId.make("call-ended"),
+      threadId: ThreadId.make("otis-main"),
+      runId: null,
+      type: "system_notice",
+      message: "Call ended",
+      activity: { kind: "call.ended" },
+      startedAt: at,
+      updatedAt: at,
+    },
+  };
+  const entries = deriveTimelineEntriesFromVisibleTurnItems({
+    visibleTurnItems: [call, source],
+    optimisticMessages: [],
+  });
+  await using screen = await renderTimeline(entries, {
+    routeThreadKey: "environment-local:otis-main",
+  });
+  const label = `${new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(DateTime.formatIso(at)))} · Call ended`;
+  await expect.element(screen.getByText(label)).toBeVisible();
+  const chip = screen.container.querySelector("[data-otis-call-status]")!;
+  expect(chip.classList.contains("bg-otis-chip")).toBe(true);
+  expect(chip.classList.contains("text-otis-chip-text")).toBe(true);
+  expect(chip.classList.contains("ml-auto")).toBe(true);
+  expect(getComputedStyle(chip).backgroundColor).toBe("rgb(29, 42, 66)");
+  expect(chip.querySelector("[data-otis-hang-up]")).not.toBeNull();
+  expect(chip.closest("details")).toBeNull();
+  expect(
+    screen.container.querySelector("[data-message-role]")!.compareDocumentPosition(chip) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it("shows the Otis transcript with folding at phone and desktop sizes", async () => {
+  setup();
+  const entries = [
+    message(
+      "The launcher fingerprints each brief, assigns a run ID, and submits it to the queue so every worker can be traced back to the chat that started it.",
+      { role: "assistant" },
+      "otis-1",
+    ),
+    message(
+      "This chunk changes the plan because you want installable phone apps. Here is what it actually does.\n\n" +
+        "Checks existing projects and tools, and keeps the work in its own branch. ".repeat(12),
+      { role: "assistant" },
+      "otis-2",
+    ),
+  ];
+  await page.viewport(390, 844);
+  const container = document.createElement("div");
+  container.style.cssText = "width:100%;height:100dvh;background:black;color:#ececec";
+  await using screen = await render(
+    <SidebarProvider>
+      <div
+        data-otis-screen="true"
+        style={{
+          width: "100%",
+          maxWidth: 760,
+          margin: "auto",
+          height: "100dvh",
+          position: "relative",
+          display: "flex",
+          flexDirection: "column",
+          paddingTop: 150,
+        }}
+      >
+        <MessagesTimeline
+          {...baseProps()}
+          routeThreadKey="environment-local:otis-main"
+          timelineEntries={entries}
+          liveFollowEnabled={false}
+        />
+        <OtisChrome
+          active={false}
+          ready
+          status="Ready"
+          start={() => {}}
+          end={() => {}}
+          mute={() => {}}
+          speaker={() => {}}
+        />
+      </div>
+    </SidebarProvider>,
+    { container },
+  );
+  await expect
+    .element(screen.getByRole("button", { name: "Show more", exact: true }))
+    .toBeVisible();
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+  await page.screenshot({ path: "__screenshots__/otis-chat-390.png" });
+  await screen.getByRole("button", { name: "Show more", exact: true }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "Show less", exact: true }))
+    .toBeVisible();
+  await page.viewport(1280, 900);
+  await page.screenshot({ path: "__screenshots__/otis-chat-desktop.png" });
 });
 
 it("shows an approval's characters that a screen would not draw, and the beginning and end of one too long to show", async () => {

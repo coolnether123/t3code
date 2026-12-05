@@ -1062,8 +1062,16 @@ export const make = Effect.gen(function* () {
       firstRevealComplete = true;
       pendingMainReveals.delete(window);
       window.webContents.setBackgroundThrottling(true);
-      if (persistedSettings.mainWindowMaximized) window.maximize();
-      yield* electronWindow.reveal(window);
+      if (persistedSettings.mainWindowMaximized && !environment.backgroundLaunch) {
+        window.maximize();
+      } else if (persistedSettings.mainWindowMaximized) {
+        window.once("focus", () => {
+          if (!window.isDestroyed()) window.maximize();
+        });
+      }
+      yield* environment.backgroundLaunch
+        ? Effect.sync(() => window.showInactive())
+        : electronWindow.reveal(window);
       yield* dismissConnectingSplash;
     });
     pendingMainReveals.set(window, revealWhenReady);
@@ -1088,7 +1096,7 @@ export const make = Effect.gen(function* () {
       },
     );
     loadApplication();
-    if (environment.isDevelopment) {
+    if (environment.isDevelopment && !environment.backgroundLaunch) {
       window.webContents.openDevTools({ mode: "detach" });
     }
 
@@ -1206,7 +1214,8 @@ export const make = Effect.gen(function* () {
     });
     splash.once("ready-to-show", () => {
       if (!splash.isDestroyed()) {
-        splash.show();
+        if (environment.backgroundLaunch) splash.showInactive();
+        else splash.show();
       }
     });
     yield* logWindowInfo("connecting splash shown");

@@ -5,6 +5,9 @@ import { msg } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 
 export type ThreadActionMenuId =
+  | "move-to-section"
+  | `move-to-section:${string}`
+  | "move-to-unsorted"
   | "find"
   | "new-thread-on-branch"
   | "filter-by-project"
@@ -96,6 +99,7 @@ export function buildDraftActionMenuItems(
 }
 
 export interface ThreadActionMenuState {
+  readonly moveToSection?: ContextMenuItem<ThreadActionMenuId>;
   readonly canOperate: boolean;
   /** Settle, snooze and their undo stay available until the host denies the operate scope. */
   readonly canTriage?: boolean;
@@ -236,6 +240,7 @@ export function buildThreadActionMenuItems(
       disabled: state.canRename === false,
       separatorBefore: true,
     },
+    ...(state.moveToSection ? [state.moveToSection] : []),
     ...(state.supports.titleRegeneration
       ? [
           {
@@ -339,7 +344,7 @@ export function buildThreadActionMenuItems(
           : []),
         {
           id: "copy-thread",
-          label: resolve(msg({ context: "copy the thread contents" })`Thread`),
+          label: resolve(msg("Link to chat")),
           icon: "message-square",
         },
         { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },

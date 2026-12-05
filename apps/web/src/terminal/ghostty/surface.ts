@@ -23,6 +23,7 @@ import { isMonospaceFamily } from "../../appearanceFonts";
 import { observeResize } from "../../lib/observeResize";
 import { msg, onCurrentMessagesChange } from "gt-react";
 import { m } from "../../i18n/messages";
+import { writeDesktopClipboard } from "../../lib/desktopClipboard";
 
 const DEFAULT_TERMINAL_FONT_SIZE = 12;
 const MIN_TERMINAL_FONT_SIZE = 6;
@@ -1205,19 +1206,42 @@ export class GhosttyTerminalSurface {
       this.primeCopy(selection);
       if (event.shiftKey || event.key.toLowerCase() === "insert") {
         event.preventDefault();
-        document.execCommand("copy");
+        const token = ++this.copyShortcutToken;
+        if (!document.execCommand("copy")) {
+          void Promise.resolve().then(() => {
+            if (this.disposed || this.copyShortcutToken !== token) return;
+            return writeDesktopClipboard({ text: selection });
+          });
+        }
       } else {
         // Clear after plain non-mac Ctrl+C so the next press sends SIGINT.
         this.clearSelectionAfterCopy = !event.shiftKey && !isMacPlatform(navigator.platform);
         const clipboard = navigator.clipboard;
-        if (typeof clipboard?.writeText === "function") {
+        if (
+          typeof clipboard?.writeText === "function" ||
+          (typeof window !== "undefined" && window.desktopBridge?.writeClipboard)
+        ) {
           // Defer fallback writes until native copy can claim the token; browsers may omit copy events.
           const token = ++this.copyShortcutToken;
           void Promise.resolve().then(() => {
             if (this.disposed || this.copyShortcutToken !== token) return;
-            void clipboard.writeText(selection).then(
-              () => {
+            const write =
+              typeof clipboard?.writeText === "function"
+                ? clipboard.writeText(selection).then(
+                    () => true,
+                    () => {
+                      if (this.disposed || this.copyShortcutToken !== token) return false;
+                      return writeDesktopClipboard({ text: selection });
+                    },
+                  )
+                : writeDesktopClipboard({ text: selection });
+            void write.then(
+              (copied) => {
                 if (this.disposed || this.copyShortcutToken !== token) return;
+                if (!copied) {
+                  this.clearSelectionAfterCopy = false;
+                  return;
+                }
                 if (this.clearSelectionAfterCopy) {
                   this.clearSelectionAfterCopy = false;
                   this.clearSelection();

@@ -3,6 +3,9 @@ import {
   GitCommandError,
   OrchestrationDispatchCommandError,
 } from "@t3tools/contracts";
+import { makeSpokenBridge, SpokenBridge } from "./spoken/SpokenBridge.ts";
+import { LegacyUsageRpcGroup } from "@t3tools/contracts";
+import * as UsageResetCheck from "./usage/UsageResetCheck.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -191,6 +194,7 @@ import {
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
+import * as MessageFeedback from "./orchestration-v2/MessageFeedback.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
@@ -267,6 +271,7 @@ import { RpcInstrumentation, rpcInstrumentationLayer } from "./observability/Rpc
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
+import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
@@ -325,7 +330,7 @@ const resolveDiscoveryForConfig = <A, E, R>(
     Effect.map(Option.getOrElse(onTimeout)),
   );
 
-const resolveAvailableEditorsForConfig = <A, E, R>(
+export const resolveAvailableEditorsForConfig = <A, E, R>(
   discovery: Effect.Effect<ReadonlyArray<A>, E, R>,
 ) => resolveDiscoveryForConfig(discovery, () => []);
 
@@ -781,6 +786,7 @@ const isOtherWsRpc = (rpc: ServerWsRpc): rpc is Exclude<ServerWsRpc, SplitWsRpc>
 const serverWsRpcs = Array.from(ServerWsRpcGroup.requests.values());
 const SplitWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isSplitWsRpc));
 const OtherWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isOtherWsRpc));
+const ServerUsageRpcGroup = LegacyUsageRpcGroup.middleware(RpcInstrumentation);
 function toAuthAccessStreamEvent(
   change: Exclude<
     PairingGrantStore.BootstrapCredentialChange | SessionStore.SessionCredentialChange,
@@ -834,7 +840,11 @@ const MAX_CLIENT_APP_VERSION_LENGTH = 64;
 const MAX_CLIENT_BROWSER_LENGTH = 64;
 const MAX_CLIENT_DEVICE_MODEL_LENGTH = 80;
 
-function hasCompatibleOrchestrationProtocol(url: URL): boolean {
+export function isLegacyUsageProtocol(url: URL): boolean {
+  return !url.searchParams.has(ORCHESTRATION_PROTOCOL_QUERY_PARAM);
+}
+
+export function hasCompatibleOrchestrationProtocol(url: URL): boolean {
   return (
     url.searchParams.get(ORCHESTRATION_PROTOCOL_QUERY_PARAM) ===
     String(ORCHESTRATION_PROTOCOL_VERSION)
@@ -849,7 +859,7 @@ function readSettingsClient(url: URL) {
   };
 }
 
-function shouldUseBoundedThreadSnapshot(input: {
+export function shouldUseBoundedThreadSnapshot(input: {
   readonly acceptBoundedSnapshot?: boolean;
   readonly acceptDeferredWork?: boolean;
 }): boolean {
@@ -1511,6 +1521,7 @@ export const layerWsRpc = (
       const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
+      const messageFeedback = yield* MessageFeedback.MessageFeedback;
 
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
@@ -1577,6 +1588,8 @@ export const layerWsRpc = (
               Effect.orElseSucceed(() => null),
             );
       const usage = yield* UsageService.UsageService;
+      const resetCheck = yield* UsageResetCheck.UsageResetCheck;
+      const communityCheck = yield* UsageResetCheck.UsageCommunityCheck;
       const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
       const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
@@ -1602,9 +1615,11 @@ export const layerWsRpc = (
         threadManagement.getThreadShell,
       );
       const previewManager = yield* PreviewManager.PreviewManager;
+      const previewAutomationBroker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
       const portDiscovery = yield* PortScanner.PortDiscovery;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+      const spoken = yield* SpokenBridge;
       const acpRegistryCatalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
       const acpRegistryRuntimeCoordinator =
         yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
@@ -2086,7 +2101,9 @@ export const layerWsRpc = (
       );
 
       const mutateProject = Effect.fn("ws.projects.mutate")(function* (mutation: ProjectMutation) {
-        return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
+        return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation).pipe(
+          Effect.provideService(ProjectService.SectionEditActor, `user:${currentSession.subject}`),
+        );
       });
 
       const handlers = ServerWsRpcGroup.of({
@@ -2313,6 +2330,11 @@ export const layerWsRpc = (
                     ),
                     Effect.flatMap((workspaceStrategy) =>
                       ThreadMessageIntake.launchThread({
+                        ...(input.parentThreadId === undefined
+                          ? {}
+                          : { parentThreadId: input.parentThreadId }),
+                        ...(input.clientName === undefined ? {} : { clientName: input.clientName }),
+                        ...(input.sectionId === undefined ? {} : { sectionId: input.sectionId }),
                         commandId: input.commandId,
                         ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
                         ...(input.reuseExistingThread === undefined
@@ -2530,6 +2552,8 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.getWebhookDelivery(input)),
           ),
+        [WS_METHODS.spokenRoom]: (input) => spoken.view(input),
+        [WS_METHODS.spokenCommand]: (input) => spoken.command(input),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
         [WS_METHODS.serverGetConfig]: (_input) =>
@@ -3014,6 +3038,14 @@ export const layerWsRpc = (
         [WS_METHODS.serverGetResourceTelemetryHistory]: (input) =>
           resourceTelemetry.readHistory(input),
         [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
+        [WS_METHODS.serverGetUsageReport]: (input) => usage.readReport(input),
+        [WS_METHODS.serverGetResetCheck]: () => resetCheck.read,
+        [WS_METHODS.serverStartResetCheck]: () => resetCheck.start,
+        [WS_METHODS.serverCancelResetCheck]: () => resetCheck.cancel,
+        [WS_METHODS.serverGetCommunityCheck]: () => communityCheck.read,
+        [WS_METHODS.serverStartCommunityCheck]: () => communityCheck.start,
+        [WS_METHODS.serverCancelCommunityCheck]: () => communityCheck.cancel,
+
         [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
         [WS_METHODS.serverRetryResourceTelemetry]: (_input) => resourceTelemetry.retry,
         [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
@@ -3097,6 +3129,8 @@ export const layerWsRpc = (
           withPullRequestViewer(input, pullRequests.diffFileContents(input)),
         [WS_METHODS.pullRequestsFilesViewed]: (input) =>
           withPullRequestViewer(input, pullRequests.filesViewed(input)),
+        [WS_METHODS.messageFeedbackSet]: (input) => messageFeedback.set(input),
+        [WS_METHODS.messageFeedbackList]: (input) => messageFeedback.list(input),
         [WS_METHODS.pullRequestsChangeBreakdown]: (input) =>
           withPullRequestViewer(input, pullRequests.changeBreakdown(input)),
         [WS_METHODS.pullRequestsSetFilesViewed]: (input) =>
@@ -3642,6 +3676,13 @@ export const layerWsRpc = (
         [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
         [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),
         [WS_METHODS.previewClose]: (input) => previewManager.close(input),
+        [WS_METHODS.previewAutomationConnect]: (input) =>
+          previewAutomationBroker
+            .connect(input)
+            .pipe(Effect.flatMap((stream) => Stream.toQueue(stream, { capacity: "unbounded" }))),
+        [WS_METHODS.previewAutomationRespond]: (input) => previewAutomationBroker.respond(input),
+        [WS_METHODS.previewAutomationFocusHost]: (input) =>
+          previewAutomationBroker.focusHost(input),
         [WS_METHODS.previewList]: (input) => previewManager.list(input),
         [WS_METHODS.previewClearProfile]: (input) => serverBrowser.clearProfile(input.profileId),
         [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
@@ -3993,6 +4034,7 @@ export const WS_RPC_SERVER_OPTIONS = {
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
+    const spoken = yield* makeSpokenBridge();
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
@@ -4014,7 +4056,11 @@ export const layer = Layer.unwrap(
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const url = requestUrl(request);
-        if (Option.isNone(url) || !hasCompatibleOrchestrationProtocol(url.value)) {
+        const legacyUsage = Option.isSome(url) && isLegacyUsageProtocol(url.value);
+        if (
+          Option.isNone(url) ||
+          (!legacyUsage && !hasCompatibleOrchestrationProtocol(url.value))
+        ) {
           return HttpServerResponse.jsonUnsafe(
             {
               code: "orchestration_protocol_incompatible",
@@ -4049,7 +4095,11 @@ export const layer = Layer.unwrap(
         const reportProfiles = yield* serverBrowser.profileReporter;
         const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
           const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
-          yield* RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
+          yield* (
+            legacyUsage
+              ? RpcServer.make(ServerUsageRpcGroup, WS_RPC_SERVER_OPTIONS)
+              : RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS)
+          ).pipe(
             Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol)),
             Effect.provide(
               Layer.merge(
@@ -4084,6 +4134,7 @@ export const layer = Layer.unwrap(
               readSettingsClient(url.value),
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
+              Layer.provide(Layer.succeed(SpokenBridge, spoken)),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),

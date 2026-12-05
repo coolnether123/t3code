@@ -45,6 +45,8 @@ import {
   type OrchestratorMcpThreadListItem,
   type OrchestratorMcpThreadListResult,
   type OrchestratorMcpThreadReadInput,
+  type OrchestratorMcpRunRecoveryInput,
+  type OrchestratorMcpRunRecoveryResult,
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
@@ -68,7 +70,11 @@ import {
   resolveProjectProviderInstanceEnabled,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
-import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
+import {
+  getProviderOptionCurrentValue,
+  isAutomaticModelFallbackAllowed,
+  withLegacyUltracodeEffort,
+} from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -246,6 +252,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadReadInput,
   ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
+  readonly runRecovery: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpRunRecoveryInput,
+  ) => Effect.Effect<OrchestratorMcpRunRecoveryResult, OrchestratorMcpFailure>;
   readonly sendToThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadSendInput,
@@ -316,6 +326,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     enabled: task.enabled,
     projectId: task.projectId,
     boundThreadId: task.threadId,
+    sectionId: task.sectionId ?? null,
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
@@ -408,12 +419,17 @@ function advertisedModelsHint(models: ReadonlyArray<ServerProviderModel>, reques
 }
 
 /** Option ids and allowed values are all a delegating agent needs; labels are UI copy. */
-function capabilityModelOption(descriptor: ProviderOptionDescriptor): OrchestratorMcpModelOption {
+function capabilityModelOption(
+  descriptor: ProviderOptionDescriptor,
+  legacyPeer: boolean,
+): OrchestratorMcpModelOption {
   const defaultValue = getProviderOptionCurrentValue(descriptor);
+  const choices =
+    descriptor.type === "boolean" ? [false, true] : descriptor.options.map((choice) => choice.id);
+  const alternatives = legacyPeer ? choices : choices.filter((value) => value !== defaultValue);
   return {
     id: descriptor.id,
-    values:
-      descriptor.type === "boolean" ? [false, true] : descriptor.options.map((choice) => choice.id),
+    ...(legacyPeer || alternatives.length ? { values: alternatives } : {}),
     ...(defaultValue === undefined ? {} : { default: defaultValue }),
   };
 }
@@ -1888,12 +1904,16 @@ const make = Effect.gen(function* () {
     const requestedModel = input.target?.model;
     const antigravityTarget =
       requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
+    const fallbackModels = provider.models.filter((candidate) =>
+      isAutomaticModelFallbackAllowed(provider.driver, candidate.slug),
+    );
     const model =
       antigravityTarget?.model ??
       requestedModel ??
       (instanceId === inheritedSelection.instanceId
         ? inheritedSelection.model
-        : provider.models[0]?.slug);
+        : (fallbackModels.find((candidate) => candidate.isDefault)?.slug ??
+          fallbackModels[0]?.slug));
     if (model === undefined) {
       return yield* failure(
         "model_unavailable",
@@ -2602,6 +2622,12 @@ const make = Effect.gen(function* () {
         enabled: input.enabled ?? true,
         schedule: input.schedule,
         projectId,
+        sectionId:
+          input.sectionId === undefined
+            ? parent?.thread.projectId === projectId
+              ? (parent.thread.sectionId ?? null)
+              : null
+            : input.sectionId,
         threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
         threadMode: input.freshSession
           ? "fresh_session"
@@ -2708,6 +2734,7 @@ const make = Effect.gen(function* () {
           enabled: input.enabled ?? existing.enabled,
           schedule: input.schedule ?? existing.schedule,
           projectId: existing.projectId,
+          ...(input.sectionId === undefined ? {} : { sectionId: input.sectionId }),
           threadId,
           threadMode:
             input.freshSession === undefined && input.bindToCurrentThread === undefined
@@ -2954,23 +2981,35 @@ const make = Effect.gen(function* () {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
       );
+      // Older peer decoders require explicit defaults. New peers send includeUnavailable even when false.
+      const legacyPeer = scope.client?.linked === true && input.includeUnavailable === undefined;
       const inherited = parent?.thread.modelSelection;
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const descriptors = providers
+        .find((provider) => provider.instanceId === inherited?.instanceId)
+        ?.models.find((model) => model.slug === inherited?.model)?.capabilities?.optionDescriptors;
+      const inheritedOptions = knownOptions(inherited?.options, descriptors)?.filter((option) => {
+        const descriptor = descriptors?.find((entry) => entry.id === option.id);
+        return (
+          legacyPeer || !descriptor || option.value !== getProviderOptionCurrentValue(descriptor)
+        );
+      });
       return {
-        parentThreadId: parent?.thread.id ?? null,
-        inheritedProviderInstanceId: inherited?.instanceId ?? null,
-        inheritedModel: inherited?.model ?? null,
-        inheritedOptions:
-          knownOptions(
-            inherited?.options,
-            providers
-              .find((provider) => provider.instanceId === inherited?.instanceId)
-              ?.models.find((model) => model.slug === inherited?.model)?.capabilities
-              ?.optionDescriptors,
-          ) ?? [],
+        ...(legacyPeer && {
+          parentThreadId: null,
+          inheritedProviderInstanceId: null,
+          inheritedModel: null,
+          inheritedOptions: [],
+        }),
+        ...(parent && { parentThreadId: parent.thread.id }),
+        ...(inherited && {
+          inheritedProviderInstanceId: inherited.instanceId,
+          inheritedModel: inherited.model,
+        }),
+        ...(inheritedOptions?.length ? { inheritedOptions } : {}),
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
-        providers: providers.map((provider) => {
+        providers: providers.flatMap((provider) => {
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const enabledForCaller =
             parent === undefined ||
@@ -2983,6 +3022,14 @@ const make = Effect.gen(function* () {
             enabledForCaller ? provider : { ...provider, enabled: false },
             orchestrationCapableInstanceIds.has(provider.instanceId),
           );
+          if (
+            !legacyPeer &&
+            !input.includeUnavailable &&
+            (!enabledForCaller ||
+              !provider.enabled ||
+              (provider.models.length === 0 && constraints.length > 0))
+          )
+            return [];
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
@@ -3000,26 +3047,40 @@ const make = Effect.gen(function* () {
           return {
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
-            displayName: provider.displayName ?? null,
-            models: listed.map((model) => {
-              const options = model.capabilities?.optionDescriptors ?? [];
-              return {
-                id: model.slug,
-                ...(model.name.toLowerCase() === model.slug.toLowerCase()
-                  ? {}
-                  : { label: model.name }),
-                ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
-                ...(isFavorite(model) ? { favorite: true as const } : {}),
-              };
+            ...(legacyPeer && {
+              displayName: provider.displayName ?? null,
+              models: [],
+              constraints: [...constraints],
+              canRunChildTask: constraints.length === 0,
+              canRunCrossProviderChildTask: constraints.length === 0,
+            }),
+            ...(provider.displayName &&
+              provider.displayName !== provider.instanceId && {
+                displayName: provider.displayName,
+              }),
+            ...(listed.length > 0 && {
+              models: listed.map((model) => {
+                const options = model.capabilities?.optionDescriptors ?? [];
+                return {
+                  id: model.slug,
+                  ...(model.name.toLowerCase() === model.slug.toLowerCase()
+                    ? {}
+                    : { label: model.name }),
+                  ...(options.length === 0
+                    ? {}
+                    : {
+                        options: options.map((option) => capabilityModelOption(option, legacyPeer)),
+                      }),
+                  ...(isFavorite(model) ? { favorite: true as const } : {}),
+                };
+              }),
             }),
             ...(omitted === 0 ? {} : { omittedModels: omitted }),
             ...(provider.supportedRuntimeModes === undefined ||
             provider.supportedRuntimeModes.length === 0
               ? {}
               : { runtimeModes: [...provider.supportedRuntimeModes] }),
-            canRunChildTask: constraints.length === 0,
-            canRunCrossProviderChildTask: constraints.length === 0,
-            constraints: [...constraints],
+            ...(constraints.length ? { constraints: [...constraints] } : { canRunChildTask: true }),
           };
         }),
         features: {
@@ -3552,6 +3613,7 @@ const make = Effect.gen(function* () {
               const created = yield* threadManagement
                 .dispatch({
                   type: "thread.create",
+                  parentThreadId: scope.thread.threadId,
                   createdBy: "agent",
                   creationSource: "mcp",
                   commandId,
@@ -3776,6 +3838,116 @@ const make = Effect.gen(function* () {
         nextCursor,
         total,
       } satisfies OrchestratorMcpThreadListResult;
+    }),
+    runRecovery: Effect.fn("OrchestratorMcpService.runRecovery")(function* (scope, input) {
+      yield* requireCapability(scope);
+      const shell = yield* threadManagement
+        .getThreadShell(input.threadId)
+        .pipe(Effect.mapError(threadManagementFailure));
+      if (shell === null || shell.deletedAt !== null) {
+        return yield* threadNotFound(
+          threadManagement,
+          scope,
+          input.threadId,
+          `Thread ${input.threadId} is no longer available.`,
+        );
+      }
+      const { runs } = yield* threadManagement
+        .getThreadRecords(input.threadId, ["runs"])
+        .pipe(Effect.mapError(threadManagementFailure));
+      const matching = runs
+        .filter((run) => input.runId === undefined || run.id === input.runId)
+        .toSorted((left, right) => right.ordinal - left.ordinal);
+      const selectedRunIds = matching.slice(0, 20).map((run) => run.id);
+      const records = yield* threadManagement
+        .getThreadRecords(
+          input.threadId,
+          ["turnItems", "subagents", "runtimeRequests", "nodes", "providerTurns"],
+          {
+            turnItemRunIds: selectedRunIds,
+            subagentRunIds: selectedRunIds,
+            runtimeRequestStatuses: ["pending"],
+          },
+        )
+        .pipe(Effect.mapError(threadManagementFailure));
+      return {
+        threadId: shell.id,
+        runs: matching.slice(0, 20).map((run) => {
+          const toolCalls = records.turnItems
+            .filter(
+              (item) =>
+                item.runId === run.id &&
+                [
+                  "dynamic_tool",
+                  "command_execution",
+                  "file_change",
+                  "image_generation",
+                  "file_search",
+                  "web_search",
+                ].includes(item.type),
+            )
+            .map((item) => {
+              const resultKnown =
+                item.status === "completed" &&
+                (item.type === "dynamic_tool"
+                  ? item.output !== undefined || item.outputOmitted === true
+                  : item.type === "command_execution"
+                    ? item.exitCode !== undefined
+                    : true);
+              return {
+                itemId: item.id,
+                callId: item.nativeItemRef?.nativeId ?? item.id,
+                type: item.type,
+                status: item.status,
+                resultKnown,
+                outcome: resultKnown ? ("known" as const) : ("unknown" as const),
+                mayHaveExternalEffects: !["file_search", "web_search"].includes(item.type),
+              };
+            });
+          const nodeIds = new Set(
+            records.nodes.filter((node) => node.runId === run.id).map((node) => node.id),
+          );
+          const children = records.subagents.filter((child) => child.runId === run.id);
+          const pendingRequests = records.runtimeRequests.filter(
+            (request) => request.status === "pending" && nodeIds.has(request.nodeId),
+          );
+          return {
+            ...threadRun(records, run),
+            ...(run.recovery === undefined
+              ? {}
+              : {
+                  recovery: {
+                    ...run.recovery,
+                    updatedAt: DateTime.formatIso(run.recovery.updatedAt),
+                  },
+                }),
+            restartContinuationOfRunId: run.restartContinuationOfRunId ?? null,
+            continuationRunId:
+              runs.find((candidate) => candidate.restartContinuationOfRunId === run.id)?.id ?? null,
+            userStopEvidence: run.recovery?.status === "stopped_by_user",
+            providerTurnAccepted: records.providerTurns.some(
+              (turn) => nodeIds.has(turn.nodeId) && turn.startedAt !== null,
+            ),
+            saveOrSendUncertain: toolCalls.some(
+              (call) => !call.resultKnown && call.mayHaveExternalEffects,
+            ),
+            detailsTruncated:
+              toolCalls.length > 100 || children.length > 100 || pendingRequests.length > 100,
+            toolCalls: toolCalls.slice(0, 100),
+            children: children.slice(0, 100).map((child) => ({
+              childAgentId: child.id,
+              childThreadId: child.childThreadId,
+              status: child.status,
+            })),
+            pendingRequests: pendingRequests.slice(0, 100).map((request) => ({
+              requestId: request.id,
+              kind: request.kind,
+              status: request.status,
+            })),
+          };
+        }),
+        hasMore: matching.length > 20,
+      } satisfies OrchestratorMcpRunRecoveryResult;
     }),
     readThread: Effect.fn("OrchestratorMcpService.readThread")(function* (scope, input) {
       const runLimit = input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT;

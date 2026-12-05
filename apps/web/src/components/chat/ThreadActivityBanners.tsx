@@ -21,6 +21,7 @@ import {
   CircleStopIcon,
   GitBranchIcon,
   MessageCircleIcon,
+  PlayIcon,
   ShieldQuestionIcon,
   TargetIcon,
   TerminalIcon,
@@ -124,17 +125,23 @@ export function goalNowItem(
       </Popover>
     ),
     description: presentation.objective,
-    // Clear stops goal work; Resume would stop unrelated work, so it waits.
     actions: (
       <>
-        {presentation.canResume && !isWorking ? (
+        {presentation.canResume ? (
           <>
             <InlineButton
+              aria-label={resolve(msg("Resume goal"))}
+              title={
+                isWorking
+                  ? resolve(msg("Wait for the current work to finish before resuming this goal"))
+                  : resolve(msg("Resume goal in this chat"))
+              }
+              disabled={isWorking}
               onClick={() =>
                 void onSendCommand("/goal resume", resolve(msg("Failed to resume goal.")))
               }
             >
-              <T context="verb, resumes the goal">Resume</T>
+              <PlayIcon aria-hidden />
             </InlineButton>
             <span aria-hidden>·</span>
           </>

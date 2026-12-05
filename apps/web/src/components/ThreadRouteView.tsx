@@ -5,10 +5,11 @@ import { visibilityParentKey } from "@t3tools/client-runtime/state/threads";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
-import { T } from "gt-react";
+import { useGT, T } from "gt-react";
 import { useEffect, useState } from "react";
 
 import ChatView from "./ChatView";
+import { ArchivedChatView } from "./ArchivedChatView";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
@@ -62,6 +63,7 @@ export function ThreadRouteView({
   target: ThreadRouteTarget;
   background?: boolean;
 }) {
+  const gt = useGT();
   const navigate = useNavigate();
   const draftId = target.kind === "draft" ? target.draftId : null;
   const draftSession = useComposerDraftStore((store) =>
@@ -220,6 +222,17 @@ export function ThreadRouteView({
     view = <UnreachableEnvironmentState />;
   } else if (hiddenByTagFilter) {
     redirect = <Navigate to="/" replace />;
+  } else if (
+    renderState === "ready" &&
+    (serverThreadShell?.archivedAt != null || unlistedThread?.archivedAt != null)
+  ) {
+    view = (
+      <ArchivedChatView
+        key={scopedThreadKey(target.threadRef)}
+        threadRef={target.threadRef}
+        title={serverThreadShell?.title ?? unlistedThread?.title ?? gt`Archived chat`}
+      />
+    );
   } else if (offShellBlocked) {
     // Before the shell bootstraps, a listed visible thread can still look off-shell.
     if (bootstrapComplete && unlistedThread !== null) redirect = <Navigate to="/" replace />;

@@ -2,6 +2,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import {
   CommandId,
+  dateOnlyThreadTitle,
   type ChatAttachment,
   type MessageId,
   type OrchestrationV2AppThread,
@@ -13,8 +14,8 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -236,11 +237,14 @@ const make = Effect.gen(function* () {
         modelSelection: settings.textGenerationModelSelection,
         projectId: projection.thread.projectId,
       });
-      const generatedTitle = result.title.trim();
+      const generatedTitle = dateOnlyThreadTitle(
+        result.title.trim(),
+        DateTime.formatIso(projection.thread.createdAt),
+      );
       return generatedTitle === "New thread" ||
         (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())
         ? { status: "unchanged" as const }
-        : { status: "renamed" as const, title: result.title };
+        : { status: "renamed" as const, title: generatedTitle };
     }).pipe(
       Effect.retry({
         times: input.kind.type === "initial" ? 2 : 0,

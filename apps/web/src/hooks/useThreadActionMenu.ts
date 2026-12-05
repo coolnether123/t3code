@@ -334,6 +334,7 @@ export function useThreadActionMenu(input: {
           copyThreadIdToClipboard(thread.id, { threadId: thread.id });
           return;
         case "archive": {
+          if (!threadRuntimeCanArchive(thread.runtime)) return;
           if (confirmThreadArchive) {
             const confirmed = await settlePromise(() =>
               api.dialogs.confirm(m(msg`Archive thread "${{ title: thread.title }}"?`)),
@@ -409,5 +410,5 @@ export function useThreadActionMenu(input: {
     void readLocalApi()?.contextMenu.close();
   };
 
-  return { openMenu, closeMenu, readMenu };
+  return { openMenu, closeMenu, readMenu, archive: () => readMenu()?.run("archive") };
 }

@@ -193,6 +193,7 @@ function setup() {
         {
           environmentId: id,
           label: id,
+          color: "#64748b",
           displayUrl: null,
           relayManaged: false,
           entry: {

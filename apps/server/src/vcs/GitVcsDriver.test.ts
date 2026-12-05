@@ -1447,7 +1447,10 @@ it.effect("checkpoint capture skips untracked nested repositories without a comm
       `160000 commit ${nestedHead}\tcommitted\n`,
     );
     assert.deepEqual(yield* fileSystem.readFile(path.join(cwd, ".git", "index")), originalIndex);
-    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+    assert.deepEqual(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }), {
+      restored: true,
+      commitOid: (yield* git(["rev-parse", checkpointRef])).stdout.trim(),
+    });
     assert.strictEqual(
       yield* fileSystem.readFileString(path.join(cwd, nested, "private.txt")),
       "nested\n",
@@ -2854,11 +2857,11 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
         yield* fileSystem.writeFileString(addedPath, "new\n");
         if (staged) yield* runGit(cwd, ["add", "added.txt"]);
         assert.isTrue(
-          yield* driver.checkpoints.restoreCheckpoint({
+          (yield* driver.checkpoints.restoreCheckpoint({
             cwd,
             checkpointRef,
             fallbackToHead: false,
-          }),
+          })).restored,
         );
         assert.isTrue(yield* fileSystem.exists(cwd));
         assert.isFalse(yield* fileSystem.exists(addedPath));
@@ -2873,7 +2876,8 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
       yield* fileSystem.writeFileString(path.join(cwd, "untracked", ".gitignore"), "hidden.txt\n");
       yield* fileSystem.writeFileString(path.join(cwd, "untracked", "hidden.txt"), "remove\n");
       assert.isTrue(
-        yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false }),
+        (yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false }))
+          .restored,
       );
       assert.strictEqual(yield* fileSystem.readFileString(path.join(cwd, "ignored.txt")), "keep\n");
       assert.isFalse(yield* fileSystem.exists(path.join(cwd, "untracked")));
@@ -2952,8 +2956,16 @@ it.effect("restores a checkpoint before the first commit without staging its fil
       yield* fileSystem.writeFileString(path.join(cwd, "file.txt"), "changed\n");
       yield* fileSystem.writeFileString(path.join(cwd, "added.txt"), "new\n");
 
-      assert.isTrue(
+      assert.deepEqual(
         yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false }),
+        {
+          restored: true,
+          commitOid: (yield* driver.execute({
+            operation: "test",
+            cwd: root,
+            args: ["rev-parse", checkpointRef],
+          })).stdout.trim(),
+        },
       );
 
       assert.strictEqual(
@@ -2987,7 +2999,8 @@ it.effect("restores edits to skip-worktree files whose checkpoint content matche
     yield* fileSystem.writeFileString(skippedPath, "later\n");
 
     assert.isTrue(
-      yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false }),
+      (yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false }))
+        .restored,
     );
 
     assert.strictEqual(yield* fileSystem.readFileString(skippedPath), "original\n");
@@ -3038,11 +3051,11 @@ it.effect("sparse restore rewrites manual skip-worktree files and keeps exclusio
 
     for (const restoreCwd of [captureCwd, cwd]) {
       assert.isTrue(
-        yield* driver.checkpoints.restoreCheckpoint({
+        (yield* driver.checkpoints.restoreCheckpoint({
           cwd: restoreCwd,
           checkpointRef,
           fallbackToHead: false,
-        }),
+        })).restored,
       );
       assert.strictEqual(yield* fs.readFileString(path.join(cwd, "in/skipped")), "original\n");
       assert.strictEqual(yield* fs.readFileString(path.join(cwd, "in/s space")), "original\n");
@@ -3130,11 +3143,11 @@ it.effect("restores and deletes checkpoints inside populated submodules", () =>
       yield* fileSystem.writeFileString(`${file}.added`, "new\n");
     }
     assert.isTrue(
-      yield* driver.checkpoints.restoreCheckpoint({
+      (yield* driver.checkpoints.restoreCheckpoint({
         cwd: root,
         checkpointRef,
         fallbackToHead: false,
-      }),
+      })).restored,
     );
 
     assert.deepStrictEqual(
@@ -3758,4 +3771,53 @@ it.effect("git metrics count fsync fallback and transient retry subprocesses sep
     Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     Effect.provideService(Metric.MetricRegistry, new Map()),
   ),
+);
+
+it.effect.each(["win32", "linux"] as const)(
+  "checkpoint working-tree commands enable Git long paths only on Windows (%s)",
+  (platform) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const liveProcess = yield* VcsProcess.VcsProcess;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-long-paths-" });
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+      // An unborn nested repository fails the first `add`, so recovery's listing runs too.
+      yield* git(["init", "empty"]);
+      const observedArgs: ReadonlyArray<string>[] = [];
+      const platformDriver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provideService(VcsProcess.VcsProcess, {
+          run: (input) => {
+            observedArgs.push(input.args);
+            return liveProcess.run(input);
+          },
+        }),
+      );
+
+      yield* platformDriver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      yield* fs.writeFileString(path.join(cwd, "file.txt"), "changed\n");
+      assert.isTrue(
+        (yield* platformDriver.checkpoints.restoreCheckpoint({ cwd, checkpointRef })).restored,
+      );
+
+      assert.strictEqual(yield* fs.readFileString(path.join(cwd, "file.txt")), "unstaged\n");
+      assert.strictEqual((yield* git(["ls-tree", checkpointRef, "--", "empty"])).stdout, "");
+      for (const command of ["add", "ls-files", "restore", "clean", "reset"]) {
+        const calls = observedArgs.filter(
+          (args) => args.includes(command) && (command !== "ls-files" || args.includes("--others")),
+        );
+        assert.isNotEmpty(calls, `Expected checkpoint command: ${command}`);
+        for (const args of calls) {
+          const setting = args.indexOf("core.longpaths=true");
+          if (platform === "win32") {
+            assert.strictEqual(args[setting - 1], "-c", args.join(" "));
+            assert.isBelow(setting, args.indexOf(command), args.join(" "));
+          } else {
+            assert.strictEqual(setting, -1, args.join(" "));
+          }
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );

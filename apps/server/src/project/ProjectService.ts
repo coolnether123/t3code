@@ -8,6 +8,7 @@ import {
   type ProjectTrackedFolder,
   type ProjectUpdatePayload,
   type ProjectSnapshot,
+  type ProjectSection,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -34,6 +35,7 @@ import {
   decodeProjectCommandRejection,
   encodeProjectCommandRejection,
   planProjectCommand,
+  findClientSection,
   type ProjectCommand,
 } from "../orchestration-v2/ProjectCommands.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -69,6 +71,10 @@ export interface ProjectUpdateInput extends ProjectUpdatePayload {
 }
 
 export interface ProjectBootstrapInput extends ProjectCreateInput {}
+
+export class SectionEditActor extends Context.Reference<string>("t3/project/SectionEditActor", {
+  defaultValue: () => "server",
+}) {}
 
 export interface ProjectDeleteInput {
   readonly commandId: CommandId;
@@ -156,6 +162,11 @@ export class ProjectService extends Context.Service<
       ProjectServiceError
     >;
     readonly update: (input: ProjectUpdateInput) => Effect.Effect<Project, ProjectServiceError>;
+    readonly ensureSection: (input: {
+      readonly commandId: CommandId;
+      readonly projectId: ProjectId;
+      readonly name: string;
+    }) => Effect.Effect<ProjectSection, ProjectServiceError>;
     readonly delete: (input: ProjectDeleteInput) => Effect.Effect<Project, ProjectServiceError>;
     readonly getById: (
       projectId: ProjectId,
@@ -228,6 +239,10 @@ export const make = Effect.gen(function* () {
     projectIcon: row.projectIcon,
     scripts: row.scripts,
     trackedFolders: row.trackedFolders,
+    sections: row.sections ?? [],
+    sectionHistory: row.sectionHistory ?? [],
+    unsortedSectionCollapsed: row.unsortedSectionCollapsed ?? false,
+    sectionSortOrder: row.sectionSortOrder ?? "recent",
     pinnedAt: row.pinnedAt,
     archivedAt: row.archivedAt,
     createdAt: row.createdAt,
@@ -433,6 +448,7 @@ export const make = Effect.gen(function* () {
         state: { project, workspaceOwner },
         eventId,
         now,
+        actor: yield* SectionEditActor,
       });
       if (Result.isSuccess(planned)) {
         const { receipt, committed } = yield* eventSink.commitProjectCommand({
@@ -666,6 +682,16 @@ export const make = Effect.gen(function* () {
           : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
         ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
         ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
+        ...(input.sections === undefined ? {} : { sections: input.sections }),
+        ...(input.sectionSortOrder === undefined
+          ? {}
+          : { sectionSortOrder: input.sectionSortOrder }),
+        ...(input.expectedSections === undefined
+          ? {}
+          : { expectedSections: input.expectedSections }),
+        ...(input.unsortedSectionCollapsed === undefined
+          ? {}
+          : { unsortedSectionCollapsed: input.unsortedSectionCollapsed }),
         ...(input.archived === undefined ? {} : { archived: input.archived }),
       } as const;
       // Checked against the row under the lock: an update that ran meanwhile may have moved the
@@ -745,6 +771,43 @@ export const make = Effect.gen(function* () {
       return { project: yield* create(input), created: true };
     },
   );
+
+  const ensureSection: ProjectService["Service"]["ensureSection"] = Effect.fn(
+    "ProjectService.ensureSection",
+  )(function* (input) {
+    const name = input.name.trim();
+    if (!name || name.length > 128) {
+      return yield* new ProjectInvalidError({
+        projectId: input.projectId,
+        detail: "Invalid section name.",
+      });
+    }
+    const sectionEventId = yield* idAllocator.allocate.event({ commandId: input.commandId }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProjectOperationError({
+            operation: "dispatch-project-command",
+            projectId: input.projectId,
+            cause,
+          }),
+      ),
+    );
+    yield* commit({
+      type: "project.meta.update",
+      commandId: input.commandId,
+      projectId: input.projectId,
+      ensureSection: { id: `client-${sectionEventId}`, name, collapsed: false },
+    });
+    const project = yield* readCommitted(input.projectId);
+    const section = findClientSection(project.sections ?? [], name);
+    if (section === undefined) {
+      return yield* new ProjectInvalidError({
+        projectId: input.projectId,
+        detail: "Section no longer exists.",
+      });
+    }
+    return section;
+  });
 
   const deleteChildThread = Effect.fn("ProjectService.deleteChildThread")(function* (
     input: ProjectDeleteInput,
@@ -942,6 +1005,7 @@ export const make = Effect.gen(function* () {
   );
 
   return ProjectService.of({
+    ensureSection,
     create,
     bootstrap,
     update,

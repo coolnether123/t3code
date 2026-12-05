@@ -13,6 +13,7 @@ const testState = vi.hoisted(() => {
     branch: null as string | null,
     environmentSelection: undefined as "manual" | undefined,
   };
+  let workspaceRoot = "/remote/project";
   let connectedEnvironmentIds = ["environment-primary", "environment-ssh"];
   let targetSettings = {
     defaultThreadEnvMode: "local" as "local" | "worktree" | null,
@@ -81,6 +82,15 @@ const testState = vi.hoisted(() => {
     get projectFileRead() {
       return projectFileRead;
     },
+    get projectRemoved() {
+      return projectRemoved;
+    },
+    get workspaceRoot() {
+      return workspaceRoot;
+    },
+    useWorkroom() {
+      workspaceRoot = "/Users/test/Codex_Workroom";
+    },
     get connectedEnvironmentIds() {
       return connectedEnvironmentIds;
     },
@@ -120,6 +130,7 @@ const testState = vi.hoisted(() => {
         branch: null,
         environmentSelection: undefined,
       };
+      workspaceRoot = "/remote/project";
       connectedEnvironmentIds = ["environment-primary", "environment-ssh"];
       targetSettings = {
         defaultThreadEnvMode: workspaceDefaults.envMode,
@@ -177,7 +188,8 @@ vi.mock("@t3tools/client-runtime/environment", () => ({
   scopeProjectRef: (environmentId: string, projectId: string) => ({ environmentId, projectId }),
   scopeThreadRef: (environmentId: string, threadId: string) => ({ environmentId, threadId }),
 }));
-vi.mock("@t3tools/contracts", () => ({
+vi.mock("@t3tools/contracts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@t3tools/contracts")>()),
   DEFAULT_RUNTIME_MODE: "default",
   DEFAULT_SERVER_SETTINGS: {},
 }));
@@ -248,7 +260,9 @@ vi.mock("../state/entities", () => {
   const project = {
     id: "project-remote",
     environmentId: "environment-ssh",
-    workspaceRoot: "/remote/project",
+    get workspaceRoot() {
+      return testState.workspaceRoot;
+    },
     defaultThreadEnvMode: null,
     defaultModelSelection: null,
   };
@@ -277,6 +291,7 @@ vi.mock("../uiStateStore", () => ({
   useUiStateStore: () => [],
 }));
 vi.mock("./useSettings", () => ({ getClientSettings: () => ({}) }));
+vi.mock("./useSidebarEnvironmentScope", () => ({ useSidebarEnvironmentScope: vi.fn() }));
 
 import { readPendingWorkspaceDefault } from "../lib/draftWorkspaceDefaults";
 import { resolveDefaultProjectRef, useNewThreadHandler } from "./useHandleNewThread";
@@ -389,6 +404,32 @@ describe.each([
       "Read the playbook. ",
     );
     expect(testState.draftStore.setPrompt.mock.invocationCallOrder[0]).toBeLessThan(
+      testState.router.navigate.mock.invocationCallOrder[0] ?? 0,
+    );
+  });
+
+  it("binds the section and Christine's Workroom model before navigation", async () => {
+    testState.reset(draft);
+    testState.useWorkroom();
+    const pending = useNewThreadHandler()(
+      { environmentId: "environment-ssh", projectId: "project-remote" } as never,
+      { sectionId: "ita", envMode: "local" },
+    );
+    testState.completeProjectFileRead(null);
+    const opened = await pending;
+    expect(testState.draftStore.setDraftThreadContext).toHaveBeenCalledWith(opened?.draftId, {
+      sectionId: "ita",
+    });
+    expect(testState.draftStore.setModelSelection).toHaveBeenLastCalledWith(
+      opened?.draftId,
+      {
+        instanceId: "codex-christine",
+        model: "gpt-6.1-sol",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+      { replaceOptions: true },
+    );
+    expect(testState.draftStore.setModelSelection.mock.invocationCallOrder.at(-1)).toBeLessThan(
       testState.router.navigate.mock.invocationCallOrder[0] ?? 0,
     );
   });

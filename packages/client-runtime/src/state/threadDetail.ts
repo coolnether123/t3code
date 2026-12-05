@@ -6,6 +6,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
+import { runRecoveryRows } from "@t3tools/shared/orchestrationV2Recovery";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 
@@ -605,6 +606,18 @@ export function createEnvironmentThreadDetailAtoms<E>(
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-pending-requests:${key}`));
   });
 
+  const recoveryRowsAtomFamily = Atom.family((key: string) => {
+    let previous: OrchestrationV2ThreadProjection["runs"] | undefined;
+    let rows: ReturnType<typeof runRecoveryRows> = [];
+    return Atom.make((get) => {
+      const runs = Option.getOrNull(get(threadStateValueAtomFamily(key)).data)?.runs;
+      if (runs !== previous) {
+        previous = runs;
+        rows = runRecoveryRows(runs ?? []);
+      }
+      return rows;
+    }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-recovery:${key}`));
+  });
   const statusAtomFamily = Atom.family((key: string) =>
     Atom.make((get) => get(threadStateValueAtomFamily(key)).status).pipe(
       Atom.setIdleTTL(0),
@@ -640,6 +653,7 @@ export function createEnvironmentThreadDetailAtoms<E>(
   );
 
   return {
+    recoveryRowsAtom: (ref: ScopedThreadRef) => recoveryRowsAtomFamily(threadKey(ref)),
     worktreePathAtom: (ref: ScopedThreadRef) => worktreePathAtomFamily(threadKey(ref)),
     workspaceMutationIdAtom: (ref: ScopedThreadRef) =>
       workspaceMutationIdAtomFamily(threadKey(ref)),

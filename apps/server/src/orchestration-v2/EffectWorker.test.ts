@@ -120,6 +120,7 @@ function layerExecutorFor(input: {
         open: () => Effect.die("unused open"),
         get: () => Effect.succeedNone,
         isLive: () => Effect.succeed(false),
+        getAuxiliaryOwner: () => Effect.undefined,
         close: () => Effect.void,
         closeInstance: () => Effect.void,
         release: () => record("release"),
@@ -821,6 +822,7 @@ it.effect.each([3, 4])(
               providerTurns: [],
               runtimeRequests: [],
               turnItems: [],
+              subagents: [],
               attempts: [],
             } as unknown as OrchestrationV2ThreadProjection),
           dispatch: () =>

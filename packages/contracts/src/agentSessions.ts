@@ -48,11 +48,39 @@ export const AgentSessionScanResult = Schema.Struct({
 });
 export type AgentSessionScanResult = typeof AgentSessionScanResult.Type;
 
+export const SelectedCodexThread = Schema.Struct({
+  providerInstanceId: ProviderInstanceId,
+  nativeThreadId: TrimmedNonEmptyString,
+  sourceWorkspaceRoot: TrimmedNonEmptyString,
+});
+export type SelectedCodexThread = typeof SelectedCodexThread.Type;
+
 export const AgentSessionImportInput = Schema.Struct({
   projectId: ProjectId,
   expectedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
+  selectedCodexThreads: Schema.optional(
+    Schema.Array(SelectedCodexThread).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  ),
 });
 export type AgentSessionImportInput = typeof AgentSessionImportInput.Type;
+
+export class AgentSessionSelectionError extends Schema.TaggedError<AgentSessionSelectionError>()(
+  "AgentSessionSelectionError",
+  {
+    reason: Schema.Literals([
+      "unlisted",
+      "handoff-owned",
+      "source-changed",
+      "missing",
+      "already-owned",
+      "workspace-changed",
+    ]),
+  },
+) {
+  override get message(): string {
+    return `Selected Codex import refused: ${this.reason}. No selected batch was started.`;
+  }
+}
 
 export class AgentSessionImportProjectNotFoundError extends Schema.TaggedError<AgentSessionImportProjectNotFoundError>()(
   "AgentSessionImportProjectNotFoundError",

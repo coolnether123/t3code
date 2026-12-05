@@ -52,6 +52,8 @@ import {
   revertThreadCheckpoint,
   resumeThreadQueue,
   startThreadTurn,
+  updateProject,
+  updateThreadMetadata,
 } from "./commands.ts";
 
 const layerTestRandom = Layer.succeed(
@@ -151,6 +153,43 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
 });
 
 describe("V2 environment commands", () => {
+  it.effect("persists section layout and marks explicit moves, including Unsorted, as manual", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const projects: ProjectMutation[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects });
+      const sections = [{ id: "client", name: "Client", collapsed: true }];
+      yield* updateProject({
+        projectId: ProjectId.make("project"),
+        sections,
+        expectedSections: [],
+        unsortedSectionCollapsed: true,
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      yield* updateThreadMetadata({ threadId: v2ThreadId, sectionId: "client" }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+      yield* updateThreadMetadata({ threadId: v2ThreadId, sectionId: null }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+      for (const childrenExpanded of [true, false]) {
+        yield* updateThreadMetadata({ threadId: v2ThreadId, childrenExpanded }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        );
+      }
+      expect(projects[0]).toMatchObject({
+        type: "project.update",
+        sections,
+        expectedSections: [],
+        unsortedSectionCollapsed: true,
+      });
+      expect(commands).toMatchObject([
+        { type: "thread.metadata.update", sectionId: "client", sectionAssignment: "manual" },
+        { type: "thread.metadata.update", sectionId: null, sectionAssignment: "manual" },
+        { type: "thread.metadata.update", childrenExpanded: true },
+        { type: "thread.metadata.update", childrenExpanded: false },
+      ]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
   it.effect("distinguishes sending a selected queued message from resuming queue order", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];
@@ -285,6 +324,7 @@ describe("V2 environment commands", () => {
         titleSeed: "Continue here",
         bootstrap: {
           createThread: {
+            sectionId: "ita",
             projectId: ProjectId.make("project-1"),
             title: "Thread",
             modelSelection: v2Projection.thread.modelSelection,
@@ -298,6 +338,7 @@ describe("V2 environment commands", () => {
       }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
 
       expect(launches[0]).toMatchObject({
+        sectionId: "ita",
         threadId: v2ThreadId,
         title: "Continue here",
         generateTitle: true,

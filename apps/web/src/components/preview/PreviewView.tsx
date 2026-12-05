@@ -9,6 +9,7 @@ import type {
   DesktopPreviewScreenshotArtifact,
 } from "@t3tools/contracts";
 import { previewStreamDownloadUrl } from "@t3tools/client-runtime/preview/server-browser-stream";
+import { namedClipboardTarget, writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -690,11 +691,7 @@ export function PreviewView({
               : gt`Unable to copy recording path`,
           description,
         });
-      if (!navigator.clipboard?.writeText) {
-        reportCopyFailure(gt`Clipboard API unavailable.`);
-        return;
-      }
-      void navigator.clipboard.writeText(artifact.path).then(
+      void writeTextToClipboard(artifact.path, namedClipboardTarget("file path")).then(
         () => {
           pathCopied = true;
           renderCaptureToast();

@@ -10,6 +10,7 @@ import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListSection } from "../../components/ui/ListSection";
 import { collectMobileAssistantTextSelectors } from "../../lib/assistantCitationSelection";
 import { Button } from "../../components/ui/Button";
+import { MessageFeedbackButtons } from "./MessageFeedbackButtons";
 import * as Dialog from "../../components/ui/Dialog";
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH, type AssistantCitation } from "@t3tools/contracts";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -505,6 +506,7 @@ function AssistantForkButton(props: {
   const [busy, setBusy] = useState(false);
   const canFork = canForkProjectedAssistantItem({
     projectedItem: props.projectedItem,
+    run: support.run,
     capabilities: support.providerSession?.capabilities,
   });
   const runId = props.projectedItem.item.runId;
@@ -2788,6 +2790,16 @@ function renderFeedEntry(
               buttonSize={props.replyActionSize.button}
               iconSize={props.replyActionSize.icon}
             />
+            {message.projectedItem ? (
+              <MessageFeedbackButtons
+                environmentId={props.environmentId}
+                threadId={message.projectedItem.sourceThreadId}
+                messageId={message.id}
+                iconColor={iconSubtleColor}
+                buttonSize={props.replyActionSize.button}
+                iconSize={props.replyActionSize.icon}
+              />
+            ) : null}
             {message.projectedItem ? (
               <AssistantForkButton
                 environmentId={props.environmentId}

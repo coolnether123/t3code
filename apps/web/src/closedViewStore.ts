@@ -68,6 +68,8 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
       return surface.id === surface.kind;
     case "preview":
       return surface.resourceId === null || typeof surface.resourceId === "string";
+    case "agent-browser":
+      return typeof surface.resourceId === "string" && isThreadRef(surface.threadRef);
     case "file":
       return (
         typeof surface.relativePath === "string" &&
@@ -91,6 +93,13 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
       return (
         (surface.title === null || typeof surface.title === "string") &&
         decodeLinkedThreadSurface(surface)?.id === surface.id
+      );
+    case "section":
+      return (
+        typeof surface.sectionId === "string" &&
+        typeof surface.title === "string" &&
+        typeof surface.project?.environmentId === "string" &&
+        typeof surface.project?.projectId === "string"
       );
     case "pull-request":
       return (

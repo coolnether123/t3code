@@ -4,7 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { AuthSessionId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { AuthSessionId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -31,6 +31,8 @@ import {
   launchModelSelection,
   readLatestMessages,
   readOutputSchema,
+  resolveStartModelSelection,
+  resolveStartParent,
   resolveProject,
   threadCommand,
   type ThreadTools,
@@ -154,6 +156,58 @@ it.effect("list includes delegated threads across pages and still leaves out sub
   ),
 );
 
+it.effect("start retains its complete T3 parent and refuses incomplete agent origins", () =>
+  Effect.gen(function* () {
+    assert.strictEqual(
+      yield* resolveStartParent().pipe(Effect.provideService(HostProcess.Environment, {})),
+      undefined,
+    );
+    const parent = { threadId: "parent", environmentId: "local", providerInstanceId: "codex" };
+    assert.deepStrictEqual(
+      yield* resolveStartParent().pipe(
+        Effect.provideService(HostProcess.Environment, {
+          T3CODE_THREAD_ID: parent.threadId,
+          T3CODE_ENVIRONMENT_ID: parent.environmentId,
+          T3CODE_PROVIDER_INSTANCE_ID: parent.providerInstanceId,
+        }),
+      ),
+      parent,
+    );
+    const refused = yield* resolveStartParent().pipe(
+      Effect.provideService(HostProcess.Environment, { T3CODE_THREAD_ID: "parent" }),
+      Effect.flip,
+    );
+    assert.strictEqual(refused._tag, "ThreadUsageError");
+  }),
+);
+
+it.effect("start preserves an explicit Sol medium selection without substituting a model", () =>
+  Effect.gen(function* () {
+    const selection = yield* resolveStartModelSelection({
+      provider: Option.some("codex"),
+      model: Option.some("gpt-6.1-sol"),
+      reasoningEffort: Option.some("medium"),
+    });
+    assert.deepStrictEqual(selection, {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-6.1-sol",
+      options: [{ id: "reasoningEffort", value: "medium" }],
+    });
+    const missingModel = yield* resolveStartModelSelection({
+      provider: Option.none(),
+      model: Option.none(),
+      reasoningEffort: Option.some("medium"),
+    }).pipe(Effect.flip);
+    assert.strictEqual(missingModel._tag, "ThreadUsageError");
+    const projectDefault = yield* resolveStartModelSelection({
+      provider: Option.none(),
+      model: Option.none(),
+      reasoningEffort: Option.none(),
+    });
+    assert.strictEqual(projectDefault, undefined);
+  }),
+);
+
 it.effect(
   "start resolves project ids and registered aliases through absolute, relative, and home-relative paths",
   () =>
@@ -219,6 +273,11 @@ it.effect(
               case "t3_project_list":
                 return Effect.succeed({ structuredContent: { projects, nextCursor: null } });
               case "t3_thread_launch":
+                assert.deepEqual(args.parent, {
+                  threadId: "parent",
+                  environmentId: "local",
+                  providerInstanceId: "codex",
+                });
                 return Effect.succeed({
                   structuredContent: { threadId, projectId: args.projectId, runId: null },
                 });
@@ -259,6 +318,11 @@ it.effect(
         ]).pipe(
           Effect.provideService(HostProcess.HomeDirectory, home),
           Effect.provideService(HostProcess.WorkingDirectory, cwd),
+          Effect.provideService(HostProcess.Environment, {
+            T3CODE_THREAD_ID: "parent",
+            T3CODE_ENVIRONMENT_ID: "local",
+            T3CODE_PROVIDER_INSTANCE_ID: "codex",
+          }),
         );
         assert.strictEqual(
           (yield* TestConsole.logLines).at(-1),

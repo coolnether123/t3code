@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Nodes } from "mdast";
@@ -9,12 +9,90 @@ import { unified, type Processor } from "unified";
 import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
 
 export const THREAD_LINK_PROTOCOL = "t3-thread";
+const LINK_ID = /^[A-Za-z0-9][A-Za-z0-9_:./%()-]{0,254}$/;
+const validLinkId = (id: string) => {
+  if (!LINK_ID.test(id) || /%(?![\da-f]{2})/i.test(id)) return false;
+  try {
+    const decoded = decodeURIComponent(id);
+    return (
+      LINK_ID.test(decoded) && !decoded.split("/").some((part) => part === "." || part === "..")
+    );
+  } catch {
+    return false;
+  }
+};
+
+export type DesktopChatLink =
+  | { readonly kind: "thread"; readonly threadId: ThreadId; readonly messageId?: MessageId }
+  | { readonly kind: "section"; readonly sectionId: string };
+
+export function desktopThreadLink(threadId: ThreadId): string {
+  return `t3code://thread/${hostedSegment(threadId)}`;
+}
+
+export function formatThreadMessageLink(
+  thread: ScopedThreadRef | ThreadId,
+  messageId: MessageId,
+): string {
+  const path =
+    typeof thread === "string"
+      ? desktopThreadLink(thread)
+      : `/${hostedSegment(thread.environmentId)}/${hostedSegment(thread.threadId)}`;
+  return `${path}?message=${encodeURIComponent(messageId)}`;
+}
+
+function parseMessageId(value: string): MessageId | undefined {
+  return value.length > 0 && value === value.trim() ? MessageId.make(value) : undefined;
+}
+
+export function threadMessageFromLocation(href: string, thread: ScopedThreadRef) {
+  const url = new URL(href, DEFAULT_HOSTED_APP_URL);
+  const parts = url.pathname.split("/");
+  try {
+    if (
+      parts.length !== 3 ||
+      decodeURIComponent(parts[1]!) !== thread.environmentId ||
+      decodeURIComponent(parts[2]!) !== thread.threadId ||
+      !url.searchParams.has("message")
+    )
+      return null;
+    const values = url.searchParams.getAll("message");
+    url.searchParams.delete("message");
+    return {
+      messageId: values.length === 1 ? parseMessageId(values[0]!) : undefined,
+      cleanHref: url.pathname + url.search + url.hash,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseDesktopChatLink(href: string): DesktopChatLink | null {
+  const match = /^t3code:\/\/(thread|chat|section)\/([^/?#]+)(?:\?message=([^&#?]+))?$/.exec(href);
+  if (!match) return null;
+  try {
+    const id = decodeURIComponent(match[2]!);
+    if (!validLinkId(id)) return null;
+    if (match[3] !== undefined) {
+      const messageId = parseMessageId(decodeURIComponent(match[3].replaceAll("+", " ")));
+      return match[1] !== "section" && messageId
+        ? { kind: "thread", threadId: ThreadId.make(id), messageId }
+        : null;
+    }
+    return match[1] === "section"
+      ? { kind: "section", sectionId: id }
+      : { kind: "thread", threadId: ThreadId.make(id) };
+  } catch {
+    return null;
+  }
+}
 const V1_PREFIX = `${THREAD_LINK_PROTOCOL}://v1/`;
 const V2_PREFIX = `${THREAD_LINK_PROTOCOL}://v2/`;
 const HOSTED_PREFIX = `${DEFAULT_HOSTED_APP_URL}/threads/`;
 const HOSTED_SEGMENT = "[A-Za-z0-9_%-]+(?:\\.+[A-Za-z0-9_%-]+)*";
 const HOSTED_LINK = `${HOSTED_PREFIX.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${HOSTED_SEGMENT}/${HOSTED_SEGMENT}`;
 const THREAD_HREF = String.raw`t3-thread:\/\/v[12]\/`;
+const DESKTOP_LINK = String.raw`t3code:\/\/(?:thread|chat)\/[A-Za-z0-9_%:.-]+`;
 // Unescaped brackets end a label, so consecutive unclosed brackets cannot restart a long scan.
 const LABEL = String.raw`(?:\\[^\n]|[^\\[\]\n])*`;
 const FLAT_LABEL = new RegExp(`^${LABEL}$`);
@@ -54,7 +132,7 @@ const LABEL_MARKER = new RegExp(String.raw`${ESCAPED_CHARACTER}|[[\]\n<\`]`, "g"
 const DESTINATION_PADDING = String.raw`[ \t]*(?:(?:\r\n?|\n)[ \t]*)?`;
 const DESTINATION_END = String.raw`${DESTINATION_PADDING}\)`;
 const PADDED_DESTINATION_END = new RegExp(`^${DESTINATION_END}`);
-const THREAD_DESTINATION = String.raw`(?:(?:<(?<angleHref>${THREAD_HREF}[^\s<>]+|${HOSTED_LINK})>|(?<href>${HOSTED_LINK}))${DESTINATION_END}|(?<customHref>${THREAD_HREF}))`;
+const THREAD_DESTINATION = String.raw`(?:(?:<(?<angleHref>${THREAD_HREF}[^\s<>]+|${HOSTED_LINK}|${DESKTOP_LINK})>|(?<href>${HOSTED_LINK}|${DESKTOP_LINK}))${DESTINATION_END}|(?<customHref>${THREAD_HREF}))`;
 const PARSED_THREAD_DESTINATION = new RegExp(`^${THREAD_DESTINATION}`);
 const TITLE_BREAK = String.raw`(?:\r\n?|\n)(?![ \t]*(?:\r|\n))`;
 const titleChars = (forbidden: string) =>
@@ -66,9 +144,9 @@ const LINK_PATTERNS = [
   String.raw`\[(?<label>${LABEL})\]\(${DESTINATION_PADDING}${THREAD_DESTINATION}`,
   // A bare destination is read by readDestination, which balances nested parentheses and escapes.
   String.raw`\[${LABEL}\]\((?:${DESTINATION_PADDING}(?:<[^<>\r\n]*>(?:${TITLE_SEPARATOR}${LINK_TITLE})?${DESTINATION_END}|${LINK_TITLE}${DESTINATION_END}|(?<siteHref>(?=[^\s)])))|${DESTINATION_END})`,
-  String.raw`<(?<autolink>${THREAD_HREF}[^\s<>]+|${HOSTED_LINK})>`,
+  String.raw`<(?<autolink>${THREAD_HREF}[^\s<>]+|${HOSTED_LINK}|${DESKTOP_LINK})>`,
   // After a URL character the hosted link is part of a longer URL, such as a redirect target.
-  String.raw`(?<![A-Za-z0-9%/?#=&@+-])(?<bare>${HOSTED_LINK})(?!\.*[\w%/?#-])`,
+  String.raw`(?<![A-Za-z0-9%/?#=&@+-])(?<bare>${HOSTED_LINK}|${DESKTOP_LINK})(?!\.*[\w%/?#-])`,
 ].join("|");
 const THREAD_LINK = new RegExp(`${ESCAPED_CHARACTER}|${LINK_PATTERNS}`, "gm");
 const THREAD_LINK_OUTSIDE_CODE = new RegExp(
@@ -210,15 +288,23 @@ function parseHostedThreadLink(href: string): ThreadLink | null {
  * except in a hosted link, which escapes them itself.
  */
 export function parseThreadLinkHref(href: string): ThreadLink | null {
+  const desktop = parseDesktopChatLink(href);
+  if (desktop?.kind === "thread") return { environmentId: null, threadId: desktop.threadId };
   if (href.startsWith(HOSTED_PREFIX)) return parseHostedThreadLink(href);
   if (href.startsWith(V1_PREFIX)) {
-    const threadId = Option.getOrNull(decodeThreadId(href.slice(V1_PREFIX.length)));
+    const id = href.slice(V1_PREFIX.length);
+    const threadId = validLinkId(id) ? Option.getOrNull(decodeThreadId(id)) : null;
     return threadId === null ? null : { environmentId: null, threadId };
   }
   if (!href.startsWith(V2_PREFIX)) return null;
   const path = href.slice(V2_PREFIX.length);
   const slash = path.indexOf("/");
   if (slash < 0) return null;
+  if (
+    !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,254}$/.test(path.slice(0, slash)) ||
+    !validLinkId(path.slice(slash + 1))
+  )
+    return null;
   const environmentId = Option.getOrNull(decodeEnvironmentId(path.slice(0, slash)));
   const threadId = Option.getOrNull(decodeThreadId(path.slice(slash + 1)));
   return environmentId === null || threadId === null ? null : { environmentId, threadId };
@@ -227,7 +313,9 @@ export function parseThreadLinkHref(href: string): ThreadLink | null {
 function percentDecodedThreadLinkId(threadId: ThreadId): ThreadId | null {
   try {
     const decoded = decodeURIComponent(threadId);
-    return decoded === threadId ? null : Option.getOrNull(decodeThreadId(decoded));
+    return decoded === threadId || !validLinkId(decoded)
+      ? null
+      : Option.getOrNull(decodeThreadId(decoded));
   } catch {
     return null;
   }
@@ -304,7 +392,11 @@ export function formatHostedThreadLink(
 }
 
 export function hasThreadLinks(markdown: string): boolean {
-  return markdown.includes(`${THREAD_LINK_PROTOCOL}://v`) || markdown.includes(HOSTED_PREFIX);
+  return (
+    markdown.includes(`${THREAD_LINK_PROTOCOL}://v`) ||
+    markdown.includes(HOSTED_PREFIX) ||
+    markdown.includes("t3code://")
+  );
 }
 
 /** Every thread the markdown's links can name, so their titles are keyed reads. */

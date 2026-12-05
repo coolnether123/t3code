@@ -65,13 +65,15 @@ const UNAVAILABLE = {
 export async function loadCitedHistory(input: {
   readonly signal: AbortSignal;
   readonly readThread: () => Promise<CitedThreadSnapshot | null>;
+  readonly wholeMessage?: boolean;
   readonly loadThrough: () => Promise<HistoryPageResult>;
 }): Promise<CitedHistoryOutcome> {
   for (let attempts = 0; ; attempts += 1) {
     const thread = await input.readThread();
     if (thread === null || input.signal.aborted) return { _tag: "aborted" };
     if (thread.loadFailed) return COULD_NOT_LOAD;
-    if (thread.message === "assistant") return { _tag: "found" };
+    if (thread.message === "assistant" || (input.wholeMessage && thread.message === "other"))
+      return { _tag: "found" };
     if (thread.message === "other") {
       return {
         _tag: "failed",
@@ -80,7 +82,7 @@ export async function loadCitedHistory(input: {
       };
     }
     if (!thread.hasMoreHistory) return UNAVAILABLE;
-    if (attempts >= MAX_CITATION_PAGES) return COULD_NOT_LOAD;
+    if (!input.wholeMessage && attempts >= MAX_CITATION_PAGES) return COULD_NOT_LOAD;
     const result = await input.loadThrough();
     if (input.signal.aborted) return { _tag: "aborted" };
     if (result._tag === "error") return COULD_NOT_LOAD;
@@ -156,7 +158,8 @@ export function citedThreadSnapshot(input: {
   };
 }
 
-interface CitedHistoryKey {
+export interface CitedHistoryKey {
+  readonly wholeMessage?: boolean;
   readonly key: string;
   readonly environmentId: AssistantCitationRequest["citation"]["environmentId"];
   readonly threadId: AssistantCitationRequest["citation"]["threadId"];
@@ -195,7 +198,7 @@ function waitForSettledThread(
  * Plain-object keys compare structurally, so one activation is one procedure.
  */
 const citedHistoryAtom = Atom.family(
-  ({ key, environmentId, threadId, messageId }: CitedHistoryKey) => {
+  ({ key, environmentId, threadId, messageId, wholeMessage = false }: CitedHistoryKey) => {
     const ref = { environmentId, threadId };
     const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
     const historyAtom = environmentThreadDetails.historyAtom(ref);
@@ -214,6 +217,7 @@ const citedHistoryAtom = Atom.family(
       const controller = new AbortController();
       get.addFinalizer(() => controller.abort());
       void loadCitedHistory({
+        wholeMessage,
         signal: controller.signal,
         readThread: () => waitForSettledThread(get.registry, settledThreadAtom, controller.signal),
         loadThrough: async () => {
@@ -229,7 +233,7 @@ const citedHistoryAtom = Atom.family(
         },
       }).then((outcome) => {
         if (outcome._tag === "aborted") return;
-        if (outcome._tag === "failed") {
+        if (!wholeMessage && outcome._tag === "failed") {
           toastManager.add({
             type: "warning",
             title: m(outcome.title),
@@ -256,4 +260,8 @@ export function useCitedHistory(request: AssistantCitationRequest | null): Cited
           messageId: request.citation.messageId,
         }),
   );
+}
+
+export function useMessageLinkHistory(key: CitedHistoryKey | null) {
+  return useAtomValue(key ? citedHistoryAtom(key) : NO_CITED_HISTORY_ATOM);
 }

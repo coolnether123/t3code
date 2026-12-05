@@ -6,6 +6,7 @@ import { AnchoredToastProvider } from "../ui/toast";
 import { MessageCopyButton } from "./MessageCopyButton";
 
 it("explains a denied clipboard write and lets the same message be copied again", async () => {
+  using _legacy = vi.spyOn(document, "execCommand").mockReturnValue(false);
   await using screen = await render(
     <AnchoredToastProvider timeout={0}>
       <MessageCopyButton text="A message to copy" />
@@ -27,4 +28,26 @@ it("explains a denied clipboard write and lets the same message be copied again"
 
   await expect.element(page.getByText("Copied!", { exact: true })).not.toBeInTheDocument();
   await expect.element(copy).toBeDisabled();
+});
+
+it("copies the message with a fake Electron bridge when renderer permission is denied", async () => {
+  const nativeWrite = vi.fn().mockResolvedValue(true);
+  vi.stubGlobal("desktopBridge", { writeClipboard: nativeWrite });
+  using _legacy = vi.spyOn(document, "execCommand").mockReturnValue(false);
+  using _write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockRejectedValue(new DOMException("Document is not focused", "NotAllowedError"));
+  try {
+    await using screen = await render(
+      <AnchoredToastProvider timeout={0}>
+        <MessageCopyButton text="Isolated message fixture" />
+      </AnchoredToastProvider>,
+    );
+    await screen.getByRole("button", { name: "Copy message" }).click();
+    await vi.waitFor(() =>
+      expect(nativeWrite).toHaveBeenCalledExactlyOnceWith({ text: "Isolated message fixture" }),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

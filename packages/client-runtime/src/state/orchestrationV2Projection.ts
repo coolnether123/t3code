@@ -1,4 +1,5 @@
 import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
+import { preserveRunRecovery } from "@t3tools/shared/orchestrationV2Recovery";
 import {
   applyOrchestrationV2ThreadVisit,
   isQueuedProviderThreadPlaceholder,
@@ -361,7 +362,11 @@ export function applyOrchestrationV2ProjectionEvent(
         event.payload.output === undefined && known?.output !== undefined
           ? { ...event.payload, output: known.output }
           : event.payload;
-      const next = { ...base, runs: upsertEntity(base.runs, run) };
+      const recovery = preserveRunRecovery(known?.recovery, run.recovery);
+      const next = {
+        ...base,
+        runs: upsertEntity(base.runs, { ...run, ...(recovery === undefined ? {} : { recovery }) }),
+      };
       const visible = { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
       const wasQueued = known?.status === "queued";
       return wasQueued && event.payload.status !== "queued"

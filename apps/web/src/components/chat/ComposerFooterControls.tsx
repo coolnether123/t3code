@@ -1,7 +1,14 @@
-import type { ModelSelection, ProviderInstanceId, RuntimeMode } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ModelSelection,
+  ProjectId,
+  ProviderInstanceId,
+  RuntimeMode,
+} from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { T, useGT, useMessages } from "gt-react";
-import { type ComponentProps, memo, use, useId, useRef, useState } from "react";
+import { type ComponentProps, lazy, memo, Suspense, use, useId, useRef, useState } from "react";
+import { useAtomValue } from "@effect/atom-react";
 
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -17,6 +24,57 @@ import {
   RuntimeModeLimitsTargetContext,
   useProviderRuntimeModeLimits,
 } from "../../state/runtimeModeLimits";
+import { serverEnvironment } from "../../state/server";
+
+const ScheduledTaskCreateDialog = lazy(() =>
+  import("../settings/ScheduledTasksSettings").then((module) => ({
+    default: module.ScheduledTaskCreateDialog,
+  })),
+);
+
+export function ComposerScheduleAction(props: {
+  environmentId: EnvironmentId;
+  projectId: ProjectId | null;
+  sectionId?: string | null | undefined;
+  prompt: string;
+  disabled: boolean;
+}) {
+  const canCreate = useAtomValue(
+    serverEnvironment.upsertScheduledTask.permissionAtom(props.environmentId),
+  );
+  const [draft, setDraft] = useState<{
+    environmentId: EnvironmentId;
+    projectId: ProjectId;
+    sectionId?: string | null | undefined;
+    prompt: string;
+  } | null>(null);
+  const disabled = props.disabled || !canCreate || !props.projectId || !props.prompt.trim();
+
+  return (
+    <>
+      <ComposerControl
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          if (disabled || !props.projectId) return;
+          setDraft({
+            environmentId: props.environmentId,
+            projectId: props.projectId,
+            sectionId: props.sectionId,
+            prompt: props.prompt,
+          });
+        }}
+      >
+        <T>Make schedule</T>
+      </ComposerControl>
+      {draft ? (
+        <Suspense fallback={null}>
+          <ScheduledTaskCreateDialog {...draft} onClose={() => setDraft(null)} />
+        </Suspense>
+      ) : null}
+    </>
+  );
+}
 
 export type RuntimeModeOption = ReturnType<typeof resolveRuntimeModeOption>;
 export const ComposerFooterModeControls = memo(function ComposerFooterModeControls(props: {

@@ -16,6 +16,23 @@ const state = vi.hoisted(() => ({
   confirm: vi.fn(async (_message: string) => true),
   connectPairing: vi.fn(async (_input: { pairingUrl: string }) => ({ _tag: "Success" })),
   localEnvironmentDisabled: false,
+  toast: vi.fn(),
+}));
+
+vi.mock(import("../../state/presentation"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    environmentSummaries: {
+      ...actual.environmentSummaries,
+      connectedEnvironmentIdsAtom: Atom.make([EnvironmentId.make("local")]),
+    },
+  };
+});
+vi.mock(import("../ui/toast"), async (original) => ({
+  ...(await original()),
+  toastManager: { add: state.toast } as never,
 }));
 
 // One connected primary environment that can read pull requests. Its project list and
@@ -108,6 +125,7 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { DesktopWebLinkCoordinator } from "./DesktopWebLinkCoordinator";
+import { useSectionLinkStore } from "../../sectionLinkStore";
 
 const discoverySettled = allReachableShellsLiveAtom as Atom.Writable<boolean>;
 const environmentId = EnvironmentId.make("local");
@@ -202,6 +220,61 @@ it("holds a launch PR link until project discovery settles, then opens the PR vi
   });
   expect(state.navigate).toHaveBeenCalledExactlyOnceWith(pullRequestView);
   expect(state.openScratchProject).not.toHaveBeenCalled();
+});
+
+it.each(["thread", "chat"])("opens a desktop %s link directly after discovery", async (kind) => {
+  setup();
+  state.preview.mockResolvedValue(
+    AsyncResult.success({ "thread-1": { title: "Chat", projectId } }),
+  );
+  appAtomRegistry.set(discoverySettled, true);
+  await using _coordinator = await mount(`t3code://${kind}/thread-1`);
+  await vi.waitFor(() =>
+    expect(state.navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId, threadId: "thread-1" },
+    }),
+  );
+  expect(state.openScratchProject).not.toHaveBeenCalled();
+  expect(state.openLink).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["t3code://thread/missing", "Chat not found or no longer available."],
+  ["t3code://thread/a?command=run", "This chat link is not valid."],
+])("reports %s without opening a URL or creating a chat", async (url, description) => {
+  setup();
+  state.preview.mockResolvedValue(AsyncResult.success({}));
+  appAtomRegistry.set(discoverySettled, true);
+  await using _coordinator = await mount(url);
+  await vi.waitFor(() =>
+    expect(state.toast).toHaveBeenCalledWith(expect.objectContaining({ description })),
+  );
+  expect(state.navigate).not.toHaveBeenCalled();
+  expect(state.openScratchProject).not.toHaveBeenCalled();
+  expect(state.openLink).not.toHaveBeenCalled();
+});
+
+it("reveals a section on its environment without updating the project", async () => {
+  setup();
+  state.projects = [{ ...project, sections: [{ id: "client", name: "Client", collapsed: true }] }];
+  useSectionLinkStore.setState({ target: null });
+  appAtomRegistry.set(discoverySettled, true);
+  await using _coordinator = await mount("t3code://section/client");
+  await vi.waitFor(() =>
+    expect(useSectionLinkStore.getState().target).toMatchObject({
+      environmentId,
+      projectId,
+      sectionId: "client",
+    }),
+  );
+  expect(state.navigate).toHaveBeenCalledExactlyOnceWith({
+    to: "/section/$sectionId",
+    params: { sectionId: "client" },
+  });
+  expect(state.preview).not.toHaveBeenCalled();
+  expect(state.openScratchProject).not.toHaveBeenCalled();
+  useSectionLinkStore.setState({ target: null });
 });
 
 const sha = "a".repeat(40);

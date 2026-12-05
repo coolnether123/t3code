@@ -252,6 +252,13 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
 
 export const SETTINGS_SEARCH_ITEMS = [
   {
+    id: "computers",
+    title: m(msg`Computer names and colors`),
+    to: "/settings/appearance",
+    scope: "environment-defaults",
+    searchTerms: ["computer name color colour identity"],
+  },
+  {
     id: "storage-worktree-keep-when",
     targetId: "storage-worktrees",
     title: msg("Keep worktrees with local changes"),
@@ -347,6 +354,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/appearance",
     searchTerms: [msg("appearance light dark system mode")],
     targetId: "appearance",
+  },
+  {
+    id: "birthday-celebration",
+    title: m(msg`Birthday celebration`),
+    to: "/settings/appearance",
+    searchTerms: ["birthday celebration party confetti notes"],
+    targetId: "birthday-celebration",
   },
   {
     id: "theme",

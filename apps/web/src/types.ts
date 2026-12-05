@@ -52,8 +52,12 @@ export interface ChatFileAttachment extends ContractChatFileAttachment {
   readonly htmlRender?: boolean;
 }
 
-// Render unknown attachment contracts as inert rows so newer servers cannot crash older clients.
-export type ChatUnknownAttachment = ContractChatUnknownAttachment;
+// Attachment types this build does not know pass through with the contract
+// shape. The UI renders them as inert rows so a newer server cannot crash an
+// older client.
+export type ChatUnknownAttachment = ContractChatUnknownAttachment & {
+  readonly previewUrl?: string;
+};
 
 export type ChatAttachment = ChatImageAttachment | ChatFileAttachment | ChatUnknownAttachment;
 

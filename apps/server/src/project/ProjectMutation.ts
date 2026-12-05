@@ -53,6 +53,16 @@ export const projectMutationOperation = Effect.fn("projectMutationOperation")(fu
           ? {}
           : { untrackFolders: mutation.untrackFolders }),
         ...(mutation.pinned === undefined ? {} : { pinned: mutation.pinned }),
+        ...(mutation.sections === undefined ? {} : { sections: mutation.sections }),
+        ...(mutation.sectionSortOrder === undefined
+          ? {}
+          : { sectionSortOrder: mutation.sectionSortOrder }),
+        ...(mutation.expectedSections === undefined
+          ? {}
+          : { expectedSections: mutation.expectedSections }),
+        ...(mutation.unsortedSectionCollapsed === undefined
+          ? {}
+          : { unsortedSectionCollapsed: mutation.unsortedSectionCollapsed }),
         ...(mutation.archived === undefined ? {} : { archived: mutation.archived }),
       });
 

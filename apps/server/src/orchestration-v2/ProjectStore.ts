@@ -7,6 +7,9 @@ import {
   ProjectId,
   ProjectScript,
   ProjectTrackedFolders,
+  ProjectSections,
+  ProjectSectionHistory,
+  ProjectSectionSortOrder,
   ThreadEnvMode,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -42,6 +45,10 @@ export const ProjectRow = Schema.Struct({
   projectIcon: Schema.NullOr(StoredProjectIcon),
   scripts: Schema.Array(ProjectScript),
   trackedFolders: ProjectTrackedFolders,
+  sections: Schema.optional(ProjectSections),
+  sectionHistory: Schema.optional(ProjectSectionHistory),
+  unsortedSectionCollapsed: Schema.optional(Schema.Boolean),
+  sectionSortOrder: Schema.optional(ProjectSectionSortOrder),
   pinnedAt: Schema.NullOr(IsoDateTime),
   archivedAt: Schema.NullOr(IsoDateTime),
   createdAt: IsoDateTime,
@@ -58,6 +65,9 @@ const ProjectDbRow = Schema.Struct({
   projectIcon: Schema.NullOr(Schema.fromJsonString(StoredProjectIcon)),
   scripts: Schema.fromJsonString(Schema.Array(ProjectScript)),
   trackedFolders: Schema.fromJsonString(ProjectTrackedFolders),
+  sections: Schema.fromJsonString(ProjectSections),
+  sectionHistory: Schema.fromJsonString(ProjectSectionHistory),
+  unsortedSectionCollapsed: Schema.BooleanFromBit,
 });
 
 function toShell(row: ProjectRow): OrchestrationProjectShell {
@@ -74,6 +84,10 @@ function toShell(row: ProjectRow): OrchestrationProjectShell {
     projectIcon: row.projectIcon,
     scripts: row.scripts,
     trackedFolders: row.trackedFolders,
+    sections: row.sections ?? [],
+    sectionHistory: row.sectionHistory ?? [],
+    unsortedSectionCollapsed: row.unsortedSectionCollapsed ?? false,
+    sectionSortOrder: row.sectionSortOrder ?? "recent",
     pinnedAt: row.pinnedAt,
     archivedAt: row.archivedAt,
     createdAt: row.createdAt,
@@ -136,6 +150,10 @@ export const make = Effect.gen(function* () {
         project_icon_json AS "projectIcon",
         scripts_json AS "scripts",
         tracked_folders_json AS "trackedFolders",
+        sections_json AS "sections",
+        section_history_json AS "sectionHistory",
+        unsorted_section_collapsed AS "unsortedSectionCollapsed",
+        section_sort_order AS "sectionSortOrder",
         pinned_at AS "pinnedAt",
         archived_at AS "archivedAt",
         created_at AS "createdAt",
@@ -158,7 +176,13 @@ export const make = Effect.gen(function* () {
   });
 
   const upsertRow = (row: ProjectRow) =>
-    encodeRow(row).pipe(
+    encodeRow({
+      ...row,
+      sections: row.sections ?? [],
+      sectionHistory: row.sectionHistory ?? [],
+      unsortedSectionCollapsed: row.unsortedSectionCollapsed ?? false,
+      sectionSortOrder: row.sectionSortOrder ?? "recent",
+    }).pipe(
       Effect.flatMap(
         (encoded) => sql`
           INSERT INTO projection_projects (
@@ -173,6 +197,10 @@ export const make = Effect.gen(function* () {
             project_icon_json,
             scripts_json,
             tracked_folders_json,
+            sections_json,
+            section_history_json,
+            unsorted_section_collapsed,
+            section_sort_order,
             pinned_at,
             archived_at,
             created_at,
@@ -191,6 +219,10 @@ export const make = Effect.gen(function* () {
             ${encoded.projectIcon},
             ${encoded.scripts},
             ${encoded.trackedFolders},
+            ${encoded.sections},
+            ${encoded.sectionHistory},
+            ${encoded.unsortedSectionCollapsed},
+            ${encoded.sectionSortOrder},
             ${encoded.pinnedAt},
             ${encoded.archivedAt},
             ${encoded.createdAt},
@@ -213,6 +245,10 @@ export const make = Effect.gen(function* () {
             project_icon_json = excluded.project_icon_json,
             scripts_json = excluded.scripts_json,
             tracked_folders_json = excluded.tracked_folders_json,
+            sections_json = excluded.sections_json,
+            section_history_json = excluded.section_history_json,
+            unsorted_section_collapsed = excluded.unsorted_section_collapsed,
+            section_sort_order = excluded.section_sort_order,
             pinned_at = excluded.pinned_at,
             archived_at = excluded.archived_at,
             created_at = excluded.created_at,
@@ -266,6 +302,9 @@ export const make = Effect.gen(function* () {
           projectIcon: payload.projectIcon ?? null,
           scripts: payload.scripts,
           trackedFolders: payload.trackedFolders ?? [],
+          sections: [],
+          sectionHistory: [],
+          unsortedSectionCollapsed: false,
           pinnedAt: null,
           archivedAt: null,
           createdAt: payload.createdAt,
@@ -299,10 +338,36 @@ export const make = Effect.gen(function* () {
         ...(payload.projectIcon === undefined ? {} : { projectIcon: payload.projectIcon }),
         ...(payload.scripts === undefined ? {} : { scripts: payload.scripts }),
         ...(payload.trackedFolders === undefined ? {} : { trackedFolders: payload.trackedFolders }),
+        ...(payload.sections === undefined ? {} : { sections: payload.sections }),
+        ...(payload.sectionSortOrder === undefined
+          ? {}
+          : { sectionSortOrder: payload.sectionSortOrder }),
+        ...(payload.sectionHistory === undefined
+          ? {}
+          : { sectionHistory: [...(row.sectionHistory ?? []), ...payload.sectionHistory] }),
+        ...(payload.unsortedSectionCollapsed === undefined
+          ? {}
+          : { unsortedSectionCollapsed: payload.unsortedSectionCollapsed }),
         ...(payload.pinnedAt === undefined ? {} : { pinnedAt: payload.pinnedAt }),
         ...(payload.archivedAt === undefined ? {} : { archivedAt: payload.archivedAt }),
         updatedAt: payload.updatedAt,
       }).pipe(mapError("apply"));
+      const sectionIds = new Set(payload.sections?.map((section) => section.id));
+      if (
+        payload.sections !== undefined &&
+        (row.sections ?? []).some((section) => !sectionIds.has(section.id))
+      ) {
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.sectionId', NULL, '$.sectionManualOverride', json('true'))
+          WHERE project_id = ${payload.projectId}
+            AND json_extract(payload_json, '$.sectionId') IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM json_each((SELECT sections_json FROM projection_projects WHERE project_id = ${payload.projectId})) AS section
+              WHERE json_extract(section.value, '$.id') = json_extract(payload_json, '$.sectionId')
+            )
+        `.pipe(mapError("apply"));
+      }
     },
   );
 

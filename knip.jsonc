@@ -33,6 +33,22 @@
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
         "knip-schemas.ts",
+        // Windows maintenance entry points are loaded by Task Scheduler and PowerShell.
+        "t3-build-job.mjs",
+        "t3-deploy.mjs",
+        "t3-supervisor.mjs",
+        "t3-nightly-sync.mjs",
+        "t3-nightly-check.mjs",
+        "t3-nightly-task-links.mjs",
+        // Installed interactively once, then launchd loads the existing sync controller.
+        "register-t3-nightly-macos.mjs",
+        "t3-nightly-web-proof.cjs",
+        "t3-database-rehearsal.mjs",
+        "t3-macos-nightly-gates.mjs",
+        "t3-nightly-mac-release.mjs",
+        "t3-*.fixture.mjs",
+        "import-codex-history.mjs",
+        "otis-call-acceptance.mjs",
         "linux-after-pack.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
@@ -62,12 +78,20 @@
         "scripts/probe-claude-fork-local-rollback-replay.ts",
         "scripts/update-test-shard-weights.ts",
         "scripts/verify-background-live.ts",
+        // The desktop coordinator invokes these scripts from its instructions.
+        "scripts/codex-desktop-coordinator-prompt.ts",
+        "scripts/codex-desktop-mailbox.ts",
         "src/provider/testFixtures/*.mjs",
         // graphqlgen reads its config.
         "graphql.config.ts",
       ],
       // The generated operations export every selection's class.
-      "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
+      "ignoreIssues": {
+        "**/*.graphql.ts": ["exports", "types", "namespaceMembers"],
+        // Dormant fork implementations remain available without starting new background work.
+        "src/provider/CodexRequestDeadline.ts": ["files"],
+        "src/usage/ClaudeQuotaSampler.ts": ["files"],
+      },
       // Keep the transitive Effect runtime pinned for standalone npm installs.
       // The Vite+ web build prerequisite.
       // Native and disk-loaded provider packages stay external to the bundle; the
@@ -110,6 +134,8 @@
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
+      // Browser mocking loads this optional @vitest/mocker peer at runtime.
+      "ignoreDependencies": ["msw"],
     },
     "apps/docs": {
       // The blume CLI loads its config by file name.
@@ -121,6 +147,8 @@
       "ignoreDependencies": ["@astrojs/check", "@t3tools/docs"],
     },
     "apps/mobile": {
+      // The current Limits screen owns its chart; retain the earlier reusable chart API.
+      "ignoreIssues": { "src/features/usage/UsageQuotaCharts.tsx": ["files"] },
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
       "entry": [
         "index.ts!",

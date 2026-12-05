@@ -10,7 +10,6 @@ import {
 import { readEnvironmentScope } from "../../state/session";
 import type {
   EnvironmentId,
-  ProjectId,
   ScheduledTask,
   ScheduledTaskThreadMode,
   ScheduledTaskUpsertInput,
@@ -87,7 +86,12 @@ import {
   unbindDraftFromThread,
   type ScheduledTaskDraft as Draft,
 } from "./scheduledTaskDraft";
-import { settingsTargetsForProject } from "./settings-environment-filter.logic";
+import {
+  ALL_TASK_SECTIONS,
+  NO_TASK_SECTION,
+  scheduledTaskSections,
+  matchesScheduledTaskSection,
+} from "@t3tools/client-runtime/scheduled-task-sections";
 import {
   useScheduledTaskDestinationLabel,
   useScheduledTaskEditor,
@@ -454,20 +458,39 @@ export function SettingsScheduledTasksRouteScreen() {
       subscription.remove();
     };
   });
-  const { availableTargets, selectedTargets, selectedProjectKey, projectGroups } =
-    useSettingsEnvironmentFilter();
-  const selectedGroup = projectGroups.find((group) => group.key === selectedProjectKey);
-  const visibleEnvironments = settingsTargetsForProject(
-    selectedTargets,
-    selectedProjectKey === null ? null : selectedGroup,
+  const { availableTargets, selectedTargets } = useSettingsEnvironmentFilter();
+  const visibleEnvironments = selectedTargets;
+  const projects = useProjects();
+  const sections = scheduledTaskSections(
+    projects.filter((project) =>
+      visibleEnvironments.some(
+        (environment) => environment.environmentId === project.environmentId,
+      ),
+    ),
   );
-  const { startEditor, resetEditor } = useScheduledTaskEditor();
+  const [sectionFilter, setSectionFilter] = useState(ALL_TASK_SECTIONS);
+  const { startEditor, resetEditor, draftForEnvironment } = useScheduledTaskEditor();
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
   const insets = useSafeAreaInsets();
-  const environmentMenu = useSettingsEnvironmentMenu();
+  const environmentMenu = useSettingsEnvironmentMenu(false);
   const newTask = () => {
     if (visibleEnvironments.length === 0) return;
-    resetEditor();
+    const section = sections.find((entry) => entry.value === sectionFilter);
+    const target = visibleEnvironments.find(
+      (entry) => entry.environmentId === section?.project.environmentId,
+    );
+    if (section && target) {
+      startEditor({
+        environmentId: target.environmentId,
+        environmentLabel: target.label,
+        draft: {
+          ...draftForEnvironment(target.environmentId),
+          projectId: section.project.id,
+          sectionId: section.sectionId,
+          modelSelection: null,
+        },
+      });
+    } else resetEditor();
     navigation.navigate("SettingsScheduledTaskNew");
   };
 
@@ -493,21 +516,32 @@ export function SettingsScheduledTasksRouteScreen() {
         contentContainerClassName="gap-5 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        <SettingsSection>
+          <SelectRow
+            label={gt`Section`}
+            value={
+              sectionFilter === ALL_TASK_SECTIONS
+                ? "All sections"
+                : sectionFilter === NO_TASK_SECTION
+                  ? "No section"
+                  : (sections.find((section) => section.value === sectionFilter)?.label ??
+                    "Section unavailable")
+            }
+            actions={[
+              { id: ALL_TASK_SECTIONS, title: gt`All sections` },
+              ...sections.map((section) => ({ id: section.value, title: section.label })),
+              { id: NO_TASK_SECTION, title: gt`No section` },
+            ]}
+            onSelect={setSectionFilter}
+          />
+        </SettingsSection>
         {visibleEnvironments.length > 0 ? (
           visibleEnvironments.map((environment) => (
             <EnvironmentTasks
               key={environment.environmentId}
               environment={environment}
               now={now}
-              projectIds={
-                selectedProjectKey === null
-                  ? null
-                  : (selectedGroup?.members
-                      .filter(
-                        (member) => member.project.environmentId === environment.environmentId,
-                      )
-                      .map((member) => member.project.id) ?? [])
-              }
+              sectionFilter={sectionFilter}
               onEdit={(task) => {
                 startEditor({
                   environmentId: environment.environmentId,
@@ -876,6 +910,9 @@ function TaskForm({
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       projectId: draft.projectId,
+      ...(config?.environment.capabilities.scheduledTaskSections
+        ? { sectionId: draft.sectionId }
+        : {}),
       modelSelection: withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
       schedule,
       enabled: draft.enabled,
@@ -971,6 +1008,33 @@ function TaskForm({
         </SettingsSection>
 
         <SettingsSection title={gt({ context: "section heading: project and model" })`Context`}>
+          <SelectRow
+            label={gt`Section`}
+            value={
+              draft.sectionId === null
+                ? gt`No section`
+                : (projects
+                    .find((project) => project.id === draft.projectId)
+                    ?.sections?.find((section) => section.id === draft.sectionId)?.name ??
+                  "Section unavailable")
+            }
+            actions={
+              config?.environment.capabilities.scheduledTaskSections
+                ? [
+                    { id: " no-section", title: gt`No section` },
+                    ...(
+                      projects.find((project) => project.id === draft.projectId)?.sections ?? []
+                    ).map((section) => ({ id: section.id, title: section.name })),
+                  ]
+                : []
+            }
+            onSelect={(id) =>
+              setDraft((current) => ({
+                ...current,
+                sectionId: id === " no-section" ? null : id,
+              }))
+            }
+          />
           <SelectRow
             label={gt`Project`}
             value={
@@ -1462,6 +1526,7 @@ function TaskForm({
           !canOperate ||
           dictationPending ||
           taskMissing ||
+          (!!draft.sectionId && !config?.environment.capabilities.scheduledTaskSections) ||
           environmentUnavailable ||
           automaticBaseRefLoading ||
           // The server refuses an enabled webhook task under this policy.
@@ -1567,23 +1632,24 @@ function WebhookScheduleDetails({
 function EnvironmentTasks({
   environment,
   now,
-  projectIds,
+  sectionFilter,
   onEdit,
 }: {
   readonly environment: SettingsTarget;
   readonly now: number;
-  readonly projectIds: readonly ProjectId[] | null;
+  readonly sectionFilter: string;
   readonly onEdit: (task: ScheduledTask) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
   const environmentId = environment.environmentId;
+  const projects = useProjects().filter((project) => project.environmentId === environmentId);
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
-  const visibleTasks = tasks.data?.tasks.filter(
-    (task) => projectIds === null || projectIds.includes(task.projectId),
+  const visibleTasks = tasks.data?.tasks.filter((task) =>
+    matchesScheduledTaskSection(task, environmentId, sectionFilter),
   );
   const canOperate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
@@ -1645,9 +1711,7 @@ function EnvironmentTasks({
           <T>Loading tasks…</T>
         </Text>
       ) : visibleTasks?.length === 0 ? (
-        <Text className="p-4 text-base text-foreground-muted">
-          {projectIds === null ? gt`No scheduled tasks yet.` : gt`No tasks in this project.`}
-        </Text>
+        <Text className="p-4 text-base text-foreground-muted">{gt`No tasks match this section.`}</Text>
       ) : (
         visibleTasks?.map((task, index) => (
           <View
@@ -1668,6 +1732,14 @@ function EnvironmentTasks({
             >
               <Text textRole="body" className="text-foreground" numberOfLines={1}>
                 {task.title}
+              </Text>
+              <Text className="text-sm text-foreground-muted">
+                {task.sectionId == null
+                  ? gt`No section`
+                  : (projects
+                      .find((project) => project.id === task.projectId)
+                      ?.sections?.find((section) => section.id === task.sectionId)?.name ??
+                    gt`Section unavailable`)}
               </Text>
               <Text className="text-sm text-foreground-muted" numberOfLines={2}>
                 {!task.enabled

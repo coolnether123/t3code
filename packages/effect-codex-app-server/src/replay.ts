@@ -286,7 +286,9 @@ function normalizeThreadRequest(frame: unknown, ignoredConfigKeys: ReadonlySet<s
       ([key]) =>
         key !== "mcp_servers" &&
         !key.startsWith("mcp_servers.") &&
-        key !== "shell_environment_policy.set.T3CODE_THREAD_ID",
+        key !== "shell_environment_policy.set.T3CODE_THREAD_ID" &&
+        key !== "shell_environment_policy.set.T3CODE_ENVIRONMENT_ID" &&
+        key !== "shell_environment_policy.set.T3CODE_PROVIDER_INSTANCE_ID",
     ),
   );
   for (const key of ignoredConfigKeys) delete owned[key];
@@ -578,5 +580,5 @@ const makeReplayClientWithState = Effect.fn(
 
   yield* drainInbound();
 
-  return yield* CodexClient.make(stdio, options, terminationError);
+  return yield* CodexClient.make(stdio, options, () => terminationError);
 });

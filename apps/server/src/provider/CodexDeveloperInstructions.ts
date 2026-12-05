@@ -1,4 +1,8 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts";
+import {
+  buildCodexControlInstructions,
+  type CodexControlRuntime,
+} from "./CodexControlInstructions.ts";
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 
@@ -31,7 +35,7 @@ const toolInstructions = (tools: T3CodeToolAvailability): string =>
     .filter(Boolean)
     .join("\n\n");
 
-export interface CodexRuntimeInfo {
+export interface CodexRuntimeInfo extends CodexControlRuntime {
   readonly agentFeedback?: AgentFeedbackMode;
   readonly model: string;
   readonly modelName?: string | undefined;
@@ -45,7 +49,12 @@ export function buildCodexAdditionalContext(
 ): Record<string, V2TurnStartParams__AdditionalContextEntry> {
   const availability = normalizeAvailability(toolsAvailable);
   const tools = toolInstructions(availability);
-  // Split values to fit per-entry caps; number keys because Codex emits them in key order.
+  const controls = buildCodexControlInstructions(
+    runtime,
+    typeof toolsAvailable === "boolean" ? toolsAvailable : toolsAvailable.browser,
+  );
+  // Separate keys keep each value under Codex's per-entry cap. Codex emits
+  // entries in key order, so the numbering preserves the authored order.
   return {
     ...Object.fromEntries(
       t3CodeOrchestrationSections(availability.nativeSubagents).map((section, index) => [
@@ -58,5 +67,6 @@ export function buildCodexAdditionalContext(
       value: buildRuntimeInstructions({ harness: "Codex", ...runtime }),
     },
     ...(tools ? { t3_code_tools: { kind: "application", value: tools } } : {}),
+    ...(controls ? { t3_code_control: { kind: "application", value: controls } } : {}),
   };
 }

@@ -39,3 +39,16 @@ T3 Code strips invisible characters (such as zero-width and hidden tag character
 ## Share a thread
 
 **Copy thread** copies a link (`https://app.t3.codes/threads/<environment>/<thread>`) that opens in T3 Code on desktop, web, or mobile and pastes into any composer as a thread chip. Only someone connected to the machine running that thread can view it.
+
+Right-click a chat in the sidebar and choose **Copy > Link to chat**. This copies
+`t3code://thread/<threadId>`. Open it from Notes, Messages, or email on a Mac to bring
+T3 Code forward and open that chat, launching the app if needed. `t3code://chat/<threadId>`
+also works. The chat must exist on exactly one connected environment. Archived chats
+open read-only with **Restore**; missing chats show a short message.
+
+Agent links such as `t3-thread://v2/<environmentId>/<threadId>` open inside T3 Code.
+Existing hosted links still work. Pasting a copied chat into a composer preserves its
+environment as a reference chip.
+
+`t3code://section/<sectionId>` opens the sidebar at that section and expands it and its
+parent. It does not change the section's saved collapse setting.

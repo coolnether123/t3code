@@ -1,3 +1,21 @@
+import { SpokenRoomView, SpokenRoomRequest, SpokenCommand } from "./spoken.ts";
+import { UsageReportInput, UsageReport } from "./usage.ts";
+import {
+  MessageFeedback,
+  MessageFeedbackError,
+  MessageFeedbackSetInput,
+  MessageFeedbackListInput,
+  MessageFeedbackListResult,
+} from "./messageFeedback.ts";
+import { ResetCheckState } from "./resetCheck.ts";
+import { CommunityCheckState } from "./communityCheck.ts";
+import {
+  PreviewAutomationHost,
+  PreviewAutomationStreamEvent,
+  PreviewAutomationError,
+  PreviewAutomationResponse,
+  PreviewAutomationHostFocus,
+} from "./previewAutomation.ts";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -128,6 +146,7 @@ import {
 import {
   AgentSessionImportInput,
   AgentSessionImportProjectChangedError,
+  AgentSessionSelectionError,
   AgentSessionImportProjectNotFoundError,
   AgentSessionImportResult,
   AgentSessionScanInput,
@@ -504,6 +523,19 @@ import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
+  previewAutomationConnect: "previewAutomation.connect",
+  previewAutomationRespond: "previewAutomation.respond",
+  previewAutomationFocusHost: "previewAutomation.focusHost",
+  serverGetUsageReport: "server.getUsageReport",
+  serverGetResetCheck: "server.getResetCheck",
+  serverStartResetCheck: "server.startResetCheck",
+  serverCancelResetCheck: "server.cancelResetCheck",
+  serverGetCommunityCheck: "server.getCommunityCheck",
+  serverStartCommunityCheck: "server.startCommunityCheck",
+  serverCancelCommunityCheck: "server.cancelCommunityCheck",
+  projectsList: "projects.list",
+  projectsAdd: "projects.add",
+  projectsRemove: "projects.remove",
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -558,6 +590,8 @@ export const WS_METHODS = {
   providerInstallRemove: "provider.install.remove",
 
   vcsPull: "vcs.pull",
+  messageFeedbackSet: "messageFeedback.set",
+  messageFeedbackList: "messageFeedback.list",
   vcsRefreshStatus: "vcs.refreshStatus",
   vcsListRefs: "vcs.listRefs",
   vcsCreateWorktree: "vcs.createWorktree",
@@ -604,6 +638,8 @@ export const WS_METHODS = {
   deviceAction: "device.action",
 
   serverProbe: "server.probe",
+  spokenRoom: "spoken.room",
+  spokenCommand: "spoken.command",
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
@@ -1868,6 +1904,7 @@ const WsAgentSessionsImportRpc = Rpc.make(WS_METHODS.agentSessionsImport, {
   success: AgentSessionImportResult,
   error: Schema.Union([
     AgentSessionImportProjectChangedError,
+    AgentSessionSelectionError,
     AgentSessionImportProjectNotFoundError,
     AgentSessionScanError,
     EnvironmentAuthorizationError,
@@ -2262,6 +2299,17 @@ const WsOrchestrationV2SearchThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.se
   error: Schema.Union([OrchestrationV2SearchThreadError, EnvironmentAuthorizationError]),
 });
 
+const WsMessageFeedbackSetRpc = Rpc.make(WS_METHODS.messageFeedbackSet, {
+  payload: MessageFeedbackSetInput,
+  success: MessageFeedback,
+  error: Schema.Union([MessageFeedbackError, EnvironmentAuthorizationError]),
+});
+const WsMessageFeedbackListRpc = Rpc.make(WS_METHODS.messageFeedbackList, {
+  payload: MessageFeedbackListInput,
+  success: MessageFeedbackListResult,
+  error: Schema.Union([MessageFeedbackError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2SearchThreadStreamRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.searchThreadStream,
   {
@@ -2604,6 +2652,70 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
   { error: EnvironmentAuthorizationError },
 ) {}
 
+export const WsServerGetUsageReportRpc = Rpc.make(WS_METHODS.serverGetUsageReport, {
+  payload: UsageReportInput,
+  success: UsageReport,
+  error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+
+export const WsServerGetResetCheckRpc = Rpc.make(WS_METHODS.serverGetResetCheck, {
+  payload: Schema.Struct({}),
+  success: ResetCheckState,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerStartResetCheckRpc = Rpc.make(WS_METHODS.serverStartResetCheck, {
+  payload: Schema.Struct({}),
+  success: ResetCheckState,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerCancelResetCheckRpc = Rpc.make(WS_METHODS.serverCancelResetCheck, {
+  payload: Schema.Struct({}),
+  success: ResetCheckState,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerGetCommunityCheckRpc = Rpc.make(WS_METHODS.serverGetCommunityCheck, {
+  payload: Schema.Struct({}),
+  success: CommunityCheckState,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerStartCommunityCheckRpc = Rpc.make(WS_METHODS.serverStartCommunityCheck, {
+  payload: Schema.Struct({}),
+  success: CommunityCheckState,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerCancelCommunityCheckRpc = Rpc.make(WS_METHODS.serverCancelCommunityCheck, {
+  payload: Schema.Struct({}),
+  success: CommunityCheckState,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsPreviewAutomationConnectRpc = Rpc.make(WS_METHODS.previewAutomationConnect, {
+  payload: PreviewAutomationHost,
+  success: PreviewAutomationStreamEvent,
+  error: Schema.Union([PreviewAutomationError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+export const WsPreviewAutomationRespondRpc = Rpc.make(WS_METHODS.previewAutomationRespond, {
+  payload: PreviewAutomationResponse,
+  error: Schema.Union([PreviewAutomationError, EnvironmentAuthorizationError]),
+});
+
+export const WsPreviewAutomationFocusHostRpc = Rpc.make(WS_METHODS.previewAutomationFocusHost, {
+  payload: PreviewAutomationHostFocus,
+  error: EnvironmentAuthorizationError,
+});
+
+export const LegacyUsageRpcGroup = RpcGroup.make(
+  WsServerGetUsageSummaryRpc,
+  WsServerGetUsageReportRpc,
+).middleware(RpcScopeAuthorization);
+
 export const WsRpcGroup = RpcGroup.make(
   WsIssuesListRpc,
   WsIssuesDetailRpc,
@@ -2619,8 +2731,23 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssueTrackersListRpc,
   WsIssueTrackersConnectRpc,
   WsIssueTrackersBindProjectRpc,
+  WsServerGetResetCheckRpc,
+  WsServerStartResetCheckRpc,
+  WsServerCancelResetCheckRpc,
+  WsServerGetCommunityCheckRpc,
+  WsServerStartCommunityCheckRpc,
+  WsServerCancelCommunityCheckRpc,
+  WsPreviewAutomationConnectRpc,
+  WsPreviewAutomationRespondRpc,
+  WsPreviewAutomationFocusHostRpc,
   WsGuestShareCreateRpc,
   WsServerProbeRpc,
+  Rpc.make(WS_METHODS.spokenRoom, {
+    payload: SpokenRoomRequest,
+    success: SpokenRoomView,
+    stream: true,
+  }),
+  Rpc.make(WS_METHODS.spokenCommand, { payload: SpokenCommand, success: Schema.Boolean }),
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
   WsToolsListRpc,
@@ -2860,6 +2987,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetFullThreadDiffRpc,
   WsOrchestrationV2SearchThreadsRpc,
   WsOrchestrationV2SearchThreadRpc,
+  WsMessageFeedbackSetRpc,
+  WsMessageFeedbackListRpc,
   WsOrchestrationV2SearchThreadStreamRpc,
   WsOrchestrationV2GetArchivedShellSnapshotRpc,
   WsOrchestrationV2GetThreadFamilyRpc,

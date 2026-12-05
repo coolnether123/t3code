@@ -473,6 +473,25 @@ ensure_remote_node_path() {
 const REMOTE_RUNNER_SCRIPT = `#!/bin/sh
 set -eu
 @@T3_NODE_ENV_SCRIPT@@
+
+# SSH remote commands start a non-interactive shell, so they normally miss the
+# user's Terminal environment (for example Homebrew paths, MCP credentials, and
+# plugin executables configured in .zprofile/.zshrc). Re-enter the runner once
+# through the supported login shell so the T3 backend and every provider it
+# spawns observe the same environment as an interactive Codex session.
+if [ "\${T3CODE_REMOTE_LOGIN_SHELL_LOADED:-0}" != "1" ]; then
+  case "\${SHELL:-}" in
+    */zsh|*/bash|*/sh|*/ksh)
+      T3CODE_REMOTE_LOGIN_SHELL_LOADED=1
+      T3CODE_REMOTE_RUNNER_PATH="$0"
+      export T3CODE_REMOTE_LOGIN_SHELL_LOADED T3CODE_REMOTE_RUNNER_PATH
+      exec "$SHELL" -lic 'exec "$T3CODE_REMOTE_RUNNER_PATH" "$@"' t3-code-remote "$@"
+      ;;
+  esac
+fi
+unset T3CODE_REMOTE_LOGIN_SHELL_LOADED T3CODE_REMOTE_RUNNER_PATH
+
+ensure_remote_node_path || true
 T3_NODE_SCRIPT_PATH=@@T3_NODE_SCRIPT_PATH@@
 if [ -n "$T3_NODE_SCRIPT_PATH" ]; then
   # Dev mode: a source checkout on the remote. This is the only path that
@@ -855,6 +874,16 @@ if [ -n "$DEFAULT_RUNTIME_INFO" ]; then
   DEFAULT_RUNTIME_PID="\${DEFAULT_RUNTIME_INFO%% *}"
   DEFAULT_REMOTE_PORT="\${DEFAULT_RUNTIME_INFO#* }"
 fi
+# The reviewed macOS fork has its own persistent owner. A reconnect during
+# its guarded restart must never install or start a second archive backend.
+EXTERNAL_SERVICE_PLIST="$HOME/Library/LaunchAgents/com.christinesmith.t3-fork.backend.plist"
+if [ -f "$EXTERNAL_SERVICE_PLIST" ] && grep -q 't3-fork-backend-deployment-v1' "$EXTERNAL_SERVICE_PLIST"; then
+  if [ -z "$DEFAULT_REMOTE_PORT" ]; then
+    printf 'The externally owned T3 backend is restarting; retry the connection after its owner restores it.\\n' >&2
+    exit 1
+  fi
+  REMOTE_MANAGED="external"
+fi
 # The managed server runs on the default home, so it writes the default
 # runtime file too. When that file names the PID this launcher recorded as
 # managed, it describes our own server and its real port, not one to adopt.
@@ -923,9 +952,8 @@ if [ "$REMOTE_MANAGED" = "external" ]; then
   if server_running "$ADOPTED_PID"; then
     :
   elif [ -z "$REMOTE_PORT" ] || ! wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@"; then
-    REMOTE_PID=""
-    REMOTE_PORT=""
-    REMOTE_MANAGED=""
+    printf 'The externally owned T3 backend is unavailable; retry the connection after its owner restores it.\\n' >&2
+    exit 1
   fi
 elif [ -n "$REMOTE_PORT" ] && managed_server_running "$REMOTE_PID"; then
   # Reconnect owns the local tunnel, not the lifetime of an already running

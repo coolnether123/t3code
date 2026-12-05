@@ -25,6 +25,7 @@ import {
   scheduleFromDraft,
   scheduleLabel,
   taskToDraft,
+  validateScheduledTasksSearch,
   unbindDraftFromThread,
 } from "./scheduledTasksSettings.logic";
 
@@ -89,6 +90,13 @@ const tasks = [first, second, third, other, sameIdElsewhere].map((project, index
 }));
 
 describe("scheduled task settings scope", () => {
+  it("accepts an explicit create link without carrying prompt text into search", () => {
+    expect(validateScheduledTasksSearch({ create: true, prompt: "Private prompt" })).toEqual({
+      create: true,
+    });
+    expect(validateScheduledTasksSearch({ create: "true" })).toEqual({});
+  });
+
   it.each<{ search: SettingsScopeSearch; expected: string[] }>([
     { search: {}, expected: ["task-0", "task-1", "task-2", "task-3", "task-4"] },
     { search: { machine: laptopId }, expected: ["task-0", "task-1"] },

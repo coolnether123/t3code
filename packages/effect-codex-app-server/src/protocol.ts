@@ -39,9 +39,23 @@ export interface CodexAppServerIncomingRequest {
   readonly params?: unknown;
 }
 
+export interface CodexAppServerTerminationContext {
+  readonly code?: number;
+  readonly pid?: number;
+  readonly cause?: unknown;
+  readonly stderr?: string;
+  readonly stderrTruncated?: boolean;
+  readonly method?: string;
+  readonly requestId?: string;
+}
+
 export interface CodexAppServerPatchedProtocolOptions {
   readonly stdio: Stdio.Stdio;
-  readonly terminationError?: Effect.Effect<CodexError.CodexAppServerError>;
+  readonly terminationError?:
+    | Effect.Effect<CodexError.CodexAppServerError>
+    | ((
+        context: CodexAppServerTerminationContext,
+      ) => Effect.Effect<CodexError.CodexAppServerError>);
   readonly logIncoming?: boolean;
   readonly logOutgoing?: boolean;
   // Test override; production uses MAX_INCOMING_MESSAGE_BYTES.
@@ -232,22 +246,32 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     // Node ends stdout before it reports the exit of a crashed process, so wait briefly
     // for the exit status. Pipes can also close while the process keeps running, so the
     // wait must not hang pending requests.
-    const exitStatusOr = (
+    const exitStatusOr = Effect.fn("CodexAppServerProtocol.exitStatusOr")(function* (
       fallback: CodexError.CodexAppServerError,
       operation: "read-input-stream" | "write-output-stream",
-    ) =>
-      options.terminationError === undefined
-        ? Effect.succeed(fallback)
-        : options.terminationError.pipe(
-            Effect.timeoutOrElse({
-              duration: EXIT_STATUS_GRACE,
-              orElse: () => Effect.succeed(fallback),
-            }),
-            // A defect here would leave termination marked handled but unfinished.
-            Effect.catchDefect((cause) =>
-              Effect.succeed(new CodexError.CodexAppServerTransportError({ operation, cause })),
-            ),
-          );
+    ) {
+      const terminationError = options.terminationError;
+      if (terminationError === undefined) return fallback;
+      // Name the request that was in flight so the termination error can explain it.
+      const requests = yield* Ref.get(pending);
+      const active = requests.values().next().value as CodexAppServerPendingRequest | undefined;
+      const requestId = active
+        ? [...requests.entries()].find(([, value]) => value === active)?.[0]
+        : undefined;
+      const context = active ? { method: active.method, ...(requestId ? { requestId } : {}) } : {};
+      return yield* (
+        Effect.isEffect(terminationError) ? terminationError : terminationError(context)
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: EXIT_STATUS_GRACE,
+          orElse: () => Effect.succeed(fallback),
+        }),
+        // A defect here would leave termination marked handled but unfinished.
+        Effect.catchDefect((cause) =>
+          Effect.succeed(new CodexError.CodexAppServerTransportError({ operation, cause })),
+        ),
+      );
+    });
 
     const offerOutgoing =
       /* Every protocol write reaches this helper; request spans cover the operation. */

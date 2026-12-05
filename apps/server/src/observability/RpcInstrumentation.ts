@@ -12,6 +12,18 @@ type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
 // Trace queries and dashboards depend on these labels, including deviations from method prefixes.
 const RPC_AGGREGATES = {
+  [WS_METHODS.messageFeedbackSet]: "orchestration",
+  [WS_METHODS.messageFeedbackList]: "orchestration",
+  [WS_METHODS.previewAutomationConnect]: "preview",
+  [WS_METHODS.previewAutomationRespond]: "preview",
+  [WS_METHODS.previewAutomationFocusHost]: "preview",
+  [WS_METHODS.serverGetUsageReport]: "server",
+  [WS_METHODS.serverStartResetCheck]: "server",
+  [WS_METHODS.serverGetResetCheck]: "server",
+  [WS_METHODS.serverCancelResetCheck]: "server",
+  [WS_METHODS.serverStartCommunityCheck]: "server",
+  [WS_METHODS.serverGetCommunityCheck]: "server",
+  [WS_METHODS.serverCancelCommunityCheck]: "server",
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: "orchestration",
@@ -277,6 +289,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.deviceDetail]: "device",
   [WS_METHODS.deviceAction]: "device",
   [WS_METHODS.subscribeDeviceState]: "device",
+  [WS_METHODS.spokenRoom]: "server",
+  [WS_METHODS.spokenCommand]: "server",
   [WS_METHODS.subscribeServerConfig]: "server",
   [WS_METHODS.subscribeServerLifecycle]: "server",
   [WS_METHODS.subscribeAuthAccess]: "auth",

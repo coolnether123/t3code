@@ -119,12 +119,21 @@ export default defineConfig({
     },
   },
   resolve: {
-    alias: {
-      "~": NodeURL.fileURLToPath(new URL("./apps/web/src", import.meta.url)),
-    },
+    alias: [
+      {
+        find: /^vite-plus\/test$/,
+        replacement: NodeURL.fileURLToPath(
+          new URL("./node_modules/vite-plus/dist/test/index.js", import.meta.url),
+        ),
+      },
+      { find: "~", replacement: NodeURL.fileURLToPath(new URL("./apps/web/src", import.meta.url)) },
+    ],
   },
   test: {
     environment: "node",
+    // Web test peers create another Vite+ instance under pnpm. Transform the
+    // Effect wrapper so its test API uses this runner's module context.
+    server: { deps: { inline: ["@effect/vitest"] } },
     // Fixture subprocesses must not inherit the outer task runner’s cache policy.
     env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "" },
     exclude: TEST_EXCLUDE,

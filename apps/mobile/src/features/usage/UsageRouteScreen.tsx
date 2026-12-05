@@ -1,3 +1,4 @@
+import { UsageResetScreen } from "./UsageResetScreen";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -36,7 +37,7 @@ import {
   type Msg,
 } from "gt-react-native";
 import { use, useRef, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -99,10 +100,20 @@ const providerLabel = (provider: UsageProviderKind) => PROVIDER_LABEL[provider];
 
 export function UsageRouteScreen(props: { readonly workspace?: boolean }) {
   const route = useRoute<RouteProp<{ Usage: { tab?: string } | undefined }, "Usage">>();
-  return <UsageScreen workspace={props.workspace} tabParam={route.params?.tab} />;
+  const [showResets, setShowResets] = useState(false);
+  return showResets ? (
+    <UsageResetScreen onBack={() => setShowResets(false)} />
+  ) : (
+    <UsageScreen
+      workspace={props.workspace}
+      tabParam={route.params?.tab}
+      onOpenResets={() => setShowResets(true)}
+    />
+  );
 }
 
 function UsageScreen(props: {
+  readonly onOpenResets: () => void;
   readonly workspace?: boolean;
   readonly tabParam: string | undefined;
 }) {
@@ -143,6 +154,7 @@ function UsageScreen(props: {
   const { merged, environments, selectedEnvironments, isPending, refresh } = useUsage(
     window,
     selectedEnvironmentIds,
+    undefined,
     !headerOnly,
   );
   const isFocused = useIsFocused();
@@ -310,6 +322,11 @@ function UsageScreen(props: {
                 role="tab"
               />
             )}
+            <Pressable accessibilityRole="button" onPress={props.onOpenResets} className="py-3">
+              <Text className="text-sm text-foreground">
+                <T>Quota history &amp; reset tracking</T>
+              </Text>
+            </Pressable>
             <Animated.View
               key={showingLimits ? "limits" : "usage"}
               entering={FadeIn.duration(160).reduceMotion(ReduceMotion.System)}

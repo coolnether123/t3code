@@ -1,4 +1,5 @@
 import * as NodeZlib from "node:zlib";
+import * as NodeURL from "node:url";
 
 import { vite as gtCompiler } from "@generaltranslation/compiler";
 import react from "@vitejs/plugin-react";
@@ -83,8 +84,16 @@ const buildSourcemap: boolean | "hidden" =
 
 const unitTestProject = {
   extends: true,
+  resolve: {
+    alias: {
+      "vite-plus/test": NodeURL.fileURLToPath(
+        new URL("../../node_modules/vite-plus/dist/test/index.js", import.meta.url),
+      ),
+    },
+  },
   test: {
     name: "unit",
+    server: { deps: { inline: ["@effect/vitest"] } },
     include: ["src/**/*.test.{ts,tsx}"],
     exclude: ["src/**/*.browser.test.{ts,tsx}"],
     hookTimeout: 15_000,
@@ -474,9 +483,11 @@ export default defineConfig(({ command, mode }) => {
       allowedHosts,
       // Warm the module graph before first request to avoid serial import transforms over tailnet.
       // Bundled dev ignores this; warmBundledDevPlugin handles it there.
-      warmup: {
-        clientFiles: ["./src/main.tsx"],
-      },
+      ...(mode === "test"
+        ? {}
+        : {
+            warmup: { clientFiles: ["./src/main.tsx"] },
+          }),
       watch: { exclude: rolldownWatchExclude },
       // Tests render against an in-process fake environment; a session's T3CODE_PORT would route them to a live server.
       ...(devProxyTarget && mode !== "test"

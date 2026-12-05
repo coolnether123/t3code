@@ -1,3 +1,6 @@
+import { OTIS_THREAD_ID } from "@t3tools/contracts";
+import { OtisDictation } from "../otis/OtisDictation";
+import { otisCallEnabled, otisEnabled } from "../otis/otisEnabled";
 import { copySnapshot } from "./copySnapshot";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
@@ -36,6 +39,7 @@ import type {
   EnvironmentId,
   ModelSelection,
   ProjectId,
+  CallOptions,
   PreviewAnnotationPayload,
   ThreadContextRecord,
   EnvironmentContextRecord,
@@ -226,6 +230,7 @@ import {
   ComposerCommandMenu,
   composerSuggestionOptionId,
 } from "./ComposerCommandMenu";
+import { ThreadVoiceControls, type ThreadVoiceHandle } from "./ThreadVoiceControls";
 import {
   ComposerAttachButton,
   ComposerAttachInput,
@@ -236,7 +241,7 @@ import {
   ComposerRestingImagePreviews,
 } from "./ComposerAttachmentStrip";
 import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
-import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
+import { ComposerFooterPrimaryActions, ComposerScheduleAction } from "./ComposerFooterControls";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
@@ -340,6 +345,7 @@ function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
 }
 
 export interface ChatComposerHandle {
+  stopVoice: () => void;
   focusAtEnd: () => void;
   focusAt: (cursor: number) => void;
   addDroppedFiles: (files: File[]) => void;
@@ -411,6 +417,7 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  ensureVoiceThread(options: CallOptions): Promise<void>;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -1179,19 +1186,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [composerMenuAnchor, setComposerMenuAnchor] = useState<HTMLDivElement | null>(null);
   const [hasWrappedPrompt, observeWrappedPrompt] = useComposerMultilinePrompt();
   const hasMultilinePrompt = prompt.includes("\n") || hasWrappedPrompt;
+  const [isVoicePanelOpen, setIsVoicePanelOpen] = useState(false);
+  const [isVoiceActive, setIsVoiceActive] = useState(false);
+  const callSendPending = useRef(false);
   // A pending question stays expanded: its card moves into the banner dock,
-  // so collapsing would leave the surface empty and squashed beneath it.
+  // so collapsing would leave the surface empty and squashed beneath it. An open
+  // call keeps its controls mounted in the expanded footer too.
   const isComposerCollapsedMobile =
+    activeThread?.id !== OTIS_THREAD_ID &&
     isMobileViewport &&
     !forceExpandedOnMobile &&
     !isComposerFocused &&
     !hasMultilinePrompt &&
+    !isVoicePanelOpen &&
+    !isVoiceActive &&
     pendingUserInputs.length === 0;
 
   const composerEditorRef = useRef<ComposerPromptEditorHandle>(null);
   const pasteAsTextShortcutUntilRef = useRef(0);
+  const voiceRef = useRef<ThreadVoiceHandle>(null);
+  const [isOtisDictating, setIsOtisDictating] = useState(false);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerAttachInputRef = useRef<HTMLInputElement>(null);
+  const attachmentPickerTargetRef = useRef<string | null>(null);
   const composerSurfaceRef = useRef<HTMLDivElement>(null);
   const providerInputRejectedRef = useRef(false);
   const composerSelectLockRef = useRef(false);
@@ -1342,10 +1359,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const showComposerTopDrawer = pendingUserInputs.length > 0;
   const showCollapsedMobilePromptRow = isComposerCollapsedMobile;
   const showComposerAttachAction =
-    fileStagingLimit !== null &&
-    (!activePendingProgress ||
-      (supportsQuestionAttachments &&
-        activePendingProgress.activeQuestion?.allowCustomAnswer !== false));
+    !activePendingProgress ||
+    (supportsQuestionAttachments &&
+      activePendingProgress.activeQuestion?.allowCustomAnswer !== false);
   const composerFooterHasWideActions = activePendingProgress !== null;
 
   const editPromptFromTraits = (edit: (prompt: string) => string) => {
@@ -2460,7 +2476,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       });
       return false;
     }
-    if (submissionBlocked || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
+    if (
+      callSendPending.current ||
+      (!isVoiceActive && submissionBlocked) ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    ) {
       event?.preventDefault();
       return false;
     }
@@ -2510,6 +2530,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       prompt: promptRef.current,
       submissionTarget,
       event,
+      onCallSend: isVoiceActive
+        ? (text) => {
+            callSendPending.current = true;
+            void voiceRef.current
+              ?.say(text)
+              .then(() => {
+                if (promptRef.current === text) {
+                  promptRef.current = "";
+                  setComposerDraftPrompt(composerDraftTarget, "");
+                }
+              })
+              .finally(() => {
+                callSendPending.current = false;
+              })
+              .catch((error: unknown) =>
+                setComposerSubmissionError(
+                  error instanceof Error
+                    ? error.message
+                    : resolveMessage(msg`Could not save the typed call turn.`),
+                ),
+              );
+          }
+        : undefined,
       onSend: (sendEvent) => {
         providerInputRejectedRef.current = false;
         onSend(
@@ -3454,6 +3497,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return () => window.removeEventListener("dragend", onWindowDragEnd);
   }, [isDragOverComposer]);
   const handleInterruptPrimaryAction = () => {
+    voiceRef.current?.stop();
     void onInterrupt();
   };
   const handleInterruptPrimaryActionStable = useStableCallback(handleInterruptPrimaryAction);
@@ -3528,6 +3572,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   useImperativeHandle(
     composerRef,
     () => ({
+      stopVoice: () => voiceRef.current?.stop(),
       focusAtEnd: () => {
         composerEditorRef.current?.focusAtEnd();
       },
@@ -3880,9 +3925,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onRemoveFile={removeComposerFileFromDraft}
       />
     ) : null;
+  const otisCompact =
+    activeThread?.id === OTIS_THREAD_ID &&
+    pendingUserInputs.length === 0 &&
+    !isComposerApprovalState;
   const composerAttachButton = showComposerAttachAction ? (
     <ComposerAttachButton
-      onOpenPicker={() => composerAttachInputRef.current?.click()}
+      otis={activeThread?.id === OTIS_THREAD_ID}
+      onOpenPicker={() => {
+        attachmentPickerTargetRef.current = attachmentTargetKey;
+        composerAttachInputRef.current?.click();
+      }}
       onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
     />
   ) : null;
@@ -3989,7 +4042,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {showComposerAttachAction ? (
         <ComposerAttachInput
           ref={composerAttachInputRef}
-          onPickFiles={addComposerAttachmentsAndFocus}
+          onPickFiles={(files) => {
+            const owner = attachmentPickerTargetRef.current;
+            attachmentPickerTargetRef.current = null;
+            if (files.length > 0 && owner === attachmentTargetKey) {
+              addComposerAttachmentsAndFocus(files);
+            }
+          }}
         />
       ) : null}
       <div className="relative">
@@ -4001,6 +4060,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           <div
             ref={composerSurfaceRef}
             data-chat-composer-surface="true"
+            data-otis-compact={otisCompact ? "true" : undefined}
             data-chat-composer-mobile-collapsed={isComposerCollapsedMobile ? "true" : "false"}
             className={cn(
               "rounded-2xl transition-[background-color] duration-200",
@@ -4010,8 +4070,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               composerProviderState.composerSurfaceClassName,
             )}
           >
+            {otisCompact ? <div className="ml-4">{composerAttachButton}</div> : null}
             {showCollapsedMobilePromptRow ? (
               <div className="flex items-center justify-between gap-2 px-3 py-2">
+                {composerAttachButton}
                 <button
                   type="button"
                   data-chat-composer-transition-prompt="true"
@@ -4037,6 +4099,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   )}
                 </button>
                 {collapsedComposerImagePreviews}
+                {activeThread && otisCallEnabled ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0"
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      // Expands the footer, which mounts the call controls with their panel open.
+                      setIsVoicePanelOpen(true);
+                    }}
+                  >
+                    {resolveMessage(msg`Call Otis`)}
+                  </Button>
+                ) : null}
                 <CollapsedComposerStopAction
                   key={`${environmentId}:${activeThreadId ?? "new"}`}
                   canOperateThread={canOperateThread}
@@ -4216,21 +4294,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onCitationDraftSave={saveCitationDraftToPromptStable}
                     onPaste={onComposerPasteStable}
                     placeholder={
-                      isComposerApprovalState
-                        ? activePendingApproval?.supportsFeedback
-                          ? gt`Send feedback to decline this request`
-                          : gt`Send a message to decline and redirect the agent`
-                        : activePendingProgress
-                          ? isChoiceOnlyPendingQuestion
-                            ? gt`Choose an option above`
-                            : activePendingProgress.activeQuestion?.options.length === 0
-                              ? gt`Type your answer`
-                              : gt`Type your own answer, or leave this blank to use the selected option`
-                          : projectSelectionRequired
-                            ? gt`Choose a project above to start a thread`
-                            : showProviderUnavailable
-                              ? gt`Enable a provider in Settings to send a message`
-                              : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                      activeThread?.id === OTIS_THREAD_ID &&
+                      !isComposerApprovalState &&
+                      !activePendingProgress
+                        ? gt`Message`
+                        : isVoiceActive
+                          ? gt`Type to Otis while you wait`
+                          : isComposerApprovalState
+                            ? activePendingApproval?.supportsFeedback
+                              ? gt`Send feedback to decline this request`
+                              : gt`Send a message to decline and redirect the agent`
+                            : activePendingProgress
+                              ? isChoiceOnlyPendingQuestion
+                                ? gt`Choose an option above`
+                                : activePendingProgress.activeQuestion?.options.length === 0
+                                  ? gt`Type your answer`
+                                  : gt`Type your own answer, or leave this blank to use the selected option`
+                              : projectSelectionRequired
+                                ? gt`Choose a project above to start a thread`
+                                : showProviderUnavailable
+                                  ? gt`Enable a provider in Settings to send a message`
+                                  : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (
@@ -4254,10 +4338,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       ) : undefined
                     }
                     disabled={
-                      projectSelectionRequired ||
-                      isChoiceOnlyPendingQuestion ||
-                      activePendingIsResponding ||
-                      speechInput.freezesEditor
+                      speechInput.freezesEditor ||
+                      (!isVoiceActive &&
+                        (projectSelectionRequired ||
+                          isChoiceOnlyPendingQuestion ||
+                          activePendingIsResponding))
                     }
                     workspaceUnavailable={isChoiceOnlyPendingQuestion}
                   />
@@ -4310,7 +4395,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 className={cn(
                   "flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
                   pendingUserInputs.length > 0 && "pt-2",
+                  isVoiceActive && "flex-wrap",
                   showMobilePendingAnswerActions &&
+                    !isVoicePanelOpen &&
+                    !isVoiceActive &&
                     speechInput.state.phase === "idle" &&
                     "hidden sm:flex",
                 )}
@@ -4324,7 +4412,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   data-chat-composer-primary-actions-compact={
                     isComposerPrimaryActionsCompact ? "true" : "false"
                   }
-                  className="flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-2"
+                  className={cn(
+                    "flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-2",
+                    isVoiceActive && "flex-wrap",
+                  )}
                 >
                   <div
                     ref={attachExpandedComposerControls}
@@ -4337,13 +4428,69 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   >
                     {composerControls}
                   </div>
+                  {otisEnabled && activeThread?.id === OTIS_THREAD_ID ? (
+                    <OtisDictation
+                      key={environmentId}
+                      environmentId={environmentId}
+                      disabled={isVoiceActive}
+                      onActiveChange={setIsOtisDictating}
+                      onText={(text) =>
+                        setPrompt(`${promptRef.current}${promptRef.current ? " " : ""}${text}`)
+                      }
+                    />
+                  ) : null}
+                  <div className={cn("min-w-0", isVoiceActive && "order-first w-full")}>
+                    {activeThread && otisCallEnabled ? (
+                      <ThreadVoiceControls
+                        key={`${environmentId}:${activeThread.id}`}
+                        ref={voiceRef}
+                        onPanelOpenChange={setIsVoicePanelOpen}
+                        onActiveChange={setIsVoiceActive}
+                        defaultOpen={isVoicePanelOpen}
+                        instanceEntries={providerInstanceEntries}
+                        modelOptionsByInstance={modelOptionsByInstance}
+                        threadId={activeThread.id}
+                        ensureThread={props.ensureVoiceThread}
+                        isDraft={routeKind === "draft"}
+                        defaultModelSelection={settings.defaultModelSelection}
+                        environmentId={environmentId}
+                        modelSelection={selectedModelSelection}
+                        running={
+                          phase === "running" ||
+                          isSendBusy ||
+                          activeThread.latestRun?.status === "running"
+                        }
+                        enabled={
+                          !isOtisDictating &&
+                          !noProviderAvailable &&
+                          !projectSelectionRequired &&
+                          environmentUnavailable === null &&
+                          !composerSendState.hasSendableContent
+                        }
+                        connected={environmentUnavailable === null}
+                      />
+                    ) : null}
+                  </div>
+                  <ComposerScheduleAction
+                    environmentId={environmentId}
+                    projectId={activeProjectId}
+                    sectionId={activeThread?.sectionId}
+                    prompt={prompt}
+                    disabled={
+                      isSendBusy || environmentUnavailable !== null || projectSelectionRequired
+                    }
+                  />
                   <ComposerFooterPrimaryActions
                     // Stop state belongs to one thread; the composer stays mounted across threads.
                     key={`${environmentId}:${activeThreadId ?? "new"}`}
                     compact={isComposerPrimaryActionsCompact}
                     canOperateThread={canOperateThread}
-                    pendingAction={pendingPrimaryAction}
-                    isRunning={(phase === "running" || phase === "connecting") && !draftRunsLocally}
+                    pendingAction={isVoiceActive ? null : pendingPrimaryAction}
+                    isRunning={
+                      !isVoiceActive &&
+                      (phase === "running" || phase === "connecting") &&
+                      !draftRunsLocally
+                    }
                     canInterrupt={canInterrupt}
                     runId={activeThread?.runtime?.activeRunId ?? null}
                     followUpBehavior={followUpBehavior}
@@ -4364,12 +4511,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       },
                     )}
                     voiceInputActive={voiceInputActive}
-                    isSendBusy={isSendBusy}
-                    isSendHeld={composerSendHeld}
-                    sendDisabledReason={primaryActionSendDisabledReason}
-                    isEnvironmentUnavailable={primaryActionEnvironmentUnavailable}
-                    isPreparingWorktree={isPreparingWorktree}
-                    hasSendableContent={hasMessageToSend || voiceInputActive}
+                    isSendBusy={!isVoiceActive && isSendBusy}
+                    isSendHeld={!isVoiceActive && composerSendHeld}
+                    sendDisabledReason={isVoiceActive ? null : primaryActionSendDisabledReason}
+                    isEnvironmentUnavailable={!isVoiceActive && primaryActionEnvironmentUnavailable}
+                    isPreparingWorktree={!isVoiceActive && isPreparingWorktree}
+                    hasSendableContent={
+                      isVoiceActive
+                        ? prompt.trim().length > 0
+                        : hasMessageToSend || voiceInputActive
+                    }
                     canResume={showResumeAction}
                     preserveComposerFocusOnPointerDown={isMobileViewport}
                     isEditingQueuedMessage={isEditingQueuedMessage}

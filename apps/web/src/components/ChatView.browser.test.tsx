@@ -819,6 +819,66 @@ it("a file picked after the phone composer collapses still attaches", async () =
   await expect.element(page.getByRole("img", { name: "picked.png" })).toBeVisible();
 });
 
+it("attaches a phone photo through composer collapse and archives from the header", async () => {
+  const realMatchMedia = window.matchMedia.bind(window);
+  using _touch = vi
+    .spyOn(window, "matchMedia")
+    .mockImplementation((query) => realMatchMedia(query === "(pointer: coarse)" ? "all" : query));
+  const thread = threadWithHistory("phone-photo-picker", 1);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  await page.viewport(390, 844);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    confirmThreadArchive: false,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const restingPrompt = page.getByRole("button", { name: "Expand composer" });
+  const attach = page.getByRole("button", { name: "Attach files" });
+  await expect.element(restingPrompt, { timeout: 5_000 }).toBeVisible();
+  await expect.element(attach).toBeVisible();
+  await userEvent.click(restingPrompt);
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toHaveFocus();
+
+  const picker = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  using pickerClick = vi.spyOn(picker, "click").mockImplementation(() => {
+    (document.activeElement as HTMLElement | null)?.blur();
+  });
+  await userEvent.click(attach);
+  expect(pickerClick).toHaveBeenCalledOnce();
+  await expect.element(restingPrompt).toBeVisible();
+  expect(document.querySelector('input[type="file"]')).toBe(picker);
+
+  const selection = new DataTransfer();
+  selection.items.add(new File([PNG], "phone-screenshot.png", { type: "image/png" }));
+  picker.files = selection.files;
+  picker.dispatchEvent(new Event("change", { bubbles: true }));
+  const draft = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  await vi.waitFor(() =>
+    expect(useComposerDraftStore.getState().getComposerDraft(draft)?.images[0]?.name).toBe(
+      "phone-screenshot.png",
+    ),
+  );
+  await expect
+    .element(page.getByRole("button", { name: "Preview phone-screenshot.png" }))
+    .toBeVisible();
+
+  const archive = page.getByRole("button", { name: "Archive thread", exact: true });
+  await expect.element(archive, { timeout: 5_000 }).toBeVisible();
+  await expect.element(archive).toBeEnabled();
+  await userEvent.click(archive);
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ type: "thread.archive", threadId: thread.id }),
+    ),
+  );
+});
+
 it("opens the thread actions menu for an older settled thread the shell leaves out", async () => {
   const thread = { ...threadWithHistory("older-settled", 1), olderSettled: true as const };
   using _environment = installFakeEnvironment([thread]);
@@ -973,7 +1033,9 @@ it("a rejected send leaves the timeline when a new draft was typed meanwhile", a
 
   await rejectPendingCommand("Attachment 'sample.png' cannot be sent.");
 
-  await expect.element(page.getByText("Attachment 'sample.png' cannot be sent.")).toBeVisible();
+  await expect
+    .element(page.getByText("Your message couldn't finish. Check the last reply, then try again."))
+    .toBeVisible();
   await expect.element(page.getByText("Failed prompt")).not.toBeInTheDocument();
   expect(editor.element().textContent).toContain("Next draft");
 });

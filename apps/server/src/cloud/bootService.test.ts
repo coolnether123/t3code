@@ -834,8 +834,11 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       });
       expect(plan.program).toEqual([runtime.entryPath, "__service-launcher"]);
       expect(yield* fs.readFileString(plan.unitPath)).not.toContain("T3CODE_INSTALL_BIN_DIR");
-      expect(yield* fs.readFileString(plan.unitPath)).toContain(
-        `ExecStart=${runtime.entryPath} __service-launcher`,
+      const unit = yield* fs.readFileString(plan.unitPath);
+      const encodedEntry = /^ExecStart=(.+) __service-launcher$/m.exec(unit)?.[1];
+      expect(encodedEntry).toBeDefined();
+      expect(encodedEntry?.startsWith('"') ? JSON.parse(encodedEntry) : encodedEntry).toBe(
+        runtime.entryPath.replaceAll("%", "%%"),
       );
       expect(yield* service.status).toMatchObject({
         current: true,
@@ -1013,7 +1016,17 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
           protocol: SERVICE_LAUNCHER_PROTOCOL,
           activeVersion: "1.2.4",
         });
-        expect(yield* fs.readFileString(plan.unitPath)).toContain("versions/1.2.4/t3");
+        const unit = yield* fs.readFileString(plan.unitPath);
+        if (platform === "linux") {
+          const encodedEntry = /^ExecStart=(.+) __service-launcher$/m.exec(unit)?.[1];
+          expect(encodedEntry).toBeDefined();
+          expect(encodedEntry?.startsWith('"') ? JSON.parse(encodedEntry) : encodedEntry).toBe(
+            plan.program[0]?.replaceAll("%", "%%"),
+          );
+        } else {
+          expect(unit).toContain("1.2.4");
+        }
+        expect(plan.program[0]).toContain("1.2.4");
         expect(
           commands.filter(
             (command) =>

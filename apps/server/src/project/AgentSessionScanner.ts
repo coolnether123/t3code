@@ -14,6 +14,7 @@ import {
   type AgentSessionProjectCandidate,
   type AgentSessionProjectGit,
   type AgentSessionScanResult,
+  type SelectedCodexThread,
   type ProviderInstanceConfig,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -250,7 +251,9 @@ export class AgentSessionScanner extends Context.Service<
     readonly recentThreads: (
       workspaceRoot: string,
       completedSources?: ReadonlyArray<AgentSessionImportSource>,
+      selectedCodexThreads?: ReadonlyArray<SelectedCodexThread>,
     ) => Stream.Stream<AgentSessionRecentThread, AgentSessionScanError>;
+    readonly sourceUnchanged: (source: AgentSessionImportSource) => Effect.Effect<boolean>;
   }
 >()("t3/project/AgentSessionScanner") {}
 
@@ -883,18 +886,6 @@ function normalizeForWorktreeMatch(value: string, caseFold: boolean): string {
   return caseFold ? normalized.toLowerCase() : normalized;
 }
 
-function isT3ManagedWorktree(
-  candidatePath: string,
-  worktreesDir: string,
-  caseFold: boolean,
-): boolean {
-  const normalized = normalizeForWorktreeMatch(candidatePath, caseFold);
-  return (
-    normalized.startsWith(normalizeForWorktreeMatch(worktreesDir, caseFold)) ||
-    normalized.includes("/.t3/worktrees/")
-  );
-}
-
 // false stops metadata scanning for an excluded rollout, even if later records contain a cwd.
 function extractCwd(parsed: unknown, source: AgentSessionSource): string | null | false {
   if (typeof parsed !== "object" || parsed === null) return null;
@@ -995,16 +986,33 @@ export const make = Effect.gen(function* () {
   const foldWorktreeCase = isWindows;
   const hostEnvironment = yield* HostProcess.Environment;
   const homeDir = yield* HostProcess.HomeDirectory;
+  const exclusionPathAliases = Effect.fn("AgentSessionScanner.exclusionPathAliases")(function* (
+    directory: string,
+  ) {
+    const resolved = path.resolve(directory);
+    const realPath = yield* fileSystem
+      .realPath(resolved)
+      .pipe(Effect.orElseSucceed(() => resolved));
+    return [resolved, realPath];
+  });
   // `/private/tmp` is what macOS reports for sessions started in `/tmp`.
   const excludedProjectRoots = new Set(
-    [homeDir, NodeOS.tmpdir(), "/tmp", "/private/tmp"].map((directory) =>
-      normalizeProjectPathForComparison(path.resolve(directory)),
-    ),
+    (yield* Effect.forEach(
+      [homeDir, NodeOS.tmpdir(), "/tmp", "/private/tmp"],
+      exclusionPathAliases,
+    ))
+      .flat()
+      .map(normalizeProjectPathForComparison),
   );
-  const excludedProjectAncestors = [
-    path.join(homeDir, "Downloads"),
-    path.join(homeDir, "Documents", "Codex"),
-  ];
+  const excludedProjectAncestors = (yield* Effect.forEach(
+    [
+      path.join(homeDir, "Downloads"),
+      path.join(homeDir, "Documents", "Codex"),
+      baseDir,
+      worktreesDir,
+    ],
+    exclusionPathAliases,
+  )).flat();
 
   const isScratchPath = (candidatePath: string) =>
     excludedProjectRoots.has(normalizeProjectPathForComparison(candidatePath)) ||
@@ -1016,7 +1024,9 @@ export const make = Effect.gen(function* () {
   const isT3OwnedPath = (candidatePath: string, t3Dirs = configuredT3Dirs) =>
     normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
       normalizeForWorktreeMatch(t3Dirs.baseDir, foldWorktreeCase),
-    ) || isT3ManagedWorktree(candidatePath, t3Dirs.worktreesDir, foldWorktreeCase);
+    ) ||
+    isT3ManagedWorktree(candidatePath, t3Dirs.worktreesDir, foldWorktreeCase) ||
+    normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).includes("/.t3/worktrees/");
   const isExcludedProjectPath = (candidatePath: string, t3Dirs = configuredT3Dirs) =>
     isScratchPath(candidatePath) || isT3OwnedPath(candidatePath, t3Dirs);
 
@@ -1909,7 +1919,9 @@ export const make = Effect.gen(function* () {
     }));
   });
 
-  const collectCandidates = Effect.fn("AgentSessionScanner.collectCandidates")(function* () {
+  const collectCandidates = Effect.fn("AgentSessionScanner.collectCandidates")(function* (
+    selectedCodexThreads?: ReadonlyArray<SelectedCodexThread>,
+  ) {
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError((cause) => new AgentSessionScanError({ operation: "read-settings", cause })),
     );
@@ -1935,18 +1947,27 @@ export const make = Effect.gen(function* () {
     let metadataTruncated = false;
 
     for (const source of ["claudeAgent", "codex", "pi"] as const) {
+      if (selectedCodexThreads !== undefined && source !== "codex") continue;
       const instances: Array<{
         readonly instanceId: ProviderInstanceId;
         readonly config: ProviderInstanceConfig;
       }> = Object.entries(settings.providerInstances)
         .filter(
-          ([, instance]) => instance.driver === source && resolveProviderInstanceEnabled(instance),
+          ([instanceId, instance]) =>
+            instance.driver === source &&
+            resolveProviderInstanceEnabled(instance) &&
+            (selectedCodexThreads === undefined ||
+              selectedCodexThreads.some((entry) => entry.providerInstanceId === instanceId)),
         )
         .map(([instanceId, config]) => ({
           instanceId: ProviderInstanceId.make(instanceId),
           config,
         }));
-      if (!Object.hasOwn(settings.providerInstances, source)) {
+      if (
+        !Object.hasOwn(settings.providerInstances, source) &&
+        (selectedCodexThreads === undefined ||
+          selectedCodexThreads.some((entry) => entry.providerInstanceId === source))
+      ) {
         const defaultInstance = {
           instanceId: ProviderInstanceId.make(source),
           config: { driver: ProviderDriverKind.make(source) },
@@ -2005,7 +2026,7 @@ export const make = Effect.gen(function* () {
           homePath = layout.sharedHomePath;
         }
 
-        const homeKey = `${source}\0${yield* directoryIdentity(homePath)}`;
+        const homeKey = `${source}\0${selectedCodexThreads === undefined ? "" : instanceId}\0${yield* directoryIdentity(homePath)}`;
         if (seenHomes.has(homeKey)) continue;
         seenHomes.add(homeKey);
         homes.push({ homePath, providerInstanceId: instanceId });
@@ -2063,7 +2084,17 @@ export const make = Effect.gen(function* () {
       if (transcriptCandidates.length > MAX_TRANSCRIPTS_PER_SOURCE) {
         truncated = true;
       }
-      const selectedTranscripts = selectMetadataTranscripts(transcriptCandidates);
+      const selectedTranscripts = selectMetadataTranscripts(
+        selectedCodexThreads === undefined
+          ? transcriptCandidates
+          : transcriptCandidates.filter((transcript) =>
+              selectedCodexThreads.some(
+                (entry) =>
+                  entry.providerInstanceId === transcript.providerInstanceId &&
+                  path.basename(transcript.filePath).includes(entry.nativeThreadId),
+              ),
+            ),
+      );
       const metadataBudget: MetadataReadBudget = {
         bytesRemaining: MAX_METADATA_BYTES_PER_SOURCE,
         operationsRemaining: MAX_METADATA_OPERATIONS_PER_SOURCE,
@@ -2187,6 +2218,7 @@ export const make = Effect.gen(function* () {
   const prepareRecentThreads = Effect.fn("AgentSessionScanner.prepareRecentThreads")(function* (
     workspaceRoot: string,
     completedSources: ReadonlyArray<AgentSessionImportSource>,
+    selectedCodexThreads?: ReadonlyArray<SelectedCodexThread>,
   ) {
     const root = path.resolve(expandHomePath(workspaceRoot, homeDir));
     const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
@@ -2197,11 +2229,16 @@ export const make = Effect.gen(function* () {
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const cutoffMs = nowMs - RECENT_THREAD_WINDOW_MS;
 
-    // Imports recorded since a budget-truncated collection can free budget for transcripts it cut off.
-    if (cachedCandidates === null || cachedCandidates.metadataTruncated) {
+    if (
+      selectedCodexThreads === undefined &&
+      (cachedCandidates === null || cachedCandidates.metadataTruncated)
+    ) {
       cachedCandidates = yield* collectCandidates();
     }
-    const { candidates } = cachedCandidates;
+    const { candidates } =
+      selectedCodexThreads === undefined
+        ? cachedCandidates!
+        : yield* collectCandidates(selectedCodexThreads);
 
     // The scan counts a linked worktree's sessions toward its main checkout, so import them with it.
     const candidateDirectories = candidates.flatMap((candidate) => {
@@ -2268,6 +2305,16 @@ export const make = Effect.gen(function* () {
       if (!(yield* belongsToRoot(resolved))) continue;
 
       for (const transcript of candidate.transcripts) {
+        if (
+          selectedCodexThreads !== undefined &&
+          (candidate.source !== "codex" ||
+            !selectedCodexThreads.some(
+              (selected) =>
+                selected.providerInstanceId === candidate.providerInstanceId &&
+                path.basename(transcript.filePath).includes(selected.nativeThreadId),
+            ))
+        )
+          continue;
         if (
           transcript.mtimeMs === null ||
           transcript.mtimeMs < cutoffMs ||
@@ -2451,6 +2498,16 @@ export const make = Effect.gen(function* () {
           if (parsedThread === null) {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped" });
           }
+          if (
+            selectedCodexThreads !== undefined &&
+            !selectedCodexThreads.some(
+              (selected) =>
+                selected.providerInstanceId === parsedThread.providerInstanceId &&
+                selected.nativeThreadId === parsedThread.providerSessionId,
+            )
+          ) {
+            return Option.some<AgentSessionRecentThread>({ _tag: "Skipped" });
+          }
           // Unusable transcripts still cost bytes, but charging a slot would block older
           // sessions on every retry because those files are never recorded as imported.
           transcriptsRemaining -= 1;
@@ -2491,9 +2548,21 @@ export const make = Effect.gen(function* () {
   const recentThreads: AgentSessionScanner["Service"]["recentThreads"] = (
     workspaceRoot,
     completedSources = [],
-  ) => Stream.unwrap(prepareRecentThreads(workspaceRoot, completedSources));
+    selectedCodexThreads,
+  ) => Stream.unwrap(prepareRecentThreads(workspaceRoot, completedSources, selectedCodexThreads));
 
-  return AgentSessionScanner.of({ scan, recentThreads });
+  const sourceUnchanged = Effect.fn("AgentSessionScanner.sourceUnchanged")(function* (
+    source: AgentSessionImportSource,
+  ) {
+    const stats = yield* statOption(source.filePath);
+    return (
+      Option.isSome(stats) &&
+      stats.value.type === "File" &&
+      sameTranscriptIdentity(source, transcriptIdentity(source.filePath, stats.value))
+    );
+  });
+
+  return AgentSessionScanner.of({ scan, recentThreads, sourceUnchanged });
 });
 
 export const layer = Layer.effect(AgentSessionScanner, make).pipe(

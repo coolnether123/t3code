@@ -47,6 +47,7 @@ import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { refreshPreviewStreamAccess, usePreviewStreamAccess } from "~/state/previewStream";
 import { observeResize } from "~/lib/observeResize";
+import { namedClipboardTarget, writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 
 export interface ServerBrowserHandle {
   readonly navigate: (url: string) => void;
@@ -115,7 +116,7 @@ const historyDeltaOf = (button: number): -1 | 1 | null =>
 /** Browsers may refuse a write that arrives after the key press; a toast button is a fresh gesture. */
 async function copyPageText(text: string) {
   try {
-    await navigator.clipboard.writeText(text);
+    await writeTextToClipboard(text, namedClipboardTarget("browser text"));
   } catch {
     const id = toastManager.add({
       type: "info",
@@ -124,7 +125,9 @@ async function copyPageText(text: string) {
         children: m(msg({ context: "verb, copies text to the clipboard" })`Copy`),
         onClick: () => {
           toastManager.close(id);
-          void navigator.clipboard.writeText(text).catch(() => undefined);
+          void writeTextToClipboard(text, namedClipboardTarget("browser text")).catch(
+            () => undefined,
+          );
         },
       },
     });
@@ -153,6 +156,7 @@ export function ServerBrowserSurface(props: {
   readonly threadId: string;
   readonly tabId: string;
   readonly visible: boolean;
+  readonly readOnly?: boolean;
   readonly followSize?: boolean;
   readonly controlPosition?: "top" | "bottom";
   readonly onFirstFrame?: () => void;
@@ -169,6 +173,7 @@ export function ServerBrowserSurface(props: {
     threadId,
     tabId,
     visible,
+    readOnly: requestedReadOnly = false,
     followSize = true,
     controlPosition = "top",
     onFirstFrame,
@@ -182,6 +187,7 @@ export function ServerBrowserSurface(props: {
   } = props;
   const gt = useGT();
   const resolve = useMessages();
+  const readOnly = requestedReadOnly || tabId.startsWith("agent-lease:");
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const keySentRef = useRef(false);
@@ -240,7 +246,7 @@ export function ServerBrowserSurface(props: {
 
   // Keep clearInput stable: a new identity reconnects the stream.
   const send = (input: PreviewStreamInput) => {
-    clientRef.current?.send(input);
+    if (!readOnly) clientRef.current?.send(input);
   };
 
   const clearInput = () => {
@@ -370,7 +376,7 @@ export function ServerBrowserSurface(props: {
       const previous = sizeRef.current;
       if (previous?.width === size.width && previous.height === size.height) return;
       sizeRef.current = size;
-      if (followSize) clientRef.current?.send({ type: "resize", ...size });
+      if (followSize && !readOnly) clientRef.current?.send({ type: "resize", ...size });
       // Growing the cap reconnects the stream; wait until resizing settles.
       if (capTimer !== null) clearTimeout(capTimer);
       capTimer = setTimeout(growCap, previous === null ? 0 : RESIZE_THROTTLE_MS * 2);
@@ -384,7 +390,7 @@ export function ServerBrowserSurface(props: {
       if (timer !== null) clearTimeout(timer);
       if (capTimer !== null) clearTimeout(capTimer);
     };
-  }, [followSize]);
+  }, [followSize, readOnly]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the preview stream client and paints its frames onto the canvas while visible
   useEffect(() => {
@@ -404,12 +410,20 @@ export function ServerBrowserSurface(props: {
       firstFrame();
     });
     const client = createPreviewStreamClient(
-      { access, threadId, tabId, maxWidth: cap.width, maxHeight: cap.height },
+      {
+        access,
+        threadId,
+        tabId,
+        maxWidth: cap.width,
+        maxHeight: cap.height,
+        interactive: !readOnly,
+      },
       {
         onFrame: (jpeg) => {
           unauthorizedRef.current = 0;
           painter.paint(jpeg);
         },
+        onSuppressed: () => painter.clear(),
         onProbe: (result) => {
           if (controlRef.current?.controller !== "you") return;
           lastProbeRef.current = { ...result, at: performance.now() };
@@ -454,7 +468,7 @@ export function ServerBrowserSurface(props: {
             clearInput();
           } else if (previous?.controller !== "you") {
             const size = sizeRef.current;
-            if (followSize && size) client.send({ type: "resize", ...size });
+            if (followSize && !readOnly && size) client.send({ type: "resize", ...size });
           }
         },
         onConnectedChange: (connected) => {
@@ -467,6 +481,7 @@ export function ServerBrowserSurface(props: {
               }, NO_FRAME_TIMEOUT_MS);
             return;
           }
+          if (readOnly) painter.clear();
           setFileChooser(null);
           controlRef.current = null;
           setControl(null);
@@ -508,6 +523,7 @@ export function ServerBrowserSurface(props: {
     environmentId,
     followSize,
     hostSetup,
+    readOnly,
     tabId,
     threadId,
     visible,
@@ -798,9 +814,9 @@ export function ServerBrowserSurface(props: {
         )}
       >
         <span role="status" className="text-xs text-muted-foreground">
-          {previewStreamControlLabel(control, resolve)}
+          {readOnly ? gt`View only` : previewStreamControlLabel(control, resolve)}
         </span>
-        {control?.canOperate ? (
+        {!readOnly && control?.canOperate ? (
           <Button
             variant="outline"
             size="xs"
@@ -847,7 +863,7 @@ export function ServerBrowserSurface(props: {
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
-          disabled={pdfUrl !== null || control?.controller !== "you"}
+          disabled={readOnly || pdfUrl !== null || control?.controller !== "you"}
           defaultValue={INPUT_SENTINEL}
           onFocus={(event) => resetInput(event.currentTarget)}
           className="sr-only top-0 left-0 text-base"
@@ -867,7 +883,7 @@ export function ServerBrowserSurface(props: {
             if (text) send({ type: "text", text });
           }}
         />
-        {selectMenu && control?.controller === "you" ? (
+        {!readOnly && selectMenu && control?.controller === "you" ? (
           <Menu open modal={false} onOpenChange={(open) => !open && setSelectMenu(null)}>
             <MenuPopup
               anchor={() => selectMenuAnchor(selectMenu, canvasRef.current, viewportRef.current)}
@@ -909,7 +925,7 @@ export function ServerBrowserSurface(props: {
             </p>
           </div>
         ) : null}
-        {fileChooser && control?.controller === "you" ? (
+        {!readOnly && fileChooser && control?.controller === "you" ? (
           <div
             className="absolute inset-x-2 top-2 z-10 flex flex-col gap-2 rounded-lg border border-border bg-background p-3 shadow-lg"
             role="dialog"
@@ -951,7 +967,7 @@ export function ServerBrowserSurface(props: {
             aria-label={gt`Browser dialog`}
           >
             <p className="break-words text-sm">{control.dialog.message}</p>
-            {control.controller === "you" ? (
+            {!readOnly && control.controller === "you" ? (
               <>
                 {control.dialog.type === "prompt" ? (
                   <Input
@@ -1018,7 +1034,7 @@ export function ServerBrowserSurface(props: {
               </>
             ) : (
               <p className="text-xs text-muted-foreground">
-                <T>Take control to respond.</T>
+                {readOnly ? <T>The agent handles this dialog.</T> : <T>Take control to respond.</T>}
               </p>
             )}
           </div>

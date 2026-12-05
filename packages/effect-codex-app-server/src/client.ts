@@ -17,7 +17,12 @@ import {
   encodeOptionalPayload,
   runHandler,
 } from "./_internal/shared.ts";
-import { makeChildStdio, makeStderrTail, makeTerminationError } from "./_internal/stdio.ts";
+import {
+  captureChildStderr,
+  makeChildStdio,
+  makeTerminationError,
+  readFinalChildStderr,
+} from "./_internal/stdio.ts";
 
 export interface CodexAppServerClientOptions {
   readonly logIncoming?: boolean;
@@ -25,6 +30,7 @@ export interface CodexAppServerClientOptions {
   readonly logger?: (
     event: CodexProtocol.CodexAppServerProtocolLogEvent,
   ) => Effect.Effect<void, never>;
+  readonly onStderr?: (chunk: string) => Effect.Effect<void, never>;
 }
 
 interface CodexAppServerClientRaw {
@@ -100,7 +106,11 @@ export const V2TurnStartParams = CodexSchema.V2TurnStartParams.pipe(
 export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make")(function* (
   stdio: Stdio.Stdio,
   options: CodexAppServerClientOptions = {},
-  terminationError?: Effect.Effect<CodexError.CodexAppServerError>,
+  terminationError?:
+    | Effect.Effect<CodexError.CodexAppServerError>
+    | ((
+        context: CodexProtocol.CodexAppServerTerminationContext,
+      ) => Effect.Effect<CodexError.CodexAppServerError>),
 ): Effect.fn.Return<CodexAppServerClient["Service"], never, Scope.Scope> {
   const requestHandlers = new Map<string, ServerRequestHandler>();
   const termination = yield* Deferred.make<never, CodexError.CodexAppServerError>();
@@ -312,10 +322,35 @@ export const layerChildProcess = (
 const makeChildProcessClient = Effect.fn(
   "effect-codex-app-server/CodexAppServerClient.makeChildProcessClient",
 )(function* (handle: ChildProcessSpawner.ChildProcessHandle, options: CodexAppServerClientOptions) {
-  const stderrTail = yield* makeStderrTail(handle.stderr);
+  const stderr = yield* captureChildStderr(handle.stderr, options.onStderr);
   return yield* make(
-    makeChildStdio(handle, stderrTail.awaitDrained),
+    makeChildStdio(handle, readFinalChildStderr(stderr).pipe(Effect.asVoid)),
     options,
-    makeTerminationError(handle, stderrTail.read),
+    (context) => makeTerminationError(handle, context, readFinalChildStderr(stderr)),
   );
 });
+
+const makeChildProcessStdioClient = Effect.fn(
+  "effect-codex-app-server/CodexAppServerClient.makeChildProcessStdioClient",
+)(function* (
+  handle: ChildProcessSpawner.ChildProcessHandle,
+  stdio: Stdio.Stdio,
+  options: CodexAppServerClientOptions,
+) {
+  const stderr = yield* captureChildStderr(handle.stderr, options.onStderr);
+  return yield* make(stdio, options, (context) =>
+    makeTerminationError(handle, context, readFinalChildStderr(stderr)),
+  );
+});
+
+/**
+ * Builds a client over a caller-provided stdio-shaped transport while retaining
+ * child-process exit and stderr diagnostics. This is used by transports whose
+ * wire bytes are not line-oriented until after an adapter has decoded them.
+ */
+export const layerChildProcessStdio = (
+  handle: ChildProcessSpawner.ChildProcessHandle,
+  stdio: Stdio.Stdio,
+  options: CodexAppServerClientOptions = {},
+): Layer.Layer<CodexAppServerClient> =>
+  Layer.effect(CodexAppServerClient, makeChildProcessStdioClient(handle, stdio, options));

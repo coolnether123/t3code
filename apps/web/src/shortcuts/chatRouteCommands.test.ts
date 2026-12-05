@@ -7,6 +7,7 @@ import * as commandPalette from "../commandPaletteBus";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import * as previewActions from "../components/preview/previewActionBus";
 import * as settings from "../hooks/useSettings";
+import * as sidebarScope from "../hooks/useSidebarEnvironmentScope";
 import * as storage from "../hooks/useLocalStorage";
 import * as threadActions from "../lib/chatThreadActions";
 import * as previewFocus from "../lib/previewFocus";
@@ -39,14 +40,21 @@ describe("new thread commands", () => {
     { mode: "boring", count: 2, command: "chat.new", picker: true },
     { mode: "boring", count: 1, command: "chat.new", picker: false },
     { mode: "boring", count: 2, command: "chat.newLocal", picker: false },
+    { mode: "normal", count: 2, command: "chat.new", picker: false, scoped: true },
+    { mode: "normal", count: 2, command: "chat.newLocal", picker: false, scoped: true },
   ] as const)("$mode sidebar, $count projects, $command: picker=$picker", (scenario) => {
     using _settings = vi.spyOn(settings, "getClientSettings").mockReturnValue({
       ...DEFAULT_CLIENT_SETTINGS,
       boringSidebarEnabled: scenario.mode === "boring",
     });
-    using _projects = vi
-      .spyOn(entities, "readProjects")
-      .mockReturnValue([project("active"), project("idle")].slice(0, scenario.count));
+    const selectedEnvironmentId = "scoped" in scenario ? EnvironmentId.make("remote") : null;
+    using _scope = vi
+      .spyOn(sidebarScope, "resolveSidebarEnvironmentScope")
+      .mockReturnValue(selectedEnvironmentId);
+    const projects = [project("active"), project("idle")].slice(0, scenario.count);
+    if (selectedEnvironmentId !== null)
+      projects[1] = { ...projects[1]!, environmentId: selectedEnvironmentId };
+    using _projects = vi.spyOn(entities, "readProjects").mockReturnValue(projects);
     using _ready = vi
       .spyOn(projectsState, "defaultProjectFallbackReadyAtom")
       .mockReturnValue(Atom.make(true));
@@ -72,10 +80,19 @@ describe("new thread commands", () => {
     } else {
       expect(openPicker).not.toHaveBeenCalled();
       expect(startLocal).toHaveBeenCalledOnce();
-      expect(startLocal.mock.calls[0]![0].defaultProjectRef).toEqual({
-        environmentId: "local",
-        projectId: scenario.count === 1 ? "active" : "idle",
-      });
+      if (selectedEnvironmentId !== null) {
+        expect(startLocal).toHaveBeenCalledWith(
+          expect.objectContaining({
+            selectedEnvironmentId,
+            defaultProjectRef: { environmentId: selectedEnvironmentId, projectId: projects[1]!.id },
+          }),
+        );
+      } else {
+        expect(startLocal.mock.calls[0]![0].defaultProjectRef).toEqual({
+          environmentId: "local",
+          projectId: scenario.count === 1 ? "active" : "idle",
+        });
+      }
     }
   });
 });

@@ -60,6 +60,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import { normalizeChristineCodexSelection } from "@t3tools/shared/model";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import { isMissedFixedTimeRun, isSameSchedule, nextScheduledRunAt } from "./Schedule.ts";
 import {
@@ -231,6 +232,7 @@ interface ScheduledTaskRow {
   readonly enabled: number;
   readonly schedule_json: string;
   readonly project_id: string;
+  readonly section_id: string | null;
   readonly thread_id: string | null;
   readonly thread_mode: string;
   readonly workspace_strategy_json: string;
@@ -424,6 +426,7 @@ const decodeRow = Effect.fnUntraced(
       enabled: row.enabled === 1,
       schedule,
       projectId: row.project_id,
+      sectionId: row.section_id,
       threadId: row.thread_id,
       threadMode: row.thread_mode,
       workspaceStrategy,
@@ -562,6 +565,7 @@ export const layer = Layer.effect(
         enabled,
         schedule_json,
         project_id,
+        section_id,
         thread_id,
         thread_mode,
         workspace_strategy_json,
@@ -604,6 +608,7 @@ export const layer = Layer.effect(
         enabled,
         schedule_json,
         project_id,
+        section_id,
         thread_id,
         thread_mode,
         workspace_strategy_json,
@@ -684,6 +689,7 @@ export const layer = Layer.effect(
           enabled,
           schedule_json,
           project_id,
+          section_id,
           thread_id,
           thread_mode,
           workspace_strategy_json,
@@ -709,6 +715,7 @@ export const layer = Layer.effect(
           ${task.enabled ? 1 : 0},
           ${JSON.stringify(task.schedule)},
           ${task.projectId},
+          ${task.sectionId ?? null},
           ${task.threadId},
           ${scheduledTaskThreadMode(task)},
           ${JSON.stringify(task.workspaceStrategy)},
@@ -735,6 +742,7 @@ export const layer = Layer.effect(
           enabled = excluded.enabled,
           schedule_json = excluded.schedule_json,
           project_id = excluded.project_id,
+          section_id = excluded.section_id,
           -- A first run may bind the thread while this save is in flight, so a save
           -- without a thread keeps any thread but the one it unbinds.
           thread_id = CASE
@@ -1189,6 +1197,7 @@ export const layer = Layer.effect(
                     threadLaunch.launch({
                       commandId,
                       projectId: active.projectId,
+                      ...(active.sectionId == null ? {} : { sectionId: active.sectionId }),
                       title: active.title,
                       titleRenamed: true,
                       modelSelection: active.modelSelection,
@@ -1214,7 +1223,17 @@ export const layer = Layer.effect(
             : yield* Effect.exit(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
-                sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
+                (active.sectionId == null
+                  ? Effect.void
+                  : threadManagement.dispatch({
+                      type: "thread.metadata.update",
+                      commandId: CommandId.make(`${commandId}:section`),
+                      threadId: ThreadId.make(active.threadId),
+                      sectionId: active.sectionId,
+                      sectionAssignment: "manual",
+                    })
+                ).pipe(
+                  Effect.andThen(sendBound(ThreadId.make(active.threadId), active.projectId, 2)),
                   Effect.as(ThreadId.make(active.threadId)),
                 ),
               );
@@ -1574,6 +1593,24 @@ export const layer = Layer.effect(
       // keep their run history, and so real load failures propagate instead
       // of silently resetting an existing row.
       const existingTask = yield* findTask(id);
+      const sectionId =
+        input.sectionId === undefined
+          ? existingTask?.projectId === input.projectId
+            ? (existingTask.sectionId ?? null)
+            : null
+          : input.sectionId;
+      if (sectionId !== null) {
+        const sections = yield* sql`
+          SELECT 1 FROM projection_projects, json_each(projection_projects.sections_json) AS section
+          WHERE project_id = ${input.projectId} AND json_extract(section.value, '$.id') = ${sectionId}
+        `.pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not load project sections.", { taskId: id, cause }),
+          ),
+        );
+        if (sections.length === 0)
+          return yield* taskError("Choose a section in this project.", { taskId: id });
+      }
       const threadMode = resolveThreadMode(input, existingTask);
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
@@ -1683,10 +1720,11 @@ export const layer = Layer.effect(
         enabled: input.enabled,
         schedule,
         projectId: input.projectId,
+        sectionId,
         threadId,
         threadMode,
         workspaceStrategy,
-        modelSelection: input.modelSelection,
+        modelSelection: normalizeChristineCodexSelection(input.modelSelection),
         runtimeMode: input.runtimeMode,
         interactionMode: input.interactionMode,
         createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",

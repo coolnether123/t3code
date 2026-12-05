@@ -1,3 +1,4 @@
+import { RunRecoveryStatus } from "./RunRecoveryStatus";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
@@ -1561,6 +1562,9 @@ function ThreadDetailBody(
                 : "absolute inset-0 bg-screen"
             }
           />
+          {props.selectedThreadDetailRef !== null ? (
+            <RunRecoveryStatus threadRef={props.selectedThreadDetailRef} />
+          ) : null}
           <RenderErrorBoundary
             key={selectedThreadKey}
             resetKeys={[props.threadCwd]}

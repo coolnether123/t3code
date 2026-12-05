@@ -16,9 +16,18 @@ import {
   DEFAULT_SCHEDULE,
   scheduleDraftForTask,
   scheduleFromDraft,
+  hasScheduledTaskDraftChanges,
 } from "./scheduledTaskDraft";
 
 describe("scheduleDraftForTask", () => {
+  it("keeps section edits and clears the section when changing projects", () => {
+    const initial = createDraft(ProjectId.make("project"), null);
+    expect(initial.sectionId).toBeNull();
+    const selected = { ...initial, sectionId: "client" };
+    expect(hasScheduledTaskDraftChanges(initial, selected)).toBe(true);
+    expect(changeDraftProject(selected, ProjectId.make("project")).sectionId).toBe("client");
+    expect(changeDraftProject(selected, ProjectId.make("other")).sectionId).toBeNull();
+  });
   it("opens legacy sub-minute schedules at the writable minimum", () => {
     const draft = scheduleDraftForTask({ schedule: { type: "interval", everyMs: 30_000 } });
     expect(draft.intervalMinutes).toBe("1");

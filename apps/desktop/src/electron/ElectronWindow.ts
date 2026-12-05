@@ -121,7 +121,10 @@ export class ElectronWindow extends Context.Service<
     readonly setMain: (window: Electron.BrowserWindow) => Effect.Effect<void>;
     readonly clearMain: (window: Option.Option<Electron.BrowserWindow>) => Effect.Effect<void>;
     readonly prepareReveal: (window: Electron.BrowserWindow) => Effect.Effect<boolean>;
-    readonly reveal: (window: Electron.BrowserWindow) => Effect.Effect<void>;
+    readonly reveal: (
+      window: Electron.BrowserWindow,
+      onCurrentSpace?: boolean,
+    ) => Effect.Effect<void>;
     readonly sendAll: (channel: string, ...args: readonly unknown[]) => Effect.Effect<void>;
     readonly destroyAll: Effect.Effect<void>;
     readonly syncAllAppearance: <E, R>(
@@ -281,7 +284,7 @@ export const make = Effect.gen(function* () {
           .catch(() => false);
       });
     }),
-    reveal: Effect.fn("ElectronWindow.reveal")(function (window) {
+    reveal: Effect.fn("ElectronWindow.reveal")(function (window, onCurrentSpace = false) {
       return Effect.tryPromise({
         try: async () => {
           if (window.isDestroyed()) {
@@ -309,6 +312,20 @@ export const make = Effect.gen(function* () {
           }
 
           if (platform === "darwin") {
+            if (onCurrentSpace) {
+              const wasVisibleOnAllWorkspaces = window.isVisibleOnAllWorkspaces();
+              window.setVisibleOnAllWorkspaces(true, {
+                visibleOnFullScreen: true,
+                skipTransformProcessType: true,
+              });
+              window.show();
+              Electron.app.focus({ steal: true });
+              window.focus();
+              window.setVisibleOnAllWorkspaces(wasVisibleOnAllWorkspaces, {
+                skipTransformProcessType: true,
+              });
+              return;
+            }
             Electron.app.focus({ steal: true });
           }
 

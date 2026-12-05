@@ -20,10 +20,13 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as FileSystem from "effect/FileSystem";
+import * as ServerConfig from "../config.ts";
 import * as Option from "effect/Option";
 import * as ServerSettings from "../serverSettings.ts";
 import { restartContinuationRun, continueRestartedRun } from "./RestartContinuation.ts";
 import { continuationStartRetryDelayMs } from "./RestartBackgroundNote.ts";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -122,6 +125,19 @@ it("requires matching saved native state for an unfinished root run", () => {
       ],
     },
     { ...projection, providerTurns: [] },
+    {
+      ...projection,
+      runs: [
+        {
+          ...projection.runs[0]!,
+          guardedContinuation: {
+            expectedLatestRunId: runId,
+            expectedLatestUserMessageId: projection.runs[0]!.userMessageId,
+            nativeThreadId: "original-native",
+          },
+        },
+      ],
+    },
     ...[
       "queued",
       "preparing",
@@ -533,6 +549,106 @@ it.effect("does not duplicate delivery and yields to newer user work or opt-out"
     );
     assert.lengthOf(commands, 1);
   }),
+);
+
+it.effect.each(["continue", "held", "late-unknown"] as const)(
+  "honors an update-scoped %s decision without changing opt-out settings",
+  (decision) =>
+    Effect.gen(function* () {
+      const base = makeProjection();
+      let projection = {
+        ...base,
+        runs: [{ ...base.runs[0]!, status: "cancelled" as const }],
+        providerTurns: [{ ...base.providerTurns[0]!, status: "interrupted" as const }],
+      };
+      const commands: Parameters<
+        ThreadManagementService.ThreadManagementService["Service"]["dispatch"]
+      >[0][] = [];
+      const checkpoint = {
+        version: 1,
+        active: true,
+        authorizedRunIds: decision === "late-unknown" ? [] : [runId],
+        heldRunIds: decision === "held" ? [runId] : [],
+      };
+      const layers = Layer.mergeAll(
+        ServerSettings.layerTest({ continueThreadsAfterServerUpdate: false }),
+        Layer.succeed(ServerConfig.ServerConfig, { baseDir: "/synthetic" } as never),
+        FileSystem.layerNoop({
+          exists: () => Effect.succeed(true),
+          readFileString: () => Effect.succeed(JSON.stringify(checkpoint)),
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(projection),
+          recoverDelegatedTask: () => Effect.void,
+          dispatch: (command) => {
+            commands.push(command);
+            if (command.type === "message.dispatch")
+              projection = { ...projection, messages: [{ id: command.messageId } as never] };
+            return Effect.succeed({} as never);
+          },
+        }),
+      );
+      yield* continueRestartedRun({ threadId, sourceRunId: runId }).pipe(Effect.provide(layers));
+      yield* continueRestartedRun({ threadId, sourceRunId: runId }).pipe(Effect.provide(layers));
+      assert.lengthOf(commands, 1);
+    }),
+);
+
+it.effect.each(["continue", "held", "late"] as const)(
+  "recovers a %s checkpoint even when the outgoing server already stopped its run",
+  (decision) =>
+    Effect.gen(function* () {
+      const base = makeProjection();
+      const projection = {
+        ...base,
+        runs: [{ ...base.runs[0]!, status: "cancelled", completedAt: now }],
+        providerThreads: [{ ...base.providerThreads[0]!, status: "idle" }],
+        providerSessions: [{ ...base.providerSessions[0]!, status: "stopped" }],
+        providerTurns: [{ ...base.providerTurns[0]!, status: "interrupted" }],
+      } as OrchestrationV2ThreadProjection;
+      let committed: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | undefined;
+      const checkpoint = {
+        version: 1,
+        active: true,
+        authorizedRunIds: decision === "continue" ? [runId] : [],
+        heldRunIds: decision === "held" ? [runId] : [],
+        sourceThreadIds: decision === "late" ? [] : [threadId],
+        restartRecoverySince: DateTime.formatIso(DateTime.subtract(now, { seconds: 1 })),
+      };
+      const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ServerSettings.layerTest({ continueThreadsAfterServerUpdate: false }),
+            Layer.succeed(ServerConfig.ServerConfig, { baseDir: "/synthetic" } as never),
+            FileSystem.layerNoop({
+              exists: () => Effect.succeed(true),
+              readFileString: () => Effect.succeed(JSON.stringify(checkpoint)),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getRecoveryThreadIds: (_kind, options) =>
+                Effect.succeed(options?.cancelledSince ? [threadId] : []),
+              getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+            }),
+            Layer.mock(EventSink.EventSinkV2)({
+              commitCommand: (input) => {
+                committed = input;
+                return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+              },
+            }),
+            IdAllocator.layer,
+            Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({}),
+            Layer.mock(EffectOutbox.EffectOutboxV2)({
+              reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            }),
+          ),
+        ),
+      );
+      yield* recovery.reconcile("startup");
+      assert.deepEqual(
+        committed?.effects.map((effect) => effect.request),
+        [{ type: "provider-runtime.continue", sourceRunId: runId, processLossCount: 1 }],
+      );
+    }),
 );
 
 it.effect("prepares no continuation for background work another provider thread launched", () =>
@@ -1112,9 +1228,10 @@ it.effect("continues a cut run past queued follow-ups, which stay held", () =>
       ...cut,
       runs: [...cut.runs, queuedFollowUp],
     } as unknown as OrchestrationV2ThreadProjection);
-    assert.deepEqual(texts, [
-      "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.",
-    ]);
+    assert.lengthOf(texts, 1);
+    assert.include(texts[0]!, "Continue where you left off.");
+    assert.include(texts[0]!, "normal approved route without changing account");
+    assert.include(texts[0]!, "Never repeat a confirmed or uncertain save or send.");
   }),
 );
 
@@ -1144,9 +1261,10 @@ it.effect("continues a resumed queued run that ran after an earlier continuation
       ...cut,
       runs: [...cut.runs, finishedContinuation],
     } as unknown as OrchestrationV2ThreadProjection);
-    assert.deepEqual(texts, [
-      "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.",
-    ]);
+    assert.lengthOf(texts, 1);
+    assert.include(texts[0]!, "Continue where you left off.");
+    assert.include(texts[0]!, "normal approved route without changing account");
+    assert.include(texts[0]!, "Never repeat a confirmed or uncertain save or send.");
   }),
 );
 
@@ -1183,6 +1301,19 @@ it("backs off twice from a continuation the provider never took, then lets it fa
   );
   for (const failureClass of ["usage_limit", "permission_error", "validation_error"])
     assert.isUndefined(continuationStartRetryDelayMs(first, projection(failureClass)));
+  const emptyInputFailure = makeProviderFailure({
+    class: "provider_error",
+    cause: {
+      _tag: "ProviderAdapterTurnStartError",
+      cause: {
+        _tag: "CodexAppServerRequestError",
+        method: "turn/start",
+        code: -32603,
+        errorMessage: "failed to submit turn input: EmptyInput",
+      },
+    },
+  });
+  assert.isUndefined(continuationStartRetryDelayMs(first, projection(emptyInputFailure.class)));
   // Once the provider took the prompt, starting again would repeat the turn.
   assert.isUndefined(
     continuationStartRetryDelayMs(
@@ -1269,6 +1400,50 @@ it.effect("does not continue a run the user asked to stop before the restart", (
       turnItems: [{ id: "turn-item:interrupt", runId, type: "run_interrupt_request" }],
     } as unknown as OrchestrationV2ThreadProjection);
     assert.deepEqual(texts, []);
+    const cut = cutMidTurn();
+    assert.deepEqual(
+      yield* continuationTexts({
+        ...cut,
+        runs: [
+          {
+            ...cut.runs[0]!,
+            recovery: {
+              status: "stopped_by_user",
+              updatedAt: now,
+              unknownCallIds: ["call:unknown"],
+              childAgentIds: [],
+              pendingRequestIds: [],
+            },
+          },
+        ],
+      }),
+      [],
+    );
+  }),
+);
+
+it.effect("reconciles exact interrupted call and native child identifiers without replay", () =>
+  Effect.gen(function* () {
+    const cut = cutMidTurn();
+    const texts = yield* continuationTexts({
+      ...cut,
+      turnItems: [
+        {
+          id: "item:unknown",
+          runId,
+          type: "dynamic_tool",
+          status: "interrupted",
+          nativeItemRef: { nativeId: "call:save-unknown" },
+        },
+      ],
+      subagents: [
+        { id: "native-child:unknown", runId, origin: "provider_native", status: "running" },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection);
+    assert.lengthOf(texts, 1);
+    assert.include(texts[0]!, "Unknown call identifiers: call:save-unknown");
+    assert.include(texts[0]!, "Child agent identifiers: native-child:unknown");
+    assert.include(texts[0]!, "Do not replay uncertain calls or recreate native children");
   }),
 );
 
@@ -1366,11 +1541,11 @@ it.effect("prepares later threads' continuations when one thread fails", () =>
 );
 
 it.effect.each([
-  ["user_input", "pending", "live", false],
-  ["user_input", "expired", "not_resumable", false],
-  ["user_input", "cancelled", "not_resumable", false],
-  ["command", "pending", "live", false],
-  ["command", "expired", "not_resumable", false],
+  ["user_input", "pending", "live", true],
+  ["user_input", "expired", "not_resumable", true],
+  ["user_input", "cancelled", "not_resumable", true],
+  ["command", "pending", "live", true],
+  ["command", "expired", "not_resumable", true],
   ["user_input", "resolved", "live", true],
   ["command", "cancelled", "live", true],
   ["user_input", "pending", "message", true],
@@ -1403,6 +1578,12 @@ it.effect.each([
         runtimeRequests,
       } as unknown as OrchestrationV2ThreadProjection;
       assert.lengthOf(yield* continuationTexts(cut), shouldContinue ? 1 : 0);
+      if (status === "pending") {
+        const [text] = yield* continuationTexts(cut);
+        assert.include(text!, "Pending request identifiers: request:restart");
+        assert.include(text!, "must not answer or bypass them");
+        assert.equal(runtimeRequests[0]!.status, "pending");
+      }
     }),
 );
 
@@ -1422,19 +1603,28 @@ it.effect("does not wake a snoozed or settled thread, but continues once a snooz
   }),
 );
 
-it.effect("does not continue a run waiting on a secret the restart closed", () =>
+it.effect("reconciles a run waiting on a secret without bypassing its hold", () =>
   Effect.gen(function* () {
     const completedAt = DateTime.makeUnsafe("2026-10-03T10:05:00.000Z");
     const secret = (secretStatus: string, at: DateTime.Utc | null) =>
-      ({ type: "secret_request", runId, secretStatus, completedAt: at }) as never;
-    assert.isUndefined(
+      ({
+        id: "secret:held",
+        type: "secret_request",
+        runId,
+        secretStatus,
+        completedAt: at,
+      }) as never;
+    assert.isDefined(
       restartContinuationRun({ ...makeProjection(), turnItems: [secret("pending", null)] }, now),
     );
     const cut = cutMidTurn({ completedAt });
-    assert.deepEqual(
-      yield* continuationTexts({ ...cut, turnItems: [secret("cancelled", completedAt)] }),
-      [],
-    );
+    const texts = yield* continuationTexts({
+      ...cut,
+      turnItems: [secret("cancelled", completedAt)],
+    });
+    assert.lengthOf(texts, 1);
+    assert.include(texts[0]!, "secret:held");
+    assert.include(texts[0]!, "must not answer or bypass them");
     assert.lengthOf(
       yield* continuationTexts({
         ...cut,

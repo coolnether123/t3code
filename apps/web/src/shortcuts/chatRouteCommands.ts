@@ -18,6 +18,7 @@ import {
 } from "../hooks/useHandleNewThread";
 import { createScratchProjectActions } from "../hooks/useScratchProject";
 import { getClientSettings } from "../hooks/useSettings";
+import { resolveSidebarEnvironmentScope } from "../hooks/useSidebarEnvironmentScope";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
@@ -43,6 +44,18 @@ const CHAT_ROUTE_ID = "/_chat";
  */
 export function installChatRouteCommands(router: AnyRouter): () => void {
   const handleNewThread = createNewThreadHandler(router);
+  const readSelectedEnvironmentId = () =>
+    resolveSidebarEnvironmentScope(
+      useUiStateStore.getState().sidebarEnvironmentScopeId,
+      appAtomRegistry.get(primaryEnvironmentIdAtom),
+      [...appAtomRegistry.get(environmentPresentations.presentationsAtom).keys()],
+    );
+  const readScopedProjects = () => {
+    const environmentId = readSelectedEnvironmentId();
+    return readProjects().filter(
+      (project) => environmentId === null || project.environmentId === environmentId,
+    );
+  };
   const scratch = createScratchProjectActions({
     environments: () =>
       [...appAtomRegistry.get(environmentPresentations.presentationsAtom)].map(
@@ -87,19 +100,20 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
       activeDraftThread,
       activeThread: activeThread ?? undefined,
       defaultProjectRef: resolveDefaultProjectRef(
-        readProjects(),
+        readScopedProjects(),
         useUiStateStore.getState().projectOrder,
         lastUsedProjectKey,
         appAtomRegistry.get(defaultProjectFallbackReadyAtom(lastUsedProjectKey)),
         selectProjectGroupingSettings(getClientSettings()),
       ),
       handleNewThread,
+      selectedEnvironmentId: readSelectedEnvironmentId(),
     };
   };
   // Grouped like the sidebar, so the shortcut and the New thread button agree.
   const readProjectGroups = () =>
     buildSidebarProjectSnapshots({
-      projects: readProjects(),
+      projects: readScopedProjects(),
       groupScratchProjects: true,
       settings: selectProjectGroupingSettings(getClientSettings()),
       primaryEnvironmentId: appAtomRegistry.get(primaryEnvironmentIdAtom),
@@ -142,7 +156,10 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
       "chat.newWithoutProject": (event) => {
         const { activeThread, activeDraftThread } = readThreadContext();
         const environmentId = scratch.scratchEnvironmentId(
-          activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null,
+          readSelectedEnvironmentId() ??
+            activeThread?.environmentId ??
+            activeDraftThread?.environmentId ??
+            null,
         );
         if (environmentId === null) return;
         claim(event);
