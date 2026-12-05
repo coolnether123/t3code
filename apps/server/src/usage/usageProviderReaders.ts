@@ -326,7 +326,10 @@ export const makeProviderUsageReader = Effect.gen(function* () {
                     : [
                         {
                           path: file.path,
-                          records: [...file.parsed.records, ...file.parsed.tailRecords],
+                          records:
+                            file.parsed.tailRecords.length === 0
+                              ? file.parsed.records
+                              : [...file.parsed.records, ...file.parsed.tailRecords],
                         },
                       ],
                 ),

@@ -38,7 +38,8 @@ export interface CachedFile {
   readonly scanSkippedLines?: number;
   /** `scanCursor` is inside an oversized record and must only search for its newline. */
   readonly scanDiscardingLine?: boolean;
-  /** SHA-256 of the first `size` bytes, used before any append read. */
+  readonly cursorGuard?: string;
+  /** SHA-256 of the first `size` bytes, used for archives and repeated-input scans. */
   readonly prefixFingerprint?: string;
   /** Sanitized repeated-input observations. Never contains source text. */
   readonly repeatedInputObservations?: readonly RepeatedInputObservation[];
@@ -158,6 +159,7 @@ interface SerializedFile {
   readonly s: number;
   readonly m: number;
   readonly fi?: string;
+  readonly b?: string;
   readonly p: UsageProviderKind;
   readonly r: readonly SerializedRecord[];
   readonly mr?: number;
@@ -218,6 +220,7 @@ export function encodeScanCache(
       s: entry.size,
       m: entry.mtimeMs,
       ...(entry.fileId === undefined ? {} : { fi: entry.fileId }),
+      ...(entry.cursorGuard === undefined ? {} : { b: entry.cursorGuard }),
       p: entry.provider,
       ...(entry.malformedRecords === undefined ? {} : { mr: entry.malformedRecords }),
       ...(entry.prefixFingerprint === undefined ? {} : { h: entry.prefixFingerprint }),
@@ -788,6 +791,7 @@ function decodeSerializedFile(
     size: entry.s,
     mtimeMs: entry.m,
     ...(typeof entry.fi === "string" ? { fileId: entry.fi } : {}),
+    ...(typeof entry.b === "string" ? { cursorGuard: entry.b } : {}),
     provider,
     records,
     ...(typeof entry.mr === "number" && Number.isSafeInteger(entry.mr) && entry.mr >= 0

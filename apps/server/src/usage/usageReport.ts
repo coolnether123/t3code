@@ -408,19 +408,26 @@ function compareRollups(
 }
 
 /** Rows stay one per key when no source is labeled; a labeled account adds its own rows. */
-const withAccount = (account: string) => (account === "" ? {} : { account });
+const sourceLabels = (account: string, machine: string) => ({
+  ...(account === "" ? {} : { account }),
+  ...(machine === "" ? {} : { machine }),
+});
 
 function modelRows(summary: UsageSummary): UsageReportModelRow[] {
   const rows = new Map<string, MutableRollup>();
   for (const bucket of summary.buckets)
-    addToMap(rows, `${bucket.provider}\u0000${bucket.model}\u0000${bucket.account ?? ""}`, bucket);
+    addToMap(
+      rows,
+      `${bucket.provider}\u0000${bucket.model}\u0000${bucket.account ?? ""}\u0000${bucket.machine ?? ""}`,
+      bucket,
+    );
   return [...rows.entries()]
     .map(([key, rollup]) => {
-      const [provider = "", model = "", account = ""] = key.split("\u0000");
+      const [provider = "", model = "", account = "", machine = ""] = key.split("\u0000");
       return {
         provider: provider as UsageProviderKind,
         model,
-        ...withAccount(account),
+        ...sourceLabels(account, machine),
         ...toTotals(rollup),
       } as UsageReportModelRow;
     })
@@ -435,13 +442,17 @@ function modelRows(summary: UsageSummary): UsageReportModelRow[] {
 function providerRows(summary: UsageSummary) {
   const rows = new Map<string, MutableRollup>();
   for (const bucket of summary.buckets)
-    addToMap(rows, `${bucket.provider}\u0000${bucket.account ?? ""}`, bucket);
+    addToMap(
+      rows,
+      `${bucket.provider}\u0000${bucket.account ?? ""}\u0000${bucket.machine ?? ""}`,
+      bucket,
+    );
   return [...rows.entries()]
     .map(([key, rollup]) => {
-      const [provider = "", account = ""] = key.split("\u0000");
+      const [provider = "", account = "", machine = ""] = key.split("\u0000");
       return {
         provider: provider as UsageProviderKind,
-        ...withAccount(account),
+        ...sourceLabels(account, machine),
         ...toTotals(rollup),
       };
     })

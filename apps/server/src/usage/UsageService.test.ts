@@ -351,17 +351,17 @@ describe("UsageService", () => {
         // layerService grants every initial instance, so the grant is withdrawn here.
         yield* setClaude({ ...claude, enabled: true });
         const service = yield* UsageService.make;
-        const asked = yield* service.readSummary(WINDOW);
+        const asked = yield* service.scanSummary(WINDOW);
         assert.isFalse(asked.buckets.some((bucket) => bucket.provider === "claude"));
         assert.isFalse(asked.sources.some((source) => source.fingerprint.provider === "claude"));
 
         yield* setClaude({ ...claude, enabled: true, usageAccess: "allowed" });
-        const allowed = yield* service.readSummary(WINDOW);
+        const allowed = yield* service.scanSummary(WINDOW);
         assert.strictEqual(totalOutputTokens(allowed), 5);
 
         // Denying stops counting history already scanned, and a denied agent is not asked again.
         yield* setClaude({ ...claude, enabled: true, usageAccess: "denied" });
-        const denied = yield* service.readSummary(WINDOW);
+        const denied = yield* service.scanSummary(WINDOW);
         assert.isFalse(denied.buckets.some((bucket) => bucket.provider === "claude"));
       }).pipe(
         Effect.scoped,
@@ -466,7 +466,7 @@ describe("UsageService", () => {
       ] as const) {
         const summary = yield* Effect.gen(function* () {
           const service = yield* UsageService.make;
-          return yield* service.readSummary(WINDOW);
+          return yield* service.scanSummary(WINDOW);
         }).pipe(
           Effect.scoped,
           Effect.provide(
@@ -518,7 +518,7 @@ describe("UsageService", () => {
                   }),
               }),
             );
-            return yield* service.readSummary(WINDOW);
+            return yield* service.scanSummary(WINDOW);
           }).pipe(
             Effect.scoped,
             Effect.provide(
@@ -538,7 +538,7 @@ describe("UsageService", () => {
       assert.include(["container-a", "container-b"], hostId);
       const restarted = yield* Effect.gen(function* () {
         const service = yield* UsageService.make;
-        return yield* service.readSummary(WINDOW);
+        return yield* service.scanSummary(WINDOW);
       }).pipe(
         Effect.scoped,
         Effect.provide(
@@ -593,14 +593,14 @@ describe("UsageService", () => {
       const layers = serviceLayers({ prefix: "reconciled-codex", home, settings, configBaseDir });
       const input: UsageSummaryInput = { ...WINDOW, providers: ["codex"], groupBy: "run" };
       const first = yield* UsageService.make.pipe(Effect.provide(layers));
-      const cold = yield* first.readSummary(input);
+      const cold = yield* first.scanSummary(input);
       assert.strictEqual(totalOutputTokens(cold), 20);
       assert.strictEqual(
         cold.sources.find((source) => source.fingerprint.provider === "codex")?.malformedRecords,
         1,
       );
       const restarted = yield* UsageService.make.pipe(Effect.provide(layers));
-      const warm = yield* restarted.readSummary(input);
+      const warm = yield* restarted.scanSummary(input);
       assert.strictEqual(totalOutputTokens(warm), 20);
       assert.strictEqual(
         warm.sources.find((source) => source.fingerprint.provider === "codex")?.status,
@@ -610,7 +610,7 @@ describe("UsageService", () => {
       yield* Effect.promise(() =>
         NodeFSP.writeFile(transcript, prefix + counter(10, 2, 110, 22) + "\n"),
       );
-      const repaired = yield* restarted.readSummary({ ...input, refresh: true });
+      const repaired = yield* restarted.scanSummary({ ...input, refresh: true });
       assert.strictEqual(totalOutputTokens(repaired), 22);
       const source = repaired.sources.find((source) => source.fingerprint.provider === "codex");
       assert.strictEqual(source?.malformedRecords, 0);
@@ -625,9 +625,9 @@ describe("UsageService", () => {
       const service = yield* UsageService.make.pipe(
         Effect.provide(serviceLayers({ prefix: "usage-contract-seven", home, settings })),
       );
-      const current = yield* service.readSummary(WINDOW);
+      const current = yield* service.scanSummary(WINDOW);
       assert.strictEqual(current.contractVersion, USAGE_CONTRACT_VERSION);
-      const summary = yield* service.readSummary({
+      const summary = yield* service.scanSummary({
         ...WINDOW,
         clientContractVersion: 7,
         resolution: "day",
@@ -715,6 +715,7 @@ describe("UsageService", () => {
         ),
       );
       yield* service.refreshRates;
+      yield* service.refreshHistory();
       const overview = yield* service.readReport({ ...WINDOW, mode: "overview" });
       const models = yield* service.readReport({ ...WINDOW, mode: "models" });
       const runs = yield* service.readReport({
@@ -853,7 +854,8 @@ describe("UsageService", () => {
           const muse = (summary: UsageSummary) =>
             summary.buckets.filter((bucket) => bucket.provider === "muse");
           yield* service.refreshRates;
-          const first = yield* service.readSummary({ ...window, awaitRefresh: true });
+          yield* service.refreshHistory(["muse"]);
+          const first = yield* service.readSummary(window);
           const buckets = muse(first);
           assert.strictEqual(
             buckets.reduce((sum, b) => sum + b.records, 0),
@@ -904,9 +906,11 @@ describe("UsageService", () => {
           const appended = encodeUnknownJsonString(entry("appended", "child"));
           const file = NodePath.join(child, "session.jsonl");
           yield* Effect.promise(() => NodeFSP.appendFile(file, appended.slice(0, -10)));
+          yield* service.refreshHistory(["muse"]);
           assert.deepStrictEqual(muse(yield* service.readSummary(window)), buckets);
           const restarted = yield* UsageService.make;
           yield* Effect.promise(() => NodeFSP.appendFile(file, appended.slice(-10) + "\n"));
+          yield* restarted.refreshHistory(["muse"]);
           const grown = muse(yield* restarted.readSummary(window));
           assert.strictEqual(
             grown.reduce((sum, b) => sum + b.records, 0),
@@ -927,6 +931,7 @@ describe("UsageService", () => {
               },
             },
           });
+          yield* restarted.refreshHistory(["muse"]);
           const repriced = muse(yield* restarted.readSummary(window)).find(
             (b) => b.model === "muse-unknown",
           );
@@ -987,17 +992,16 @@ describe("UsageService", () => {
           .map((source) => [source.fingerprint.resolvedHomePath, source.status, source.refreshing]);
       const [pending, refreshed] = yield* Effect.gen(function* () {
         const service = yield* UsageService.make;
-        const read = yield* Effect.forkChild(service.readSummary(WINDOW));
+        yield* service.refreshHistory(["claude"]);
+        const refresh = yield* Effect.forkChild(service.refreshHistory());
         yield* Deferred.await(museStarted);
-        const pending = yield* Fiber.join(read);
-        const refresh = yield* Effect.forkChild(
-          service.readSummary({ ...WINDOW, awaitRefresh: true }),
-        );
+        const pending = yield* service.readSummary(WINDOW);
         yield* Deferred.succeed(museReady, {
           initializeResult: { grantedCapabilities: [], museHome },
           close: async () => {},
         } as unknown as MuseSdk.MuseSdkHost);
-        return [pending, yield* Fiber.join(refresh)] as const;
+        yield* Fiber.join(refresh);
+        return [pending, yield* service.readSummary(WINDOW)] as const;
       }).pipe(
         Effect.scoped,
         Effect.provideService(SpawnExecutableResolution, (command: string) => command),
@@ -1018,7 +1022,7 @@ describe("UsageService", () => {
         ),
       );
       assert.strictEqual(totalOutputTokens(pending), 5);
-      assert.deepStrictEqual(museSources(pending), [["muse", "ok", true]]);
+      assert.deepStrictEqual(museSources(pending), []);
       assert.deepStrictEqual(museSources(refreshed), [
         [NodePath.join(museHome, "sessions"), "ok", undefined],
       ]);
@@ -1034,15 +1038,14 @@ describe("UsageService", () => {
         const service = yield* UsageService.make;
         const piFingerprint = (summary: UsageSummary) =>
           summary.sources.find((source) => source.fingerprint.provider === "pi")?.fingerprint;
-        const missing = piFingerprint(
-          yield* service.readSummary({ ...WINDOW, awaitRefresh: true }),
-        );
+        yield* service.refreshHistory(["pi"]);
+        const missing = piFingerprint(yield* service.readSummary(WINDOW));
         assert.strictEqual(missing?.resolvedHomePath, dir);
         assert.isUndefined(missing?.physicalSourceId);
         yield* Effect.promise(() => NodeFSP.mkdir(dir, { recursive: true }));
+        yield* service.refreshHistory(["pi"]);
         assert.strictEqual(
-          piFingerprint(yield* service.readSummary({ ...WINDOW, awaitRefresh: true }))
-            ?.physicalSourceId,
+          piFingerprint(yield* service.readSummary(WINDOW))?.physicalSourceId,
           physicalSourceIdOf(scope, yield* Effect.promise(() => NodeFSP.realpath(dir))),
         );
       }).pipe(
@@ -1068,7 +1071,8 @@ describe("UsageService", () => {
         const { home, settings } = yield* setup;
         yield* Effect.gen(function* () {
           const service = yield* UsageService.make;
-          const missing = yield* service.readSummary({ ...WINDOW, awaitRefresh: true });
+          yield* service.refreshHistory(["pi"]);
+          const missing = yield* service.readSummary(WINDOW);
           assert.strictEqual(
             missing.sources.find((source) => source.fingerprint.provider === "pi")?.status,
             "missing",
@@ -1113,7 +1117,8 @@ describe("UsageService", () => {
               ].join("\n") + "\n",
             );
           });
-          const summary = yield* service.readSummary({ ...WINDOW, awaitRefresh: true });
+          yield* service.refreshHistory(["pi"]);
+          const summary = yield* service.readSummary(WINDOW);
           const pi = summary.buckets.filter((bucket) => bucket.provider === "pi");
           assert.strictEqual(pi.length, 1);
           assert.strictEqual(pi[0] && totalTokens(pi[0].totals), 7);
@@ -1190,7 +1195,8 @@ describe("UsageService", () => {
         });
         yield* Effect.gen(function* () {
           const service = yield* UsageService.make;
-          const summary = yield* service.readSummary({ ...WINDOW, awaitRefresh: true });
+          yield* service.refreshHistory(["pi"]);
+          const summary = yield* service.readSummary(WINDOW);
           const pi = summary.buckets.filter((bucket) => bucket.provider === "pi");
           assert.strictEqual(pi.length, 1);
           assert.strictEqual(pi[0]?.totals.uncachedInputTokens, 7);
@@ -1272,7 +1278,8 @@ describe("UsageService", () => {
           });
         }
         const service = yield* UsageService.make;
-        return yield* service.readSummary({ ...WINDOW, awaitRefresh: true });
+        yield* service.refreshHistory(["codex"]);
+        return yield* service.readSummary(WINDOW);
       }).pipe(
         Effect.scoped,
         Effect.provide(
@@ -1537,7 +1544,7 @@ describe("UsageService", () => {
         ),
       );
 
-      const summary = yield* service.readSummary(WINDOW);
+      const summary = yield* service.scanSummary(WINDOW);
       assert.strictEqual(summary.pricing.status, "cached");
       assert.strictEqual(summary.pricing.knownModels, 1);
       assert.closeTo(summary.buckets[0]?.costUsd ?? -1, 0.00035, 1e-12);
@@ -1565,7 +1572,7 @@ describe("UsageService", () => {
         ),
       );
 
-      const result = yield* service.readSummary(WINDOW).pipe(Effect.timeoutOption(2_000));
+      const result = yield* service.scanSummary(WINDOW).pipe(Effect.timeoutOption(2_000));
       assert.isTrue(result._tag === "Some", "usage read should finish while rates are stalled");
       if (result._tag === "Some") {
         assert.strictEqual(result.value.buckets[0]?.unpricedRecords, 1);
@@ -1608,7 +1615,7 @@ describe("UsageService", () => {
         yield* Effect.promise(() => NodeFSP.writeFile(isolatedFile, contents));
 
         const service = yield* UsageService.make;
-        const summary = yield* service.readSummary(WINDOW);
+        const summary = yield* service.scanSummary(WINDOW);
         assert.strictEqual(totalOutputTokens(summary), 10);
       }).pipe(
         Effect.scoped,
@@ -1652,7 +1659,7 @@ describe("UsageService", () => {
         );
 
         const service = yield* UsageService.make;
-        const summary = yield* service.readSummary(WINDOW);
+        const summary = yield* service.scanSummary(WINDOW);
         // The copied rollout counts once, under whichever folder held it first.
         assert.strictEqual(totalOutputTokens(summary), 35);
         const byAccount = new Map<string | undefined, number>();
@@ -1716,8 +1723,8 @@ describe("UsageService", () => {
         groupBy: "turn",
       };
       yield* service.refreshRates;
-      const first = yield* service.readSummary(input);
-      const replay = yield* service.readSummary(input);
+      const first = yield* service.scanSummary(input);
+      const replay = yield* service.scanSummary(input);
 
       assert.deepStrictEqual(replay.buckets, first.buckets);
       assert.lengthOf(first.buckets, 1);
@@ -1781,6 +1788,7 @@ describe("UsageService", () => {
         runIds: ["selected-run"],
       };
 
+      yield* service.refreshHistory(["claude"]);
       const report = yield* service.readReport(input);
       assert.strictEqual(report.mode, "runs");
       if (report.mode !== "runs") return;
@@ -1919,12 +1927,12 @@ describe("UsageService", () => {
         ),
       );
       yield* service.refreshRates;
-      const ordinary = yield* service.readSummary({
+      const ordinary = yield* service.scanSummary({
         ...WINDOW,
         providers: ["codex"],
         groupBy: "turn",
       } as UsageSummaryInput);
-      const summary = yield* service.readSummary({
+      const summary = yield* service.scanSummary({
         ...WINDOW,
         providers: ["codex"],
         groupBy: "turn",
@@ -1981,7 +1989,7 @@ describe("UsageService", () => {
 
       // Quota history is the reset-monitor projection, not ordinary Usage.
       // An opt-in repeated-input flag must not route data through that path.
-      const historyOnly = yield* service.readSummary({
+      const historyOnly = yield* service.scanSummary({
         ...WINDOW,
         providers: ["codex"],
         includeRepeatedInput: true,
@@ -1990,7 +1998,7 @@ describe("UsageService", () => {
       assert.isUndefined(
         (historyOnly as UsageSummary & { readonly repeatedInput?: unknown }).repeatedInput,
       );
-      const quotaProjection = yield* service.readSummary({
+      const quotaProjection = yield* service.scanSummary({
         ...WINDOW,
         providers: ["codex"],
         includeRepeatedInput: true,
@@ -2011,7 +2019,7 @@ describe("UsageService", () => {
         const settingsService = yield* ServerSettings.ServerSettingsService;
         const service = yield* UsageService.make;
 
-        const original = yield* service.readSummary(WINDOW);
+        const original = yield* service.scanSummary(WINDOW);
         assert.strictEqual(original.buckets[0]?.costUsd, 0);
         assert.strictEqual(original.buckets[0]?.unpricedRecords, 1);
 
@@ -2020,7 +2028,7 @@ describe("UsageService", () => {
             "example-model": { inputCostPerMillionTokens: 2, outputCostPerMillionTokens: 8 },
           },
         });
-        const overridden = yield* service.readSummary(WINDOW);
+        const overridden = yield* service.scanSummary(WINDOW);
         assert.closeTo(overridden.buckets[0]?.costUsd ?? -1, 0.00006, 1e-12);
         assert.strictEqual(overridden.buckets[0]?.costSource, "modelPriced");
         assert.strictEqual(overridden.buckets[0]?.unpricedRecords, 0);
@@ -2031,11 +2039,11 @@ describe("UsageService", () => {
             "example-model": { inputCostPerMillionTokens: 4, outputCostPerMillionTokens: 16 },
           },
         });
-        const edited = yield* service.readSummary(WINDOW);
+        const edited = yield* service.scanSummary(WINDOW);
         assert.closeTo(edited.buckets[0]?.costUsd ?? -1, 0.00012, 1e-12);
 
         yield* settingsService.updateSettings({ usagePriceOverrides: { "example-model": null } });
-        const restored = yield* service.readSummary(WINDOW);
+        const restored = yield* service.scanSummary(WINDOW);
         assert.deepStrictEqual(restored.buckets, original.buckets);
       }).pipe(
         Effect.scoped,
@@ -2056,11 +2064,11 @@ describe("UsageService", () => {
       );
 
       yield* service.refreshRates;
-      const first = yield* service.readSummary(WINDOW);
+      const first = yield* service.scanSummary(WINDOW);
       assert.strictEqual(totalOutputTokens(first), 5);
 
       yield* Effect.promise(() => NodeFSP.appendFile(transcript, claudeLine(2, 7)));
-      const second = yield* service.readSummary(WINDOW);
+      const second = yield* service.scanSummary(WINDOW);
       assert.strictEqual(totalOutputTokens(second), 12);
     }).pipe(Effect.scoped),
   );
@@ -2077,15 +2085,15 @@ describe("UsageService", () => {
       );
 
       yield* service.refreshRates;
-      const first = yield* service.readSummary(WINDOW);
+      const first = yield* service.scanSummary(WINDOW);
       const loads = vi.spyOn(UsageScanStore.prototype, "load");
       try {
-        const second = yield* service.readSummary({ ...WINDOW, groupBy: "session" });
+        const second = yield* service.scanSummary({ ...WINDOW, groupBy: "session" });
         assert.strictEqual(totalOutputTokens(second), totalOutputTokens(first));
         assert.strictEqual(loads.mock.calls.length, 0);
 
         yield* Effect.promise(() => NodeFSP.appendFile(transcript, claudeLine(3, 11)));
-        const grown = yield* service.readSummary(WINDOW);
+        const grown = yield* service.scanSummary(WINDOW);
         assert.strictEqual(totalOutputTokens(grown), 23);
       } finally {
         loads.mockRestore();
@@ -2131,14 +2139,14 @@ describe("UsageService", () => {
           ),
         );
 
-        const first = yield* service.readSummary(WINDOW).pipe(Effect.forkChild);
+        const first = yield* service.scanSummary(WINDOW).pipe(Effect.forkChild);
         yield* Deferred.await(firstScanStarted);
         yield* settingsService.updateSettings({
           usagePriceOverrides: {
             "example-model": { inputCostPerMillionTokens: 2, outputCostPerMillionTokens: 8 },
           },
         });
-        const second = yield* service.readSummary(WINDOW).pipe(Effect.forkChild);
+        const second = yield* service.scanSummary(WINDOW).pipe(Effect.forkChild);
         yield* Deferred.await(secondScanStarted);
         yield* Deferred.succeed(releaseRates, undefined);
 
@@ -2177,7 +2185,7 @@ describe("UsageService", () => {
 
       yield* service.refreshRates;
       const [first, second] = yield* Effect.all(
-        [service.readSummary(WINDOW), service.readSummary(WINDOW)],
+        [service.scanSummary(WINDOW), service.scanSummary(WINDOW)],
         { concurrency: 2 },
       );
       assert.deepStrictEqual(first.buckets, second.buckets);
@@ -2185,7 +2193,7 @@ describe("UsageService", () => {
 
       assert.strictEqual(totalOutputTokens(first), 5);
       yield* Effect.promise(() => NodeFSP.appendFile(transcript, claudeLine(2, 7)));
-      const later = yield* service.readSummary({ ...WINDOW, refresh: true });
+      const later = yield* service.scanSummary({ ...WINDOW, refresh: true });
       assert.strictEqual(totalOutputTokens(later), 12);
       assert.strictEqual(ratesFetches, 1);
     }).pipe(Effect.scoped),
@@ -2214,13 +2222,13 @@ describe("UsageService", () => {
       );
 
       yield* service.refreshRates;
-      const first = yield* service.readSummary(WINDOW);
+      const first = yield* service.scanSummary(WINDOW);
       assert.strictEqual(ratesFetches, 1);
       assert.strictEqual(first.pricing.status, "fresh");
 
       // Inside the daily TTL a plain rescan keeps the cached table.
       yield* TestClock.adjust(Duration.minutes(2));
-      yield* service.readSummary(WINDOW);
+      yield* service.scanSummary(WINDOW);
       assert.strictEqual(ratesFetches, 1);
 
       // An explicit refresh fetches again so a newly listed model gets priced.
@@ -2278,7 +2286,7 @@ describe("UsageService", () => {
           untilDay: UsageDay.make(`2026-08-${String(interruptAt).padStart(2, "0")}`),
         };
         const first = yield* service
-          .readSummary(input)
+          .scanSummary(input)
           .pipe(
             Effect.exit,
             Effect.provideService(Scheduler.Scheduler, scheduler),
@@ -2288,7 +2296,7 @@ describe("UsageService", () => {
         yield* Effect.yieldNow;
         dispatcher.flush();
 
-        const second = yield* service.readSummary(input).pipe(
+        const second = yield* service.scanSummary(input).pipe(
           Effect.match({
             onFailure: (error) => error.reason,
             onSuccess: () => "success" as const,

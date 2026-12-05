@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 
 import { UsageAggregator, type AggregateOptions } from "./usageAggregation.ts";
+import { UsageHistoryIndex } from "./usageHistoryIndex.ts";
 import type { RateTable } from "./usagePricing.ts";
 import { QuotaCostAccumulator } from "./usageQuotaHistory.ts";
 import {
@@ -287,4 +289,52 @@ describe("transcript usage index", () => {
     expect(registry.register("a", [key]).size).toBe(0);
     expect(registry.isShared(key, "a")).toBe(false);
   });
+
+  it.effect("prices only appended records and preserves the published snapshot", () =>
+    Effect.gen(function* () {
+      const index = new UsageHistoryIndex();
+      const aggregator = new UsageAggregator({
+        rates,
+        timeZone: "UTC",
+        sinceDay: "2026-08-05",
+        untilDay: "2026-08-10",
+      });
+      const base = transcripts(1)[0]![0]!;
+      const source = {
+        hostId: "test",
+        provider: base.provider,
+        resolvedHomePath: "/source",
+        volumeId: "disk",
+      };
+      const original = { ...base, dedupeKey: "original" };
+      const tail = { ...base, timestampMs: base.timestampMs + 1, dedupeKey: "tail" };
+      const priced: (string | null)[] = [];
+      const price = (record: UsageRecord) => {
+        priced.push(record.dedupeKey);
+        return aggregator.price(record);
+      };
+      const revision = {};
+      const path = "/source/path";
+      yield* index.update([{ source, path, revision, load: () => [original] }], "rates", price);
+      const before = index.snapshot;
+      yield* index.update(
+        [
+          {
+            source,
+            path,
+            revision: {},
+            append: { previousRevision: revision, records: [tail] },
+            load: () => {
+              throw new Error("An append must not load the old aggregate input");
+            },
+          },
+        ],
+        "rates",
+        price,
+      );
+      expect(priced).toEqual(["original", "tail"]);
+      expect(before[0]?.index.recordCount).toBe(1);
+      expect(index.snapshot[0]?.index.recordCount).toBe(2);
+    }),
+  );
 });

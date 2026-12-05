@@ -23,7 +23,6 @@ import { HttpClient } from "effect/http";
 import {
   ProviderDriverKind,
   ProviderInstanceId,
-  USAGE_CONTRACT_VERSION,
   UsageDay,
   type UsageSummary,
 } from "@t3tools/contracts";
@@ -39,6 +38,7 @@ import {
   readRepeatedInputRecords,
   readTranscriptRecords,
   readTranscriptPrefixFingerprint,
+  readTranscriptCursorGuard,
   transcriptCursorIsLineBoundary,
 } from "./usageTranscriptReader.ts";
 
@@ -57,6 +57,7 @@ vi.mock("./usageTranscriptReader.ts", async (importOriginal) => ({
   })),
   readDirectoryVolumeId: vi.fn(async () => "fixture"),
   readTranscriptPrefixFingerprint: vi.fn(async () => "archive-signature"),
+  readTranscriptCursorGuard: vi.fn(async () => "cursor-v1"),
   transcriptCursorIsLineBoundary: vi.fn(async () => true),
   readTranscriptRecords: vi.fn(async (filePath: string) => ({
     records: [],
@@ -116,6 +117,7 @@ beforeEach(() => {
   vi.mocked(readRepeatedInputRecords).mockReset();
   vi.mocked(transcriptCursorIsLineBoundary).mockReset();
   vi.mocked(readTranscriptPrefixFingerprint).mockReset().mockResolvedValue("archive-signature");
+  vi.mocked(readTranscriptCursorGuard).mockReset().mockResolvedValue("cursor-v1");
 });
 
 describe("incremental scan integration", () => {
@@ -207,6 +209,148 @@ describe("incremental scan integration", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(testLayer, TestClock.layer()))),
   );
 
+  it.effect(
+    "resumes append offsets after restart, rebuilds one rewrite, and deduplicates a laptop import",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const laptopHome = path.join(config.stateDir, "laptop");
+        yield* fs.makeDirectory(path.join(laptopHome, "sessions"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(config.stateDir, "usage-imports.json"),
+          encodeJson({
+            version: 1,
+            defaultMachine: "PC",
+            sources: [{ provider: "codex", path: laptopHome, machine: "Laptop" }],
+          }),
+        );
+        const now = Date.parse("2026-12-04T18:00:00Z");
+        yield* TestClock.setTime(now);
+        const day = Date.parse("2026-03-01T18:00:00Z");
+        let size = 1024;
+        let modified = now - 5000;
+        const scans: Array<{ machine: string; start: number }> = [];
+        const record = (suffix: string, tokens: number, timestampMs = day): UsageRecord => ({
+          provider: "codex",
+          model: "gpt-6.2-sol",
+          timestampMs,
+          sessionId: suffix,
+          totals: {
+            uncachedInputTokens: tokens,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: tokens,
+            reasoningTokens: 0,
+          },
+          reportedCostUsd: null,
+          dedupeKey: suffix,
+        });
+        vi.mocked(listTranscriptFilesBounded).mockImplementation(async (root) => {
+          if (!/[\\/]sessions$/.test(root) || /[\\/]codex-home[\\/]/.test(root))
+            return { files: [], complete: true };
+          const laptop = root === path.join(laptopHome, "sessions");
+          return {
+            files: [
+              {
+                path: path.join(root, laptop ? "laptop.jsonl" : "pc.jsonl"),
+                size: laptop ? 1024 : size,
+                mtimeMs: laptop ? now - 5000 : modified,
+                fileId: laptop ? "laptop-file" : "pc-file",
+              },
+            ],
+            complete: true,
+          };
+        });
+        const firstRecords = Array.from({ length: 2048 }, (_, index) =>
+          record("pc-" + index, 2, day + index * 60_000),
+        );
+        vi.mocked(readTranscriptRecords).mockImplementation(
+          async (filename, _provider, options) => {
+            const laptop = path.basename(filename) === "laptop.jsonl";
+            const start = options?.startByte ?? 0;
+            scans.push({ machine: laptop ? "Laptop" : "PC", start });
+            return {
+              records: laptop
+                ? [record("pc-0", 2), record("laptop-only", 7)]
+                : start > 0
+                  ? [record("append", 11)]
+                  : size === 3000
+                    ? [record("rewritten", 13)]
+                    : firstRecords,
+              nextByte: laptop ? 1024 : size,
+              discardedLines: 0,
+              discardingLine: false,
+              codexState: initialCodexScanState(),
+            };
+          },
+        );
+        const serviceFactory = make.pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            exists: (candidate) =>
+              /[\\/]sessions$/.test(candidate) ? Effect.succeed(true) : fs.exists(candidate),
+          }),
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("Offline fixture")),
+          ),
+        );
+        const query = {
+          mode: "providers" as const,
+          sinceDay: UsageDay.make("2000-01-01"),
+          untilDay: UsageDay.make("2026-12-04"),
+          timeZone: "America/Chicago",
+          providers: ["codex"] as const,
+        };
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const service = yield* serviceFactory;
+            yield* service.refreshHistory(["codex"]);
+            vi.mocked(listTranscriptFilesBounded).mockClear();
+            vi.mocked(readTranscriptRecords).mockClear();
+            const report = yield* TestClock.withLive(
+              service.readReport(query).pipe(Effect.timeout("5 seconds")),
+            );
+            expect(report.rows.map((row) => [row.machine, row.totals.outputTokens]).sort()).toEqual(
+              [
+                ["Laptop", 7],
+                ["PC", 4096],
+              ],
+            );
+            expect(listTranscriptFilesBounded).not.toHaveBeenCalled();
+            expect(readTranscriptRecords).not.toHaveBeenCalled();
+          }),
+        );
+        scans.length = 0;
+        size = 2048;
+        modified += 1000;
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const service = yield* serviceFactory;
+            yield* service.refreshHistory(["codex"]);
+            expect(scans).toEqual([{ machine: "PC", start: 1024 }]);
+            const report = yield* service.readReport(query);
+            expect(report.rows.find((row) => row.machine === "PC")?.totals.outputTokens).toBe(4107);
+            scans.length = 0;
+            size = 3000;
+            modified += 1000;
+            vi.mocked(readTranscriptCursorGuard).mockResolvedValue("cursor-v2");
+            yield* service.refreshHistory(["codex"]);
+            expect(scans).toEqual([{ machine: "PC", start: 0 }]);
+            const rewritten = yield* service.readReport(query);
+            expect(
+              rewritten.rows.map((row) => [row.machine, row.totals.outputTokens]).sort(),
+            ).toEqual([
+              ["Laptop", 9],
+              ["PC", 13],
+            ]);
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(testLayer, TestClock.layer()))),
+  );
+
   it.effect("resumes archive replacement across restart and invalidates a changed signature", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -281,7 +425,7 @@ describe("incremental scan integration", () => {
                 HttpClient.make(() => Effect.die("Offline fixture")),
               ),
             );
-            return yield* service.readSummary(input);
+            return yield* service.scanSummary(input);
           }),
         );
       const first = yield* run();
@@ -378,7 +522,7 @@ describe("incremental scan integration", () => {
           },
         ],
       };
-      const first = yield* service.readSummary(input);
+      const first = yield* service.scanSummary(input);
       expect(
         first.quotaCostSnapshots?.some((row) => row.costUsd === 3 && row.estimatedFromTranscripts),
       ).toBe(true);
@@ -388,13 +532,13 @@ describe("incremental scan integration", () => {
       );
       expect(saved.some((row) => row.costUsd === 3 && row.estimatedFromTranscripts)).toBe(true);
       vi.mocked(readTranscriptRecords).mockClear();
-      const second = yield* service.readSummary(input);
+      const second = yield* service.scanSummary(input);
       expect(second.quotaCosts?.some((row) => row.costUsd === 3 && row.complete)).toBe(true);
       expect(readTranscriptRecords).not.toHaveBeenCalled();
-      const filtered = yield* service.readSummary({ ...input, sessionIds: ["missing-session"] });
+      const filtered = yield* service.scanSummary({ ...input, sessionIds: ["missing-session"] });
       expect(filtered.quotaCosts?.every((row) => row.costUsd === 0)).toBe(true);
       expect(filtered.quotaCostSnapshots).toEqual([]);
-      const whole = yield* service.readSummary(input);
+      const whole = yield* service.scanSummary(input);
       expect(whole.quotaCosts?.some((row) => row.costUsd === 3)).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(testLayer, TestClock.layer()))),
   );
@@ -455,8 +599,8 @@ describe("incremental scan integration", () => {
       ];
       const requests = yield* Effect.all(
         [
-          service.readSummary(input),
-          ...periods.map((period) => service.readSummary({ ...input, quotaIntervals: [period] })),
+          service.scanSummary(input),
+          ...periods.map((period) => service.scanSummary({ ...input, quotaIntervals: [period] })),
         ],
         { concurrency: "unbounded" },
       ).pipe(Effect.forkChild);
@@ -493,7 +637,7 @@ describe("incremental scan integration", () => {
         );
         let completed: Exit.Exit<unknown, unknown> | undefined;
         yield* service
-          .readSummary({
+          .scanSummary({
             sinceDay: UsageDay.make("2026-08-29"),
             untilDay: UsageDay.make("2026-09-02"),
             timeZone: "UTC",
@@ -559,7 +703,7 @@ describe("incremental scan integration", () => {
       };
       let waiterCompleted = false;
       let ownerCompleted = false;
-      const waiter = yield* service.readSummary(input).pipe(
+      const waiter = yield* service.scanSummary(input).pipe(
         Effect.onExit(() =>
           Effect.sync(() => {
             waiterCompleted = true;
@@ -569,7 +713,7 @@ describe("incremental scan integration", () => {
       );
       yield* Deferred.await(settingsStarted);
       yield* TestClock.adjust("4 seconds");
-      const owner = yield* service.readSummary(input).pipe(
+      const owner = yield* service.scanSummary(input).pipe(
         Effect.onExit(() =>
           Effect.sync(() => {
             ownerCompleted = true;
@@ -669,27 +813,27 @@ describe("incremental scan integration", () => {
         const rootSource = (summary: UsageSummary) =>
           summary.sources.find((source) => source.fingerprint.resolvedHomePath === root);
 
-        const first = yield* service.readSummary(input);
+        const first = yield* service.scanSummary(input);
         expect(total(first)).toBe(10);
         expect(rootSource(first)?.status).toBe("ok");
         expect(readTranscriptRecords).toHaveBeenCalledTimes(1);
 
         vi.mocked(transcriptCursorIsLineBoundary).mockClear();
         phase = "partial";
-        const partial = yield* service.readSummary(input);
+        const partial = yield* service.scanSummary(input);
         expect(total(partial)).toBe(10);
         expect(rootSource(partial)?.status).toBe("partial");
         expect(readTranscriptRecords).toHaveBeenCalledTimes(1);
 
         phase = "present";
-        const complete = yield* service.readSummary(input);
+        const complete = yield* service.scanSummary(input);
         expect(total(complete)).toBe(10);
         expect(rootSource(complete)?.status).toBe("ok");
         expect(readTranscriptRecords).toHaveBeenCalledTimes(1);
 
         expect(transcriptCursorIsLineBoundary).not.toHaveBeenCalled();
         phase = "deleted";
-        const deleted = yield* service.readSummary(input);
+        const deleted = yield* service.scanSummary(input);
         expect(total(deleted)).toBe(10);
         expect(rootSource(deleted)?.status).toBe("ok");
         expect(readTranscriptRecords).toHaveBeenCalledTimes(1);
@@ -733,7 +877,7 @@ describe("incremental scan integration", () => {
             HttpClient.make(() => Effect.die("Offline fixture")),
           ),
         );
-        const afterRestart = yield* restartedService.readSummary(input);
+        const afterRestart = yield* restartedService.scanSummary(input);
         expect(total(afterRestart)).toBe(10);
         expect(rootSource(afterRestart)?.status).toBe("partial");
         expect(rootSource(afterRestart)?.fingerprint.volumeId).toBe("fixture");
@@ -823,11 +967,11 @@ describe("incremental scan integration", () => {
                 HttpClient.make(() => Effect.die("Offline fixture")),
               ),
             );
-            const partial = yield* firstService.readSummary(input);
+            const partial = yield* firstService.scanSummary(input);
             missingSource = true;
             vi.mocked(listTranscriptFilesBounded).mockResolvedValue({ files: [], complete: true });
             vi.mocked(readTranscriptRecords).mockClear();
-            const missing = yield* firstService.readSummary(input);
+            const missing = yield* firstService.scanSummary(input);
             expect(
               missing.sources.some((source) =>
                 source.message?.includes("no longer have source files"),
@@ -837,7 +981,7 @@ describe("incremental scan integration", () => {
             expect(readTranscriptRecords).not.toHaveBeenCalled();
             missingSource = false;
             vi.mocked(listTranscriptFilesBounded).mockImplementation(listing);
-            const resumed = yield* firstService.readSummary(input);
+            const resumed = yield* firstService.scanSummary(input);
             expect(resumed.sources.every((source) => source.status === "ok")).toBe(true);
             expect(resumed.buckets[0]!.totals.uncachedInputTokens).toBe(40);
             return partial;
@@ -864,7 +1008,7 @@ describe("incremental scan integration", () => {
             HttpClient.make(() => Effect.die("Offline fixture")),
           ),
         );
-        const resumed = yield* resumedService.readSummary(input);
+        const resumed = yield* resumedService.scanSummary(input);
         expect(vi.mocked(readTranscriptRecords)).not.toHaveBeenCalled();
         expect(
           vi.mocked(readTranscriptRecords).mock.calls.map(([, , options]) => options?.startByte),
@@ -885,7 +1029,7 @@ describe("incremental scan integration", () => {
             HttpClient.make(() => Effect.die("Offline fixture")),
           ),
         );
-        const complete = yield* completeService.readSummary(input);
+        const complete = yield* completeService.scanSummary(input);
         expect(resumed.buckets.map(({ totals }) => totals)).toEqual(
           complete.buckets.map(({ totals }) => totals),
         );
@@ -977,7 +1121,7 @@ describe("incremental scan integration", () => {
             { id: "cycle", sinceTime: "2026-08-31T00:00:00Z", untilTime: "2026-08-31T01:00:00Z" },
           ],
         };
-        const first = yield* service.readSummary(input).pipe(Effect.forkChild);
+        const first = yield* service.scanSummary(input).pipe(Effect.forkChild);
         yield* Deferred.await(firstCacheRead);
         yield* TestClock.adjust("12 seconds");
         const partial = yield* Fiber.join(first);
@@ -997,7 +1141,7 @@ describe("incremental scan integration", () => {
 
         expect(partial.sources.every((source) => source.refreshing === true)).toBe(true);
         const waiting = yield* Effect.forkChild(
-          service.readSummary({ ...input, awaitRefresh: true }),
+          service.scanSummary({ ...input, awaitRefresh: true }),
           { startImmediately: true },
         );
         yield* TestClock.adjust("13 seconds");
@@ -1010,9 +1154,25 @@ describe("incremental scan integration", () => {
       }).pipe(Effect.scoped, Effect.provide(Layer.merge(testLayer, TestClock.layer()))),
   );
 
-  it.effect("shares the finished scan across report views after the first caller times out", () =>
+  it.effect("serves report snapshots while a background scan is blocked", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* TestClock.setTime(Date.parse("2026-08-31T01:00:00Z"));
+      const fileSize = 100;
+      vi.mocked(listTranscriptFilesBounded).mockImplementation(async (root) => ({
+        files:
+          /[\\/]sessions$/.test(root) && !/[\\/]codex-home[\\/]/.test(root)
+            ? [
+                {
+                  path: path.join(root, "fixture.jsonl"),
+                  size: fileSize,
+                  mtimeMs: Date.parse("2026-08-30T23:00:00Z"),
+                },
+              ]
+            : [],
+        complete: true,
+      }));
       const started = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       vi.mocked(readTranscriptRecords).mockImplementation(async (filePath) => {
@@ -1036,7 +1196,7 @@ describe("incremental scan integration", () => {
               dedupeKey: filePath,
             },
           ],
-          nextByte: files.find((file) => file.path === filePath)!.size,
+          nextByte: fileSize,
           discardedLines: 0,
           discardingLine: false,
           codexState: initialCodexScanState(),
@@ -1058,30 +1218,28 @@ describe("incremental scan integration", () => {
         timeZone: "UTC",
         providers: ["codex"] as const,
       };
-      const first = yield* service
-        .readReport({ ...input, mode: "overview" })
-        .pipe(Effect.forkChild);
-      yield* Effect.promise(() => started.promise);
-      yield* TestClock.adjust("12 seconds");
-      const partial = yield* Fiber.join(first);
+      const first = yield* service.refreshHistory(["codex"]).pipe(Effect.forkChild);
+      yield* Effect.raceFirst(
+        Effect.promise(() => started.promise),
+        Fiber.join(first).pipe(
+          Effect.andThen(Effect.die("The background writer never reached the transcript")),
+        ),
+      );
+      const partial = yield* service.readReport({ ...input, mode: "overview" });
       expect(partial.coverage.status).toBe("partial");
       expect(partial.totals.records).toBe(0);
 
-      const waiting = yield* service
-        .readSummary({
-          ...input,
-          clientContractVersion: USAGE_CONTRACT_VERSION,
-          awaitRefresh: true,
-        })
-        .pipe(Effect.forkChild);
       release.resolve();
-      const finished = yield* Fiber.join(waiting);
-      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(first);
+      vi.mocked(listTranscriptFilesBounded).mockClear();
+      vi.mocked(readTranscriptRecords).mockClear();
       const models = yield* service.readReport({ ...input, mode: "models" });
       const overview = yield* service.readReport({ ...input, mode: "overview" });
       expect(models.rows[0]?.totals.outputTokens).toBeGreaterThan(0);
       expect(overview.totals.records).toBe(models.rows[0]?.records);
-      expect([models.readAt, overview.readAt]).toEqual([finished.readAt, finished.readAt]);
+      expect(models.readAt).toBe(overview.readAt);
+      expect(listTranscriptFilesBounded).not.toHaveBeenCalled();
+      expect(readTranscriptRecords).not.toHaveBeenCalled();
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(testLayer, TestClock.layer()))),
   );
 
@@ -1100,7 +1258,7 @@ describe("incremental scan integration", () => {
             HttpClient.make(() => Effect.die("Offline fixture")),
           ),
         );
-        const summary = yield* service.readSummary({
+        const summary = yield* service.scanSummary({
           sinceDay: UsageDay.make("2026-08-29"),
           untilDay: UsageDay.make("2026-09-02"),
           timeZone: "UTC",
@@ -1193,7 +1351,7 @@ describe("incremental scan integration", () => {
             { id: "cycle", sinceTime: "2026-08-30T23:00:00Z", untilTime: "2026-08-31T03:00:00Z" },
           ],
         };
-        const before = yield* service.readSummary(input);
+        const before = yield* service.scanSummary(input);
         corrections = encodeJson([
           {
             sinceTime: "2026-08-30T23:00:00Z",
@@ -1201,14 +1359,14 @@ describe("incremental scan integration", () => {
             note: "User report",
           },
         ]);
-        const after = yield* service.readSummary(input);
+        const after = yield* service.scanSummary(input);
         expect(before.buckets[0]!.costUsd).toBeCloseTo(0.006);
         expect(after.buckets[0]!.costUsd).toBeCloseTo(0.012);
         expect(after.buckets[0]!.totals).toEqual(before.buckets[0]!.totals);
         expect(after.quotaCosts!.reduce((sum, row) => sum + row.costUsd, 0)).toBeCloseTo(0.012);
         expect(readTranscriptRecords).not.toHaveBeenCalled();
         corrections = "[]";
-        const removed = yield* service.readSummary(input);
+        const removed = yield* service.scanSummary(input);
         expect(removed.buckets[0]!.costUsd).toBeCloseTo(0.006);
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
@@ -1235,7 +1393,7 @@ describe("incremental scan integration", () => {
         timeZone: "UTC",
         quotaIntervals: [],
       };
-      yield* service.readSummary(cachedInput);
+      yield* service.scanSummary(cachedInput);
       directoryExists = true;
       vi.mocked(readTranscriptRecords).mockImplementationOnce(async () => {
         loading.resolve();
@@ -1249,13 +1407,13 @@ describe("incremental scan integration", () => {
         };
       });
       const blocked = yield* service
-        .readSummary({ ...cachedInput, sinceDay: UsageDay.make("2026-08-28") })
+        .scanSummary({ ...cachedInput, sinceDay: UsageDay.make("2026-08-28") })
         .pipe(Effect.forkChild);
       yield* Effect.promise(() => loading.promise);
       // Keep a generous guard so a semaphore regression cannot hang the suite;
       // this is not a cache-latency target.
       const cached = yield* service
-        .readSummary(cachedInput)
+        .scanSummary(cachedInput)
         .pipe(Effect.timeout(1_000), Effect.exit);
       expect(cached._tag).toBe("Success");
       release.resolve();
@@ -1296,10 +1454,10 @@ describe("incremental scan integration", () => {
           codexState: initialCodexScanState(),
         };
       });
-      const first = yield* service.readSummary(input).pipe(Effect.forkChild);
+      const first = yield* service.scanSummary(input).pipe(Effect.forkChild);
       yield* Effect.promise(() => reading.promise);
       yield* Fiber.interrupt(first);
-      const retry = yield* service.readSummary(input).pipe(Effect.exit, Effect.forkChild);
+      const retry = yield* service.scanSummary(input).pipe(Effect.exit, Effect.forkChild);
       release.resolve();
       expect((yield* Fiber.join(retry))._tag).toBe("Success");
       // A restarted scan would read the blocked transcript from its first byte again.
@@ -1343,14 +1501,14 @@ describe("incremental scan integration", () => {
         quotaIntervals: [],
         refresh: true,
       };
-      const first = yield* service.readSummary(input).pipe(Effect.forkChild);
+      const first = yield* service.scanSummary(input).pipe(Effect.forkChild);
       yield* Deferred.await(loading);
       yield* Fiber.interrupt(first);
-      const retry = yield* service.readSummary(input).pipe(Effect.exit, Effect.forkChild);
+      const retry = yield* service.scanSummary(input).pipe(Effect.exit, Effect.forkChild);
       yield* Deferred.succeed(releaseLoad, undefined);
       expect((yield* Fiber.join(retry))._tag).toBe("Success");
       expect(cacheReads).toBe(1);
-      yield* service.readSummary(input);
+      yield* service.scanSummary(input);
       expect(cacheReads).toBe(1);
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
@@ -1366,7 +1524,7 @@ describe("incremental scan integration", () => {
               HttpClient.make(() => Effect.die("Offline fixture")),
             ),
           );
-          yield* service.readSummary({
+          yield* service.scanSummary({
             sinceDay: UsageDay.make("2026-08-29"),
             untilDay: UsageDay.make("2026-09-02"),
             timeZone: "UTC",
@@ -1434,7 +1592,7 @@ describe("incremental scan integration", () => {
           HttpClient.make(() => Effect.die("Offline fixture")),
         ),
       );
-      const result = yield* service.readSummary({
+      const result = yield* service.scanSummary({
         sinceDay: UsageDay.make("2026-08-29"),
         untilDay: UsageDay.make("2026-09-02"),
         timeZone: "UTC",
@@ -1497,7 +1655,7 @@ describe("incremental scan integration", () => {
           HttpClient.make(() => Effect.die("Offline fixture")),
         ),
       );
-      const result = yield* service.readSummary({
+      const result = yield* service.scanSummary({
         sinceDay: UsageDay.make("2026-08-29"),
         untilDay: UsageDay.make("2026-09-02"),
         timeZone: "UTC",
@@ -1550,7 +1708,7 @@ describe("incremental scan integration", () => {
           HttpClient.make(() => Effect.die("Offline fixture")),
         ),
       );
-      const result = yield* service.readSummary({
+      const result = yield* service.scanSummary({
         sinceDay: UsageDay.make("2026-08-29"),
         untilDay: UsageDay.make("2026-09-02"),
         timeZone: "UTC",
@@ -1603,7 +1761,7 @@ describe("incremental scan integration", () => {
           [2_000, "2026-08-27"],
         ] as const) {
           files[0]!.mtimeMs = originalMtime + offset;
-          const summary = yield* service.readSummary({
+          const summary = yield* service.scanSummary({
             ...input,
             sinceDay: UsageDay.make(sinceDay),
           });
