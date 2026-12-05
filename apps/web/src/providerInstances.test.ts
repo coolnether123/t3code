@@ -72,6 +72,39 @@ describe("isProviderInstancePickerReady", () => {
     expect(entry && isProviderInstancePickerReady(entry)).toBe(false);
   });
 
+  it("accepts an enabled, available, ready instance", () => {
+    const [entry] = deriveProviderInstanceEntries([
+      provider({ provider: ProviderDriverKind.make("codex"), instanceId: "codex" }),
+    ]);
+
+    expect(entry && isProviderInstancePickerReady(entry)).toBe(true);
+  });
+
+  it("keeps cached models selectable after a probe warning when sign-in is confirmed", () => {
+    const degraded = {
+      ...provider({
+        provider: ProviderDriverKind.make("codex"),
+        instanceId: "codex",
+        status: "warning",
+        models: [model("cached-codex")],
+      }),
+    } as const satisfies ServerProvider;
+    const [entry] = deriveProviderInstanceEntries([degraded]);
+    expect(entry && isProviderInstancePickerReady(entry)).toBe(true);
+
+    for (const unavailable of [
+      { ...degraded, enabled: false },
+      { ...degraded, installed: false },
+      { ...degraded, availability: "unavailable" as const },
+      { ...degraded, auth: { status: "unauthenticated" as const } },
+      { ...degraded, models: [] },
+      { ...degraded, status: "error" as const },
+    ]) {
+      const [unavailableEntry] = deriveProviderInstanceEntries([unavailable]);
+      expect(unavailableEntry && isProviderInstancePickerReady(unavailableEntry)).toBe(false);
+    }
+  });
+
   it("offers a warning provider's models on its usable sub-providers only", () => {
     const backendModel = (slug: string, subProvider: string) => ({ ...model(slug), subProvider });
     const fx = (models: ServerProvider["models"]) => ({
@@ -129,7 +162,14 @@ describe("isProviderInstancePickerReady", () => {
 
     expect(ready({ ...failed, modelsRetained: true })).toBe(true);
     expect(ready(failed)).toBe(false);
-    expect(ready({ ...failed, status: "warning", auth: { status: "unknown" } })).toBe(false);
+    const unknownSignIn = {
+      ...failed,
+      status: "warning",
+      auth: { status: "unknown" },
+    } as const satisfies ServerProvider;
+    expect(ready(unknownSignIn)).toBe(false);
+    expect(ready({ ...unknownSignIn, modelsRetained: false })).toBe(false);
+    expect(ready({ ...unknownSignIn, modelsRetained: true })).toBe(true);
   });
 });
 

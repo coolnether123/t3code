@@ -940,7 +940,7 @@ export const layer: Layer.Layer<
                   checkpointRef: target.checkpoint.ref,
                   fallbackToHead: false,
                 });
-                if (!restored) return yield* Effect.fail("Checkpoint ref is unavailable.");
+                if (!restored.restored) return yield* Effect.fail(restored.detail);
               }),
             ).pipe(Effect.catch((cause) => Effect.flip(failed(target, cause)))),
           { discard: true },
@@ -950,6 +950,9 @@ export const layer: Layer.Layer<
               snapshots.toReversed(),
               (snapshot) =>
                 withWorkspaceLock(snapshot.cwd, checkpointStore.restoreCheckpoint(snapshot)).pipe(
+                  Effect.flatMap((result) =>
+                    result.restored ? Effect.void : Effect.fail(result.detail),
+                  ),
                   Effect.catchCause((cause) => {
                     unrecovered.add(snapshot.checkpointRef);
                     return Effect.logWarning("A failed rewind left a folder partly restored", {

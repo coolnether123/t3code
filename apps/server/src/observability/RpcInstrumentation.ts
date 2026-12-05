@@ -12,6 +12,20 @@ type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
 // Trace queries and dashboards depend on these labels, including deviations from method prefixes.
 const RPC_AGGREGATES = {
+  "otis.usage": "otis",
+  "otis.subscribe": "otis",
+  "otis.act": "otis",
+  "otis.nodeTail": "otis",
+  [WS_METHODS.previewAutomationConnect]: "preview",
+  [WS_METHODS.previewAutomationRespond]: "preview",
+  [WS_METHODS.previewAutomationFocusHost]: "preview",
+  [WS_METHODS.serverGetUsageReport]: "server",
+  [WS_METHODS.serverStartResetCheck]: "server",
+  [WS_METHODS.serverGetResetCheck]: "server",
+  [WS_METHODS.serverCancelResetCheck]: "server",
+  [WS_METHODS.serverStartCommunityCheck]: "server",
+  [WS_METHODS.serverGetCommunityCheck]: "server",
+  [WS_METHODS.serverCancelCommunityCheck]: "server",
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: "orchestration",

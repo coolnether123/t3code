@@ -1,3 +1,4 @@
+import { useUiStateStore } from "../uiStateStore";
 import appCss from "../index.css?inline";
 import {
   createMemoryHistory,
@@ -143,6 +144,7 @@ describe("sidebar header new thread", () => {
       activeDraftThread: null,
       activeThread: null,
       defaultProjectRef: currentProjectRef,
+      selectedEnvironmentId: currentProjectRef.environmentId,
       defaultProjectFallbackReady: true,
       handleNewThread: startThread,
       routeDraftId: null,
@@ -208,6 +210,7 @@ describe("sidebar project folder new thread", () => {
     const dev1ProjectRef = scopeProjectRef(dev1, dev1Copy.id);
     const startThread = vi.fn().mockResolvedValue(null);
     vi.mocked(useHandleNewThread).mockReturnValue({
+      selectedEnvironmentId: dev1,
       activeDraftThread: null,
       activeThread: dev1Thread,
       defaultProjectRef: dev1ProjectRef,
@@ -252,6 +255,7 @@ describe("sidebar numbered jumps", () => {
       handleNewThread: vi.fn(),
       routeDraftId: null,
       routeThreadRef: threadRef,
+      selectedEnvironmentId: thread.environmentId,
     });
     const draftId = DraftId.make("unsent-draft");
     initial.setProjectDraftThreadId(scopeProjectRef(web.environmentId, web.id), draftId, {
@@ -327,6 +331,7 @@ describe("sidebar project labels for older records", () => {
       vi.mocked(useQuietThreadShells).mockReturnValue([pinned, unpinned, current]);
       vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef });
       vi.mocked(useHandleNewThread).mockReturnValue({
+        selectedEnvironmentId: newer.environmentId,
         activeDraftThread: null,
         activeThread: null,
         defaultProjectRef: scopeProjectRef(newer.environmentId, newer.id),
@@ -366,6 +371,7 @@ describe("sidebar render isolation", () => {
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
     vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: routeThreadRef });
     vi.mocked(useHandleNewThread).mockReturnValue({
+      selectedEnvironmentId: activeProject.environmentId,
       activeDraftThread: null,
       activeThread: null,
       defaultProjectRef: {
@@ -551,6 +557,7 @@ describe("sidebar thread rename", () => {
         threadRef: routeThreadRef,
       });
       vi.mocked(useHandleNewThread).mockReturnValue({
+        selectedEnvironmentId: activeProject.environmentId,
         activeDraftThread: null,
         activeThread: null,
         defaultProjectRef: {
@@ -595,6 +602,7 @@ describe("sidebar thread click", () => {
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
     vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: routeThreadRef });
     vi.mocked(useHandleNewThread).mockReturnValue({
+      selectedEnvironmentId: activeProject.environmentId,
       activeDraftThread: null,
       activeThread: null,
       defaultProjectRef: {
@@ -822,6 +830,7 @@ describe("sidebar thread menu", () => {
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
       activeThread: null,
+      selectedEnvironmentId: activeProject.environmentId,
       defaultProjectRef: {
         environmentId: activeProject.environmentId,
         projectId: activeProject.id,
@@ -882,6 +891,7 @@ describe("sidebar thread menu on a phone", () => {
     vi.mocked(useQuietThreadShells).mockReturnValue([thread]);
     vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef });
     vi.mocked(useHandleNewThread).mockReturnValue({
+      selectedEnvironmentId: activeProject.environmentId,
       activeDraftThread: null,
       activeThread: null,
       defaultProjectRef: {
@@ -913,6 +923,7 @@ describe("sidebar thread menu on a phone", () => {
     vi.mocked(useQuietThreadShells).mockReturnValue([]);
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
     vi.mocked(useHandleNewThread).mockReturnValue({
+      selectedEnvironmentId: null,
       activeDraftThread: null,
       activeThread: null,
       defaultProjectRef: null,
@@ -954,6 +965,7 @@ describe("sidebar selection menu", () => {
     vi.mocked(useQuietThreadShells).mockReturnValue([activeThread, settledThread]);
     vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: settledRef });
     vi.mocked(useHandleNewThread).mockReturnValue({
+      selectedEnvironmentId: activeProject.environmentId,
       activeDraftThread: null,
       activeThread: null,
       defaultProjectRef: {
@@ -1022,6 +1034,7 @@ describe("sidebar settled pagination", () => {
       threadRef: { environmentId: activeProject.environmentId, threadId: threads[0]!.id },
     });
     vi.mocked(useHandleNewThread).mockReturnValue({
+      selectedEnvironmentId: activeProject.environmentId,
       activeDraftThread: null,
       activeThread: null,
       defaultProjectRef: {
@@ -1391,6 +1404,9 @@ describe("sidebar thread card layout", () => {
     const scale = ("fontSize" in row ? row.fontSize : 16) / 16;
     await using _viewport = await useDesktopViewport();
     using stack = new DisposableStack();
+    const { setSidebarEnvironmentScopeId, sidebarEnvironmentScopeId } = useUiStateStore.getState();
+    stack.defer(() => setSidebarEnvironmentScopeId(sidebarEnvironmentScopeId));
+    setSidebarEnvironmentScopeId("all");
     const root = document.documentElement;
     const previousFontSize = root.style.fontSize;
     root.style.fontSize = `${16 * scale}px`;
@@ -1403,7 +1419,11 @@ describe("sidebar thread card layout", () => {
     stack.defer(() => style.remove());
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarRowLayout: layout });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      agentInterface: false,
+      sidebarRowLayout: layout,
+    });
     const shortProject = project("web");
     const longName = "a-project-name-long-enough-to-crowd-any-line-it-is-placed-on";
     const remoteId = EnvironmentId.make("remote");
@@ -1492,6 +1512,7 @@ describe("sidebar thread card layout", () => {
     vi.mocked(useQuietThreadShells).mockReturnValue(states.map(thread));
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
     vi.mocked(useHandleNewThread).mockReturnValue({
+      selectedEnvironmentId: environmentId,
       activeDraftThread: null,
       activeThread: null,
       defaultProjectRef: { environmentId, projectId: shortProject.id },

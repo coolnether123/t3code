@@ -375,13 +375,15 @@ export function ResetCredits({
 }
 
 /** Advance now only on explicit refresh to avoid page repaints from ticking. */
+const NO_HIDDEN_PROVIDERS: ReadonlySet<UsageProviderKind> = new Set();
+
 export function UsageLimitsSection({
   selectedEnvironmentIds,
-  hiddenProviders,
+  hiddenProviders = NO_HIDDEN_PROVIDERS,
   now,
 }: {
   readonly selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null;
-  readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
+  readonly hiddenProviders?: ReadonlySet<UsageProviderKind>;
   readonly now: number;
 }) {
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);

@@ -315,6 +315,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
   profileDirectory: string,
   sessionId: string,
   turnStart?: PromptOutcomeCheck,
+  quotaResetAt?: () => Effect.Effect<string | undefined>,
 ) {
   const typedOnly: PromptOutcomeCheck = (result) =>
     DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
@@ -392,6 +393,14 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     const retired = options?.retired === true;
     const now = retired ? undefined : yield* DateTime.now;
     const failure = turnFailure(result.stopReason, step, now);
+    if (
+      failure?.failure.class === "usage_limit" &&
+      failure.failure.resetAt === null &&
+      quotaResetAt
+    ) {
+      const resetAt = yield* quotaResetAt();
+      if (resetAt !== undefined) return { ...failure, failure: { ...failure.failure, resetAt } };
+    }
     // The reply finished but session/prompt never answered.
     const finished =
       retired &&

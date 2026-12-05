@@ -2472,12 +2472,12 @@ function claudeLiveSelectionFlagSettings(
 // connect, and Claude Code tells the agent they disconnected. Explicit instance values still win.
 export function claudeQueryEnvironment(
   environment: NodeJS.ProcessEnv,
-  appThread: Pick<OrchestrationV2AppThread, "lineage">,
+  appThread: Pick<OrchestrationV2AppThread, "lineage"> | undefined,
   subagentPromptCacheTtl: "5m" | "1h" | undefined,
   resume = false,
 ): NodeJS.ProcessEnv {
   const promptCacheTtl =
-    appThread.lineage.relationshipToParent === "subagent" &&
+    appThread?.lineage.relationshipToParent === "subagent" &&
     subagentPromptCacheTtl !== undefined &&
     environment.CLAUDE_CODE_PROMPT_CACHE_TTL === undefined
       ? subagentPromptCacheTtl
@@ -5621,6 +5621,7 @@ function buildAssistantArtifacts(input: {
   readonly status?: "running" | "completed" | "interrupted";
   readonly startedAt: DateTime.Utc;
   readonly completedAt: DateTime.Utc;
+  readonly streaming?: boolean;
   // A streamed message keeps its first timestamp across updates.
   readonly createdAt?: DateTime.Utc;
   readonly finalAnswer?: boolean;
@@ -5771,6 +5772,10 @@ interface ActiveClaudeTurnContext {
     earlierFallbackText: string;
     fallbackNativeItemId: string;
     emittedNativeItemIds: Set<string>;
+    readonly voiceTextBlocks: Map<
+      string,
+      { readonly messageId: string; readonly startedAt: DateTime.Utc; text: string }
+    >;
     // Text blocks stream as `${message.id}:text:${n}`; the block's snapshot has its own uuid.
     readonly streamBlocks: Map<number, string>;
     readonly nextBlockIndex: Map<string, number>;
@@ -6380,6 +6385,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   adapterOptions: ClaudeAdapterV2Options,
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const userId = yield* HostProcess.UserId;
   // `onElicitation` shows T3 Code's own requests and passes on the person's answer to each.
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -6683,7 +6689,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         let bypassCache: { cwd: string | null; availability: ClaudeBypassAvailability } | null =
           null;
         const queryPolicyForTurn = Effect.fnUntraced(function* (
-          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          turnInput: Pick<ProviderAdapter.ProviderAdapterV2PrepareThreadInput, "runtimePolicy">,
         ) {
           if (
             permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) !== "bypassPermissions"
@@ -10447,6 +10453,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? { ...requested, status: "failed" as const, failure: retryBudgetFailure }
               : requested;
           input.context.steersClosed = true;
+          yield* voiceTextDeltas.flushTurn(input.context.nativeTurnId);
           if ((yield* Ref.get(activeTurn))?.providerTurnId === input.context.providerTurnId) {
             yield* reportStartupPhase(undefined);
           }
@@ -10865,19 +10872,39 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly context: ActiveClaudeTurnContext;
           readonly nativeItemId: string;
           readonly text: string;
+          readonly streaming?: boolean;
+          readonly startedAt?: DateTime.Utc;
         }) {
           if (input.context.assistant.emittedNativeItemIds.has(input.nativeItemId)) {
             return undefined;
           }
-          input.context.assistant.emittedNativeItemIds.add(input.nativeItemId);
+          if (!input.streaming)
+            input.context.assistant.emittedNativeItemIds.add(input.nativeItemId);
           const now = yield* DateTime.now;
           yield* publishAssistantArtifacts({
             ...input,
-            status: "completed",
-            startedAt: now,
+            status: input.streaming ? "running" : "completed",
+            startedAt: input.startedAt ?? now,
             completedAt: now,
           });
           return now;
+        });
+
+        const voiceTextDeltas = yield* makeProviderTextDeltaCoalescer({
+          flushIntervalMs: 50,
+          emit: Effect.fn("ClaudeAdapterV2.emitVoiceTextDelta")(function* (update) {
+            const context = yield* Ref.get(activeTurn);
+            if (context === null || context.nativeTurnId !== update.turnId) return;
+            const block = context.assistant.voiceTextBlocks.get(update.itemId);
+            if (!block || !update.text) return;
+            yield* emitAssistantTextArtifacts({
+              context,
+              nativeItemId: update.itemId,
+              text: update.text,
+              streaming: !update.completed,
+              startedAt: block.startedAt,
+            });
+          }),
         });
 
         const endSubagentsOfClosedQuery = Effect.fnUntraced(function* (input: {
@@ -12062,6 +12089,35 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (message.type === "stream_event" && !message.parent_tool_use_id) {
             const event = message.event;
             const reasoning = context.reasoning;
+            // Voice can speak prose while its trailing control blocks are still arriving.
+            if (
+              context.input.runtimePolicy.toolMode === "none" &&
+              reasoning.messageId !== null &&
+              ((event.type === "content_block_start" && event.content_block.type === "text") ||
+                (event.type === "content_block_delta" && event.delta.type === "text_delta"))
+            ) {
+              const itemId = `voice-text:${context.nativeTurnId}:${reasoning.messageId}:${event.index}`;
+              let block = context.assistant.voiceTextBlocks.get(itemId);
+              if (!block) {
+                block = {
+                  messageId: reasoning.messageId,
+                  startedAt: yield* DateTime.now,
+                  text: "",
+                };
+                context.assistant.voiceTextBlocks.set(itemId, block);
+              }
+              const delta =
+                event.type === "content_block_start"
+                  ? event.content_block.type === "text"
+                    ? event.content_block.text
+                    : ""
+                  : event.delta.type === "text_delta"
+                    ? event.delta.text
+                    : "";
+              block.text += delta;
+              yield* voiceTextDeltas.append({ turnId: context.nativeTurnId, itemId, delta });
+              return;
+            }
             if (event.type === "message_start") {
               reasoning.messageId = event.message.id;
               reasoning.streamBlocks.clear();
@@ -13151,6 +13207,32 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return;
           }
           if (assistantText !== null && assistantText.text.length > 0) {
+            if (context.input.runtimePolicy.toolMode === "none") {
+              if (context.assistant.emittedNativeItemIds.has(assistantText.nativeItemId)) return;
+              // SDK snapshots have a new UUID; keep the streamed block's message identity.
+              const voiceBlocks =
+                message.type === "assistant"
+                  ? [...context.assistant.voiceTextBlocks].filter(
+                      ([, block]) => block.messageId === message.message.id,
+                    )
+                  : [];
+              const pending = voiceBlocks.filter(
+                ([id]) => !context.assistant.emittedNativeItemIds.has(id),
+              );
+              const streamed =
+                pending.find(([, block]) => block.text === assistantText.text) ??
+                pending[0] ??
+                voiceBlocks.find(([, block]) => block.text === assistantText.text);
+              if (streamed) {
+                context.assistant.emittedNativeItemIds.add(assistantText.nativeItemId);
+                yield* voiceTextDeltas.complete({
+                  turnId: context.nativeTurnId,
+                  itemId: streamed[0],
+                  finalText: assistantText.text,
+                });
+                return;
+              }
+            }
             const text =
               streamedSnapshotReply === null ? assistantText.text : unstreamedSnapshotText.join("");
             if (text.length === 0) return;
@@ -14335,7 +14417,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           );
 
         const openQuery = Effect.fnUntraced(function* (
-          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          turnInput: ProviderAdapter.ProviderAdapterV2PrepareThreadInput & {
+            readonly appThread?: Pick<
+              OrchestrationV2AppThread,
+              "lineage" | "title" | "delegatedFrom"
+            >;
+            readonly providerTurnOrdinal: number;
+            readonly agentFeedback?: AgentFeedbackMode;
+            readonly nativeThreadHasTurns?: boolean;
+            readonly continuation?: boolean;
+            readonly resume?: true;
+          },
           nativeThreadId: string,
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
@@ -14371,7 +14463,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             existing !== null &&
             existing.nativeThreadId === nativeThreadId &&
             !existing.stopping &&
-            isClaudeProviderContinuationTurn(turnInput)
+            turnInput.continuation === true
           ) {
             const continuationSelection = compileClaudeModelSelection(
               turnInput.modelSelection,
@@ -14559,7 +14651,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
             nativeThreadId,
-            title: turnInput.appThread.title,
+            title: turnInput.appThread?.title ?? "",
             resume: shouldResume,
             ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
             cwd: turnInput.runtimePolicy.cwd,
@@ -14570,17 +14662,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             settings: adapterOptions.settings,
             // Delegated threads have no one typing, so they never ask for suggestions.
             promptSuggestions:
-              !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
+              (turnInput.appThread === undefined || !isDelegatedAppThread(turnInput.appThread)) &&
+              (yield* promptSuggestionsEnabled),
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: claudeQueryEnvironment(
               adapterOptions.environment,
               turnInput.appThread,
-              turnInput.appThread.lineage.relationshipToParent === "subagent"
+              turnInput.appThread?.lineage.relationshipToParent === "subagent"
                 ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
                 : undefined,
               shouldResume,
             ),
-            tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
+            tools:
+              turnInput.runtimePolicy.toolMode === "none"
+                ? []
+                : (queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS),
             ...(mcpOverrides.allowedTools === undefined
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),
@@ -14602,6 +14698,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
           });
+          if (turnInput.runtimePolicy.toolMode === "none") {
+            queryOptions.allowedTools = [];
+            queryOptions.mcpServers = {};
+            queryOptions.strictMcpConfig = true;
+            queryOptions.settingSources = [];
+            queryOptions.settings = {
+              ...(typeof queryOptions.settings === "object" ? queryOptions.settings : {}),
+              disableAllHooks: true,
+            };
+            queryOptions.env = { ...queryOptions.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
+          }
           const resolvedTurnCwd = yield* fileSystem
             .realPath(turnInput.runtimePolicy.cwd ?? ".")
             .pipe(Effect.orElseSucceed(() => turnInput.runtimePolicy.cwd));
@@ -14651,7 +14758,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           });
           // A new session's spawn applied this turn's title. A resume keeps the session's stored
           // title, so the last applied one stays authoritative until a turn compares again.
-          if (!shouldResume) {
+          if (!shouldResume && turnInput.appThread) {
             appliedSessionTitles.set(nativeThreadId, turnInput.appThread.title);
           }
           yield* resetBackgroundTaskStateForNativeThreadProcess(nativeThreadId, {
@@ -14691,6 +14798,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             taskOutputRoot: claudeTaskOutputRoot(
               adapterOptions.environment,
               path,
+              userId,
               resolvedTurnCwd,
               hostPlatform,
             ),
@@ -14993,7 +15101,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                       Effect.provideService(Path.Path, path),
                     );
-            const querySession = yield* openQuery(turnInput, nativeThreadId, queryPolicy);
+            const querySession = yield* openQuery(
+              { ...turnInput, continuation: isClaudeProviderContinuationTurn(turnInput) },
+              nativeThreadId,
+              queryPolicy,
+            );
             yield* applySessionTitle(querySession.query, nativeThreadId, turnInput.appThread.title);
             const autoCompactWindow = yield* resolveAutoCompactWindow(
               querySession.settingsCwd,
@@ -15017,6 +15129,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 earlierFallbackText: "",
                 fallbackNativeItemId: `assistant:${turnInput.runId}`,
                 emittedNativeItemIds: new Set(),
+                voiceTextBlocks: new Map(),
                 streamBlocks: new Map(),
                 nextBlockIndex: new Map(),
                 snapshotBlockIndex: new Map(),
@@ -15550,7 +15663,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               attachmentsDir,
               fileSystem,
               pdfReservation,
-              skills: yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd),
+              skills:
+                currentTurn.input.runtimePolicy.toolMode === "none"
+                  ? new Map<string, ClaudeSkillTarget>()
+                  : yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd),
             }).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
               Effect.provideService(Path.Path, path),
@@ -15818,6 +15934,28 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               });
               yield* rememberProviderThread(providerThread);
               return providerThread;
+            },
+            (effect, threadInput) =>
+              effect.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterEnsureThreadError({
+                      driver: CLAUDE_PROVIDER,
+                      threadId: threadInput.threadId,
+                      cause,
+                    }),
+                ),
+              ),
+          ),
+          prepareThread: Effect.fn("ClaudeAdapterV2.prepareThread")(
+            function* (threadInput: ProviderAdapter.ProviderAdapterV2PrepareThreadInput) {
+              if (threadInput.runtimePolicy.toolMode !== "none") return;
+              const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
+              yield* openQuery(
+                { ...threadInput, providerTurnOrdinal: 1 },
+                nativeThreadId,
+                yield* queryPolicyForTurn(threadInput),
+              );
             },
             (effect, threadInput) =>
               effect.pipe(

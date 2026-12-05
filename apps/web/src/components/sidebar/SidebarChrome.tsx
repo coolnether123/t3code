@@ -1,4 +1,12 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import { useAgentInterface } from "~/hooks/useAgentInterface";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  BotIcon,
+  ChartNoAxesColumnIcon,
+  LayersIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
@@ -234,6 +242,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
   const pullRequestsSupported = usePullRequestsSupported();
+  const hideCoding = useAgentInterface();
   const issuesSupported = useIssuesSupported();
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -263,6 +272,15 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/usage" });
   };
 
+  const handleCodexClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/codex", search: { thread: undefined } });
+  };
+  const handleRepeatedInputClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/repeated-input" });
+  };
+
   const handleBackClick = () => {
     closeMobileSidebar();
     void navigateToMainApp();
@@ -286,14 +304,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             label={gt`Settings`}
             onClick={handleSettingsClick}
           />
-          {pullRequestsSupported ? (
+          {!hideCoding && pullRequestsSupported ? (
             <SidebarUtilityItem
               icon={<PullRequestGlyph.pullRequest />}
               label={gt`Pull requests`}
               onClick={handlePullRequestsClick}
             />
           ) : null}
-          {issuesSupported ? (
+          {!hideCoding && issuesSupported ? (
             <SidebarUtilityItem
               icon={<IssueGlyph.issue />}
               label={gt({ context: "sidebar link to the list of issues" })`Issues`}
@@ -304,6 +322,16 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             icon={<ChartNoAxesColumnIcon />}
             label={gt`Usage`}
             onClick={handleUsageClick}
+          />
+          <SidebarUtilityItem
+            icon={<LayersIcon />}
+            label={gt`Skills & repeated input`}
+            onClick={handleRepeatedInputClick}
+          />
+          <SidebarUtilityItem
+            icon={<BotIcon />}
+            label={gt`Codex chats`}
+            onClick={handleCodexClick}
           />
         </>
       )}

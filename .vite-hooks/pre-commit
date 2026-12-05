@@ -1,1 +1,19 @@
-vp staged
+merge_head=$(git rev-parse --git-path MERGE_HEAD)
+if [ -f "$merge_head" ]; then
+  python=$(command -v python || command -v python3)
+  "$python" scripts/check-fork-merge.py || exit $?
+  upstream=$(git rev-parse MERGE_HEAD)
+  vp staged --diff="$upstream" --no-stash --concurrent 1 || exit $?
+  set -- --cached "$upstream"
+else
+  vp staged --no-stash --concurrent 1 || exit $?
+  set -- --cached
+fi
+
+# Knip scans the whole repository. Run it once after formatting, even when
+# Windows splits hundreds of changed paths into several staged batches.
+if ! git diff "$@" --quiet -- \
+  "*.js" "*.jsx" "*.ts" "*.tsx" "*.mjs" "*.cjs" "*.mts" "*.cts" \
+  "package.json" "*/package.json" "knip.jsonc" "*/knip.jsonc"; then
+  vp run knip:check
+fi

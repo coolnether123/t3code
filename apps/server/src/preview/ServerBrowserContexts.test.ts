@@ -5,6 +5,7 @@ import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { resolveWorkspaceFilePath } from "@t3tools/shared/path";
 
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -63,8 +64,12 @@ const makeBrowser = () => {
   };
 };
 
+const profilesDir = resolveWorkspaceFilePath(
+  "test-profiles",
+  HostProcess.WorkingDirectory.defaultValue(),
+);
 const options = () => ({
-  profilesDir: "/test/profiles",
+  profilesDir,
   executable: vi.fn(async () => "/test/chromium"),
   env: {},
   chrome: { version: "157.0.8103.78", platform: "linux" as NodeJS.Platform },
@@ -187,11 +192,14 @@ describe("ServerBrowserContexts", () => {
     expect(await pool.contextFor("work/team")).toBe(persistent);
     expect(await pool.contextFor("work/team", "agent")).not.toBe(persistent);
     expect(launches.persistent).toHaveBeenCalledExactlyOnceWith(
-      "/test/profiles/work%2Fteam",
+      resolveWorkspaceFilePath("work%2Fteam", profilesDir),
       expect.objectContaining({ chromiumSandbox: true, executablePath: "/test/chromium-launcher" }),
     );
+    expect(launches.mkdir).toHaveBeenCalledWith(
+      resolveWorkspaceFilePath("work%2Fteam", profilesDir),
+      { recursive: true },
+    );
     expect(release).toHaveBeenCalledTimes(2);
-    expect(launches.mkdir).toHaveBeenCalledWith("/test/profiles/work%2Fteam", { recursive: true });
     await pool.close();
     expect(human.close).toHaveBeenCalledTimes(1);
   });
@@ -233,19 +241,25 @@ describe("ServerBrowserContexts", () => {
     });
     await pool.clearProfile("work/team");
     expect(onContextClose).toHaveBeenCalledExactlyOnceWith(persistent);
-    expect(launches.rm).toHaveBeenCalledExactlyOnceWith("/test/profiles/work%2Fteam", {
-      recursive: true,
-      force: true,
-    });
+    expect(launches.rm).toHaveBeenCalledExactlyOnceWith(
+      resolveWorkspaceFilePath("work%2Fteam", profilesDir),
+      {
+        recursive: true,
+        force: true,
+      },
+    );
     expect(await pool.contextFor("work/team", "agent")).toBe(agent);
     expect(browser.created[0]?.close).not.toHaveBeenCalled();
     launches.persistent.mockResolvedValue(makeContext() as unknown as BrowserContext);
     expect(await pool.contextFor("work/team")).not.toBe(persistent);
     await pool.clearProfile("never-opened");
-    expect(launches.rm).toHaveBeenLastCalledWith("/test/profiles/never-opened", {
-      recursive: true,
-      force: true,
-    });
+    expect(launches.rm).toHaveBeenLastCalledWith(
+      resolveWorkspaceFilePath("never-opened", profilesDir),
+      {
+        recursive: true,
+        force: true,
+      },
+    );
     await pool.close();
   });
 
@@ -265,10 +279,13 @@ describe("ServerBrowserContexts", () => {
 
     expect(deletionsBeforeClose).toBe(0);
     expect(human.close).toHaveBeenCalledTimes(1);
-    expect(launches.rm).toHaveBeenCalledExactlyOnceWith("/test/profiles/work%2Fteam", {
-      recursive: true,
-      force: true,
-    });
+    expect(launches.rm).toHaveBeenCalledExactlyOnceWith(
+      resolveWorkspaceFilePath("work%2Fteam", profilesDir),
+      {
+        recursive: true,
+        force: true,
+      },
+    );
     await pool.close();
   });
 

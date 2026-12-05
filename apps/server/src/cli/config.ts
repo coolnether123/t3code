@@ -162,6 +162,7 @@ const EnvServerConfig = Config.all({
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
+  databaseRehearsal: Config.Boolean("T3CODE_DATABASE_REHEARSAL").pipe(Config.withDefault(false)),
   logWebSocketEvents: Config.Boolean("T3CODE_LOG_WS_EVENTS").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
@@ -338,6 +339,16 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
       resolveOptionPrecedence(explicitBaseDir, Option.fromUndefinedOr(bootstrap?.t3Home)),
     ),
   );
+  if (
+    env.databaseRehearsal &&
+    (Option.isNone(normalizedFlags.baseDir) ||
+      path.basename(baseDir) !== "rehearsal" ||
+      !(yield* fs.exists(path.join(baseDir, ".t3-database-rehearsal"))))
+  ) {
+    return yield* new CliError.UserError({
+      cause: "Database rehearsal requires the explicit, prepared rehearsal directory.",
+    });
+  }
   const rawCwd = Option.isSome(normalizedFlags.cwd)
     ? yield* normalizeServerCwdArgument(normalizedFlags.cwd.value)
     : process.cwd().trim();
@@ -532,13 +543,13 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     baseDir,
     ...derivedPaths,
     serverTracePath,
-    host,
+    host: env.databaseRehearsal ? "127.0.0.1" : host,
     ...(privateNetworkOnly ? { privateNetworkOnly } : {}),
     staticDir,
     devUrl,
     ...(devAuthToken === undefined ? {} : { devAuthToken }),
     devAllowedOrigins: env.devAllowedOrigins,
-    noBrowser,
+    noBrowser: env.databaseRehearsal || noBrowser,
     startupPresentation,
     desktopBootstrapToken,
     ...(desktopBootstrapSecret === undefined ? {} : { desktopBootstrapSecret }),
@@ -550,9 +561,10 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     desktopBrowserFd,
     desktopBrowserControlFd,
     resourceMonitorPath,
-    autoBootstrapProjectFromCwd,
+    autoBootstrapProjectFromCwd: !env.databaseRehearsal && autoBootstrapProjectFromCwd,
+    ...(env.databaseRehearsal ? { databaseRehearsal: true } : {}),
     logWebSocketEvents,
-    tailscaleServeEnabled,
+    tailscaleServeEnabled: !env.databaseRehearsal && tailscaleServeEnabled,
     tailscaleServePort,
   };
 

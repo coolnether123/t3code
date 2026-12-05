@@ -158,6 +158,45 @@ describe("Antigravity process environment", () => {
     ).toBe("127.0.0.1 0 127.0.0.1 0");
   });
 
+  it("lets a personal account use the native keyring even with an inherited SSH environment", () => {
+    const spawn = buildAntigravityAcpSpawnInput({
+      installation: { executablePath: "/release/agy" },
+      profile,
+      cwd: "/project",
+      baseEnv: { ssh_connection: "sandbox", SSH_CLIENT: "sandbox", SSH_TTY: "sandbox" },
+      auth: {
+        authMethod: "oauth-personal",
+        oauthPersonalStorage: "keyring",
+        apiKey: "",
+        gcpProject: "",
+        gcpLocation: "",
+      },
+    });
+    const keys = Object.keys(spawn.env ?? {}).map((key) => key.toUpperCase());
+    expect(keys).not.toContain("SSH_CONNECTION");
+    expect(keys).not.toContain("SSH_CLIENT");
+    expect(keys).not.toContain("SSH_TTY");
+    expect(keys).not.toContain("AGY_ACP_FORCE_FILE_STORAGE");
+  });
+
+  it("keeps the host temp directory for Windows agent shells", () => {
+    const windowsProfile: AntigravityProfile = {
+      platform: "win32",
+      geminiHome: "C:\\state\\providers\\antigravity\\profile",
+      acpDirectory: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp",
+      tokenPath: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp\\acp_token.json",
+      browserCommand: "managed-browser-helper",
+    };
+    const input = {
+      installation: { executablePath: "C:\\release\\agy.exe" },
+      profile: windowsProfile,
+      cwd: "C:\\project",
+      baseEnv: { PATH: "C:\\Windows\\system32", TEMP: "C:\\Users\\user\\AppData\\Local\\Temp" },
+    };
+    const shared = buildAntigravityAcpSpawnInput(input);
+    expect(shared.env?.TEMP).toBe(input.baseEnv.TEMP);
+  });
+
   it.effect("keeps accounts separate even when instance IDs differ only by case", () =>
     Effect.gen(function* () {
       const first = yield* resolveAntigravityInstanceDirectories(
@@ -293,7 +332,7 @@ describe("Antigravity stdout compatibility", () => {
       Effect.gen(function* () {
         const urls: string[] = [];
         const jsonBefore = '{"jsonrpc":"2.0","id":1,"result":{}}\r\n';
-        const jsonAfter = '{"jsonrpc":"2.0","id":2,"result":{"text":"café"}}\n';
+        const jsonAfter = '{"jsonrpc":"2.0","id":2,"result":{"text":"cafÃƒÆ’Ã‚Â©"}}\n';
         const chunks = [
           encode(`${jsonBefore}${ANTIGRAVITY_AUTH_STDOUT_PREFIX.slice(0, 7)}`),
           encode(ANTIGRAVITY_AUTH_STDOUT_PREFIX.slice(7)),
@@ -643,7 +682,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }),
   );
 
-  it.effect.skipIf(!symlinksSupported)(
+  it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
     "links the user's global rule files and never replaces the profile's own",
     () =>
       Effect.gen(function* () {

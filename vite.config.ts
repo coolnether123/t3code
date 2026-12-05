@@ -1,8 +1,14 @@
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Vite loads its lint configuration before the Effect runtime starts.
+import * as NodeCrypto from "node:crypto";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Inspect the files oxlint will read while building its configuration.
+import * as NodeFS from "node:fs";
+import inheritedCopy from "./docs/fork/inherited-untranslated-copy.json" with { type: "json" };
 import * as NodeURL from "node:url";
 import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
 import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
+import { checkFileBatches } from "./scripts/lib/check-file-batches.ts";
 import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
 
 const TEST_EXCLUDE = [
@@ -23,6 +29,20 @@ const TEST_CONFIG_PACKAGES = [
   "apps/web",
   "packages/client-runtime",
 ];
+
+// A changed fork file must pass the upstream rule in full. Hash canonical Git line endings.
+const inheritedCopyOverrides = Object.entries(inheritedCopy).flatMap(([file, baseline]) => {
+  const path = new URL(file, import.meta.url);
+  if (!NodeFS.existsSync(path)) return [];
+  const source = NodeFS.readFileSync(path, "utf8").replaceAll("\r\n", "\n");
+  if (NodeCrypto.createHash("sha256").update(source).digest("hex") !== baseline.sha256) return [];
+  return [
+    {
+      files: [file],
+      rules: { "t3code/no-untranslated-copy": ["error", baseline.sites] as ["error", string[]] },
+    },
+  ];
+});
 
 // `vp test run <file>` from the repo root hands each file to its package's
 // config. Packages that borrow this config (`--config ../../vite.config.ts`) run
@@ -78,7 +98,7 @@ const RESTRICTED_UI_VARIANT_PATTERNS = [
     group: ["**/components/ui/*", "**/ui/*", "./ui/*"],
     importNames: ["buttonVariants", "toggleVariants", "badgeVariants", "selectTriggerVariants"],
     message:
-      "Render the components/ui export instead of borrowing its class recipe (render={<Button …/>}, SelectButton, ToggleGroup).",
+      "Render the components/ui export instead of borrowing its class recipe (render={<Button â€¦/>}, SelectButton, ToggleGroup).",
   },
 ];
 
@@ -119,13 +139,22 @@ export default defineConfig({
     },
   },
   resolve: {
-    alias: {
-      "~": NodeURL.fileURLToPath(new URL("./apps/web/src", import.meta.url)),
-    },
+    alias: [
+      {
+        find: /^vite-plus\/test$/,
+        replacement: NodeURL.fileURLToPath(
+          new URL("./node_modules/vite-plus/dist/test/index.js", import.meta.url),
+        ),
+      },
+      { find: "~", replacement: NodeURL.fileURLToPath(new URL("./apps/web/src", import.meta.url)) },
+    ],
   },
   test: {
     environment: "node",
-    // Fixture subprocesses must not inherit the outer task runner’s cache policy.
+    // Web test peers create another Vite+ instance under pnpm. Transform the
+    // Effect wrapper so its test API uses this runner's module context.
+    server: { deps: { inline: ["@effect/vitest"] } },
+    // Fixture subprocesses must not inherit the outer task runnerâ€™s cache policy.
     env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "" },
     exclude: TEST_EXCLUDE,
     hookTimeout: 60_000,
@@ -183,10 +212,17 @@ export default defineConfig({
   },
   staged: {
     // In order, so lint reads the formatted file. CI lint failures cost a full round trip.
-    "*": ["vp fmt --no-error-on-unmatched-pattern", "vp lint --no-error-on-unmatched-pattern"],
-    // knip checks the whole repo, so it takes no file list. Any code or manifest change can leave
-    // a file, export, or dependency unused.
-    "{*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},package.json,knip.jsonc}": () => "vp run knip:check",
+    "*":
+      // oxlint-disable-next-line t3code/no-global-process-runtime -- Vite configuration runs before the Effect runtime exists.
+      process.platform === "win32"
+        ? (files) =>
+            ["fmt", "lint"].flatMap((command) =>
+              checkFileBatches(files, 6_000).map(
+                (batch) =>
+                  `vp ${command} --no-error-on-unmatched-pattern ${batch.map((file) => JSON.stringify(file.replaceAll("\\", "/"))).join(" ")}`,
+              ),
+            )
+        : ["vp fmt --no-error-on-unmatched-pattern", "vp lint --no-error-on-unmatched-pattern"],
   },
   fmt: {
     ignorePatterns: [
@@ -597,7 +633,7 @@ export default defineConfig({
               allow: ["layout"],
               contracts: [
                 {
-                  // CollapsibleTrigger has no styled counterpart; other triggers use render={<Button …/>}.
+                  // CollapsibleTrigger has no styled counterpart; other triggers use render={<Button â€¦/>}.
                   pattern: "^CollapsibleTrigger$",
                   allow: ["layout", "color", "typography", "spacing", "shape", "effects", "motion"],
                 },
@@ -620,6 +656,7 @@ export default defineConfig({
         ],
         rules: { "t3code/no-untranslated-copy": "error" },
       },
+      ...inheritedCopyOverrides,
       {
         // React Compiler owns memoization; upstream rules do not ban redundant useMemo/useCallback.
         files: ["apps/web/src/**/*.{ts,tsx}"],
