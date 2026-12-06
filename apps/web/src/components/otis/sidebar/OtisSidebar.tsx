@@ -9,8 +9,8 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import * as Schema from "effect/Schema";
-import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   fleetRowLabels,
   flattenFleet,
@@ -29,7 +29,8 @@ import { useSidebar, useSidebarVisibility } from "../../ui/sidebar";
 import { OtisButton } from "../OtisButton";
 import { OtisPlanStrip } from "./OtisPlanStrip";
 import { OtisDoneFold } from "./OtisDoneFold";
-import { OtisTreeRow, NeedsYouPill, OtisRowMeta } from "./OtisTreeRow";
+import { OtisTreeRow, OtisRowMeta } from "./OtisTreeRow";
+import { OtisParentDetails, OtisParentStatus, OtisParentTurnDot } from "./OtisParentMeta";
 import { useOtisRowMenu } from "./useOtisRowMenu";
 import { readWorkerNodes, useFleet } from "./fleetData";
 import { useConnectingParents } from "./MakeParent";
@@ -77,8 +78,12 @@ function FleetList({
     return () => controller.abort();
   }, [environmentId]);
   const { nodes, unassigned } = groupSidebarWorkers(fleet.nodes, featuredWorkers);
+  const workerChats = unassigned.filter((node) => node.chat?.host === "otis");
+  const [workersExpanded, setWorkersExpanded] = useState(false);
+  const workersId = useId();
   const path = phonePath.filter((id) => nodes.has(id));
   const parent = isMobile ? nodes.get(path.at(-1) ?? "") : undefined;
+  const parentLabels = parent && fleetRowLabels(parent, nodes, false);
   const expanded = new Set(isMobile ? path : expandedIds);
   const rows = flattenFleet(nodes, expanded);
   const children = new Map<string, { count: number; represented: number }>();
@@ -128,6 +133,14 @@ function FleetList({
       void navigate({ to: "/otis/node/$nodeId", params: { nodeId: node.id } });
     }
   });
+  const workerLinks =
+    otherChats || workersExpanded
+      ? workerChats.map((node) => (
+          <button key={node.id} data-fleet-link="" onClick={() => open(node)}>
+            <span className="truncate">{node.title}</span>
+          </button>
+        ))
+      : null;
   const parentMenu = useOtisRowMenu({ node: parent, environmentId, onOpen: open });
   const expand = useStableCallback((id: string) => {
     if (isMobile) setPhonePath([...path, id]);
@@ -149,22 +162,13 @@ function FleetList({
     ) : null;
   };
   if (otherChats) {
-    const workerChats = unassigned.filter((node) => node.chat?.host === "otis");
     return (
       <>
         <button data-fleet-link="" className="shrink-0 border-b" onClick={onOtherChats}>
           <ChevronLeft size={14} />
           {gt`Back to Otis fleet`}
         </button>
-        {workerChats.length > 0 && (
-          <div className="max-h-[40%] overflow-y-auto">
-            {workerChats.map((node) => (
-              <button key={node.id} data-fleet-link="" onClick={() => open(node)}>
-                <span className="truncate">{node.title}</span>
-              </button>
-            ))}
-          </div>
-        )}
+        {workerChats.length > 0 && <div className="max-h-[40%] overflow-y-auto">{workerLinks}</div>}
         {otherChats}
       </>
     );
@@ -203,22 +207,38 @@ function FleetList({
       aria-label={gt`Otis fleet`}
       className="flex h-full min-h-0 flex-col bg-sidebar text-sm text-sidebar-foreground"
     >
-      {parent ? (
+      {parent && parentLabels ? (
         <header
           {...parentMenu}
           className="border-b px-2 py-1 select-none [-webkit-touch-callout:none]"
         >
-          <button
-            data-fleet-link=""
-            onClick={() => setPhonePath(path.slice(0, -1))}
-            aria-label={gt`Back from ${{ title: parent.title }}`}
-          >
-            <ChevronLeft size={16} />
-            <span className="truncate">{path.map((id) => nodes.get(id)?.title).join(" / ")}</span>
-            {parent.kind === "lane" && <NeedsYouPill node={parent} />}
-          </button>
+          <div className="flex items-center">
+            <button
+              data-fleet-link=""
+              className="min-w-0 flex-1"
+              onClick={() => setPhonePath(path.slice(0, -1))}
+              aria-label={gt`Back from ${{ title: parent.title }}`}
+            >
+              <ChevronLeft size={16} className="shrink-0" />
+              {parent.kind === "lane" && <OtisParentTurnDot node={parent} />}
+              <span className="truncate">{path.map((id) => nodes.get(id)?.title).join(" / ")}</span>
+            </button>
+            {parent.kind === "lane" && (
+              <OtisParentDetails
+                node={parent}
+                labels={parentLabels}
+                title={parentLabels.title}
+                question={questions.get(parent.id)}
+              />
+            )}
+          </div>
           <div className="px-3">
-            <OtisRowMeta node={parent} labels={fleetRowLabels(parent, nodes, false)} />
+            {parent.kind === "lane" && (
+              <div className="flex flex-wrap items-center gap-1">
+                <OtisParentStatus node={parent} />
+              </div>
+            )}
+            <OtisRowMeta node={parent} labels={parentLabels} />
           </div>
           {parent.chat && (
             <button data-fleet-link="" aria-haspopup="menu" onClick={() => open(parent)}>
@@ -245,6 +265,30 @@ function FleetList({
               void navigate({ to: "/usage-resets", hash: "plans" });
             }}
           />
+        )}
+        {!parent && workerChats.length > 0 && (
+          <section aria-label={gt`Otis workers`} className="mb-2 border-b pb-2">
+            <h2>
+              <button
+                type="button"
+                data-fleet-link=""
+                className="text-xs font-medium text-muted-foreground"
+                aria-expanded={workersExpanded}
+                aria-controls={workersId}
+                onClick={() => setWorkersExpanded(!workersExpanded)}
+              >
+                {workersExpanded ? (
+                  <ChevronDown size={14} aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={14} aria-hidden="true" />
+                )}
+                {gt`Otis workers`}
+              </button>
+            </h2>
+            <div id={workersId} hidden={!workersExpanded}>
+              {workerLinks}
+            </div>
+          </section>
         )}
         {connecting
           .filter(

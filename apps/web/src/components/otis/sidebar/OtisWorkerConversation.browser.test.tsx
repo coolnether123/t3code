@@ -164,6 +164,12 @@ it("replies to a managed worker and queues a message for its native parent", asy
     .element(page.getByRole("textbox", { name: "Message", exact: true }))
     .not.toBeInTheDocument();
   await expect.element(page.getByText(unassigned.title)).not.toBeInTheDocument();
+  const workers = page.getByRole("button", { name: "Otis workers", exact: true });
+  await expect.element(workers).toHaveAttribute("aria-expanded", "false");
+  await workers.click();
+  await expect.element(page.getByRole("button", { name: unassigned.title })).toBeVisible();
+  await workers.click();
+  await expect.element(page.getByText(unassigned.title)).not.toBeInTheDocument();
   await page.getByRole("button", { name: /Other chats/ }).click();
   await page.getByRole("button", { name: unassigned.title }).click();
   await expect.element(page.getByRole("heading", { name: unassigned.title })).toBeVisible();
