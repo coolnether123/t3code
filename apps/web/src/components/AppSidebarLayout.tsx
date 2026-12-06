@@ -508,7 +508,9 @@ export function AppSidebarLayout({
               style={windowControlsInsetStyle}
             >
               <OtisSidebar>
-                <ThreadSidebar routeReveal={sidebarRouteReveal} />
+                {(belowHeader) => (
+                  <ThreadSidebar routeReveal={sidebarRouteReveal} belowHeader={belowHeader} />
+                )}
               </OtisSidebar>
               <SidebarRail onDoubleClick={resetSidebarWidth} />
             </Sidebar>

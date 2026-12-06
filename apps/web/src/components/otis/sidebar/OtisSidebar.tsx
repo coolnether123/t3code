@@ -44,12 +44,12 @@ const noIds: readonly string[] = [];
 function FleetList({
   fleet,
   environmentId,
-  otherChats,
+  renderOtherChats,
   onOtherChats,
 }: {
   fleet: FleetState;
   environmentId: EnvironmentId;
-  otherChats?: ReactNode;
+  renderOtherChats?: ((belowHeader: ReactNode) => ReactNode) | undefined;
   onOtherChats: () => void;
 }) {
   const gt = useGT();
@@ -171,9 +171,9 @@ function FleetList({
       />
     ) : null;
   };
-  if (otherChats) {
+  if (renderOtherChats) {
     const workerChats = unassigned.filter((node) => node.chat?.host === "otis");
-    return (
+    return renderOtherChats(
       <>
         <button data-fleet-link="" className="shrink-0 border-b" onClick={onOtherChats}>
           <ChevronLeft size={14} />
@@ -188,8 +188,7 @@ function FleetList({
             ))}
           </div>
         )}
-        {otherChats}
-      </>
+      </>,
     );
   }
   const items: ReactNode[] = [];
@@ -330,7 +329,7 @@ function FleetList({
   );
 }
 
-export function OtisSidebar({ children }: { children: ReactNode }) {
+export function OtisSidebar({ children }: { children: (belowHeader?: ReactNode) => ReactNode }) {
   const gt = useGT();
   const fleet = useFleet();
   const environmentId = usePrimaryEnvironmentId();
@@ -345,7 +344,7 @@ export function OtisSidebar({ children }: { children: ReactNode }) {
             {gt`Otis tree unavailable. Showing all chats.`}
           </div>
         )}
-        {children}
+        {children()}
       </>
     );
   return other || (visible && activity.visible) ? (
@@ -353,7 +352,7 @@ export function OtisSidebar({ children }: { children: ReactNode }) {
       key={environmentId}
       fleet={fleet}
       environmentId={environmentId}
-      otherChats={other ? children : undefined}
+      renderOtherChats={other ? children : undefined}
       onOtherChats={() => setOther(!other)}
     />
   ) : null;
