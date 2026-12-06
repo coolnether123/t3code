@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import { use } from "react";
@@ -77,6 +78,7 @@ export function ThreadVoiceControls({
   running: boolean;
   connected: boolean;
 }) {
+  const gt = useGT();
   const canCall = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
   const [state, setState] = useState<VoiceState>("idle");
   const [detail, setDetail] = useState<string>();
@@ -168,11 +170,11 @@ export function ThreadVoiceControls({
       .catch((error: unknown) => {
         if (!abort.signal.aborted)
           setConfigurationError(
-            error instanceof Error ? error.message : "Call settings could not be loaded.",
+            error instanceof Error ? error.message : gt`Call settings could not be loaded.`,
           );
       });
     return () => abort.abort();
-  }, [props.environmentId, props.threadId, props.modelSelection, canCall]);
+  }, [props.environmentId, props.threadId, props.modelSelection, canCall, gt]);
   const configure = async (next: CallModels, saveDefault = false) => {
     const version = ++configurationVersion.current;
     setModels(next);
@@ -210,7 +212,7 @@ export function ThreadVoiceControls({
     } catch (error) {
       if (version === configurationVersion.current)
         setConfigurationError(
-          error instanceof Error ? error.message : "Call settings could not be saved.",
+          error instanceof Error ? error.message : gt`Call settings could not be saved.`,
         );
     }
   };
@@ -319,7 +321,7 @@ export function ThreadVoiceControls({
     <Popover open={expanded} onOpenChange={setExpanded}>
       <div ref={anchorRef} className="relative min-w-0 w-full" data-voice-state={state}>
         {active ? (
-          <section aria-label="Otis call">
+          <section aria-label={gt`Otis call`}>
             <ComposerBanner.Root variant={state === "error" ? "error" : "default"}>
               <ComposerBanner.Row>
                 <ComposerBanner.Content>
@@ -334,7 +336,7 @@ export function ThreadVoiceControls({
                       type="button"
                       size="icon-sm"
                       variant="ghost"
-                      aria-label="Send speech"
+                      aria-label={gt`Send speech`}
                       onClick={() => sessionRef.current?.finish()}
                     >
                       <SendIcon />
@@ -345,7 +347,7 @@ export function ThreadVoiceControls({
                       type="button"
                       size="icon-sm"
                       variant="ghost"
-                      aria-label="Interrupt and speak"
+                      aria-label={gt`Interrupt and speak`}
                       onClick={() => void sessionRef.current?.interrupt()}
                     >
                       <SquareIcon />
@@ -356,7 +358,7 @@ export function ThreadVoiceControls({
                       type="button"
                       size="icon-sm"
                       variant="ghost"
-                      aria-label="Speak"
+                      aria-label={gt`Speak`}
                       onClick={() => void sessionRef.current?.listen()}
                     >
                       <MicIcon />
@@ -367,17 +369,15 @@ export function ThreadVoiceControls({
                       type="button"
                       size="compact"
                       variant="outline"
-                      aria-label="Retry"
+                      aria-label={gt`Retry`}
                       onClick={() => void sessionRef.current?.resume()}
-                    >
-                      Retry
-                    </Button>
+                    >{gt`Retry`}</Button>
                   ) : null}
                   <Button
                     type="button"
                     size="icon-sm"
                     variant="ghost"
-                    aria-label="Call settings"
+                    aria-label={gt`Call settings`}
                     aria-expanded={expanded}
                     onClick={() => setExpanded(!expanded)}
                   >
@@ -388,9 +388,7 @@ export function ThreadVoiceControls({
                     size="compact"
                     variant="outline"
                     onClick={() => void sessionRef.current?.stop()}
-                  >
-                    End call
-                  </Button>
+                  >{gt`End call`}</Button>
                 </ComposerBanner.Actions>
               </ComposerBanner.Row>
               {detail &&
@@ -411,14 +409,11 @@ export function ThreadVoiceControls({
                 </p>
               ) : null}
               {!props.connected ? (
-                <p className="px-2 pt-1 text-xs wrap-anywhere">
-                  Chat disconnected. Speech stays queued on this device until the PC acknowledges
-                  it.
-                </p>
+                <p className="px-2 pt-1 text-xs wrap-anywhere">{gt`Chat disconnected. Speech stays queued on this device until the PC acknowledges it.`}</p>
               ) : null}
               {unheard.length ? (
                 <details className="px-2 pt-1 text-xs">
-                  <summary>Unheard updates ({unheard.length})</summary>
+                  <summary>{gt`Unheard updates (${{ count: unheard.length }})`}</summary>
                   <ul className="max-h-24 overflow-y-auto overscroll-contain wrap-anywhere">
                     {unheard.map((update) => (
                       <li key={update.id} className="mt-1">
@@ -437,19 +432,15 @@ export function ThreadVoiceControls({
               size="sm"
               variant="outline"
               onClick={() => setExpanded(!expanded)}
-            >
-              Call Otis
-            </Button>
+            >{gt`Call Otis`}</Button>
             {detail?.startsWith("Call ended") ? (
-              <span role="status" className="text-xs text-muted-foreground">
-                Call ended.
-              </span>
+              <span role="status" className="text-xs text-muted-foreground">{gt`Call ended.`}</span>
             ) : null}
           </div>
         )}
         {expanded ? (
           <PopoverPopup
-            aria-label="Otis call controls"
+            aria-label={gt`Otis call controls`}
             anchor={anchorRef}
             side="top"
             align="end"
@@ -460,16 +451,16 @@ export function ThreadVoiceControls({
             width="md"
           >
             <section
-              aria-label={active ? "Otis call settings" : "Otis call"}
+              aria-label={active ? gt`Otis call settings` : gt`Otis call`}
               className="flex max-h-[min(var(--available-height),calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-1.5rem))] min-h-0 w-full flex-col"
             >
               <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-3 pb-2">
-                <p className="text-sm font-medium">Call settings</p>
+                <p className="text-sm font-medium">{gt`Call settings`}</p>
                 <Button
                   type="button"
                   size="icon-sm"
                   variant="ghost"
-                  aria-label="Close call settings"
+                  aria-label={gt`Close call settings`}
                   onClick={() => setExpanded(false)}
                 >
                   <XIcon />
@@ -487,7 +478,7 @@ export function ThreadVoiceControls({
                   onChange={(next) => void configure(next)}
                   disabled={!configurationReady && !configurationError}
                 />
-                <p className="mt-1 text-xs">Changes apply to the next turn.</p>
+                <p className="mt-1 text-xs">{gt`Changes apply to the next turn.`}</p>
                 <label className="mt-2 flex items-center gap-2 text-xs">
                   <input
                     type="checkbox"
@@ -497,11 +488,9 @@ export function ThreadVoiceControls({
                       void sessionRef.current?.setBackchannels(event.target.checked);
                     }}
                   />
-                  Brief listening acknowledgments
+                  {gt`Brief listening acknowledgments`}
                 </label>
-                <p className="mt-1 text-xs">
-                  Phone speech uses your device's speech service. On iPhone, audio goes to Apple.
-                </p>
+                <p className="mt-1 text-xs">{gt`Phone speech uses your device's speech service. On iPhone, audio goes to Apple.`}</p>
                 <Button
                   type="button"
                   size="sm-multiline"
@@ -513,20 +502,14 @@ export function ThreadVoiceControls({
                     !models.operator.model
                   }
                   onClick={() => void configure(models, true)}
-                >
-                  Use these models by default
-                </Button>
+                >{gt`Use these models by default`}</Button>
                 {configurationError && !active ? (
                   <p role="alert" className="mt-2 text-xs">
                     {configurationError}
                   </p>
                 ) : null}
                 {!active ? (
-                  <p className="mt-3 text-xs">
-                    The voice model handles conversation while the background agent works with this
-                    chat's permissions. PC recognition saves recordings before transcription. Phone
-                    recognition saves the transcript. Ending the call leaves the chat working.
-                  </p>
+                  <p className="mt-3 text-xs">{gt`The voice model handles conversation while the background agent works with this chat's permissions. PC recognition saves recordings before transcription. Phone recognition saves the transcript. Ending the call leaves the chat working.`}</p>
                 ) : null}
               </div>
               {!active ? (
@@ -552,9 +535,7 @@ export function ThreadVoiceControls({
                         messages,
                       )
                     }
-                  >
-                    Start call or recover saved call
-                  </Button>
+                  >{gt`Start call or recover saved call`}</Button>
                 </div>
               ) : null}
             </section>

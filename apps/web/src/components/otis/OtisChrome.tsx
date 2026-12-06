@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { OtisRing } from "./OtisRing";
 import { useRouter } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -19,10 +20,11 @@ export function OtisChrome(props: {
   mute: (muted: boolean) => void;
   speaker: (enabled: boolean) => void;
 }) {
+  const gt = useGT();
   const error = props.error
     ? /insufficient_scope|EnvironmentScopeRequiredError/.test(props.error)
-      ? "This device can't start calls. Pair it with full access."
-      : "The call could not connect. Please try again."
+      ? gt`This device can't start calls. Pair it with full access.`
+      : gt`The call could not connect. Please try again.`
     : undefined;
   const router = useRouter();
   const [full, setFull] = useState(false);
@@ -50,7 +52,7 @@ export function OtisChrome(props: {
           className="shrink-0 rounded-full border border-current px-2.5 py-1 text-xs font-medium hover:bg-white/10"
           onClick={props.retry}
         >
-          Retry call
+          {gt`Retry call`}
         </button>
       ) : null}
     </p>
@@ -79,7 +81,7 @@ export function OtisChrome(props: {
       >
         <button
           className={`pointer-events-auto absolute left-4 top-[58px] grid size-[52px] place-items-center rounded-full border text-otis-button-text ${showCall ? "border-white/35 bg-white/15" : "border-otis-line bg-otis-chrome"}`}
-          aria-label="Chats"
+          aria-label={gt`Chats`}
           onClick={chats}
         >
           <MenuIcon />
@@ -99,14 +101,14 @@ export function OtisChrome(props: {
                 : "relative -mt-2 inline-block rounded-full border border-otis-line bg-otis-name-surface px-3.25 py-1.25 text-base font-semibold text-otis-text"
             }
           >
-            Otis
+            {gt`Otis`}
           </span>
         </div>
         {props.canCall !== false ? (
           <button
             className={`pointer-events-auto absolute right-4 top-[58px] grid size-[52px] place-items-center rounded-full border text-otis-button-text disabled:opacity-50 ${showCall ? "border-white/35 bg-white/15" : "border-otis-line bg-otis-chrome"}`}
             aria-label={
-              showCall ? "Minimize call" : props.active ? "Open active call" : "Call Otis"
+              showCall ? gt`Minimize call` : props.active ? gt`Open active call` : gt`Call Otis`
             }
             disabled={!props.active && !props.ready}
             onClick={() => {
@@ -145,7 +147,7 @@ export function OtisChrome(props: {
               <span className="bg-otis-speaker text-black">
                 <Volume2Icon />
               </span>
-              Speaker
+              {gt`Speaker`}
             </button>
             <button
               onClick={() => {
@@ -156,7 +158,7 @@ export function OtisChrome(props: {
               <span className="bg-otis-end text-white">
                 <PhoneIcon className="rotate-[135deg]" />
               </span>
-              End
+              {gt`End`}
             </button>
             <button
               aria-pressed={muted}
@@ -168,7 +170,7 @@ export function OtisChrome(props: {
               <span className="border-(length:--otis-mute-border) border-otis-mute-line bg-otis-mute text-white">
                 <MicOffIcon />
               </span>
-              {muted ? "Unmute" : "Mute"}
+              {muted ? gt`Unmute` : gt`Mute`}
             </button>
           </div>
         </>
@@ -179,7 +181,7 @@ export function OtisChrome(props: {
               className="pointer-events-auto absolute right-4 bottom-[150px] rounded-full bg-otis-chip px-4.5 py-3 text-otis-chip-text"
               onClick={() => setFull(true)}
             >
-              Return to call
+              {gt`Return to call`}
             </button>
           ) : null}
           {props.noticeHost ? createPortal(notice, props.noticeHost) : notice}

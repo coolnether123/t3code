@@ -201,7 +201,7 @@ describe("agent HTTP action receipt", () => {
             if (path.includes("/.well-known/")) return Response.json(descriptor);
             if (path === "/api/orchestration/shell") {
               shellReads++;
-              return Response.json(shell);
+              return Response.json({ ...shell, projects: [project] });
             }
             if (path.endsWith("/archived-a/shell")) return Response.json(archived);
             if (path.endsWith("/dispatch")) {
