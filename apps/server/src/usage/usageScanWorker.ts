@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Filesystem I/O runs inside the Node scanner subprocess.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import type { WeeklyPlanReadings } from "@t3tools/contracts";
 import { planOutlook, PLANS } from "@t3tools/shared/usagePlanOutlook";
 import { decodeClaudeQuotaHistory } from "./claudeQuotaHistory.ts";
 import { decodeQuotaHistory } from "./usageQuotaHistory.ts";
@@ -16,6 +17,8 @@ import {
   readTranscriptRecords,
   readTranscriptPrefixFingerprint,
 } from "./usageTranscriptReader.ts";
+
+const weeklyReadings = new Map<string, WeeklyPlanReadings[number][]>();
 
 function operations(filename: string) {
   const store = UsageScanStore.open(filename);
@@ -37,14 +40,22 @@ function operations(filename: string) {
               NodePath.dirname(filename),
               "usage-" + provider + "-quota-history.json",
             );
-            // One plan's file being locked mid-replace or unreadable must not blank the others.
-            const content = await NodeFSP.readFile(file, "utf8").catch(() => null);
-            if (!content) return [];
+            // A file locked mid-replace or half written keeps that plan's last reading and
+            // must not blank the others. Only a missing file means there is no reading.
+            const kept = weeklyReadings.get(plan.id) ?? [];
+            const content = await NodeFSP.readFile(file, "utf8").catch(
+              (error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? "" : null),
+            );
+            if (content === null) return kept;
+            if (!content) {
+              weeklyReadings.delete(plan.id);
+              return [];
+            }
             let document: unknown;
             try {
               document = JSON.parse(content);
             } catch {
-              return [];
+              return kept;
             }
             const samples =
               plan.id === "codex"
@@ -62,7 +73,7 @@ function operations(filename: string) {
               plan.id,
             );
             if (!("remaining" in reading)) return [];
-            return [
+            const current = [
               {
                 plan: plan.id,
                 remaining: reading.remaining,
@@ -72,6 +83,8 @@ function operations(filename: string) {
                 ...(reading.status === "leftover" ? { unused: reading.unused } : {}),
               },
             ];
+            weeklyReadings.set(plan.id, current);
+            return current;
           }),
         )
       ).flat(),

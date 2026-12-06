@@ -4426,6 +4426,9 @@ export const layerWsRpc = (
                   ? Stream.merge(
                       keybindingsUpdates,
                       usage.weeklyPlanReadings.pipe(
+                        // Usage failing to start must not take settings and provider
+                        // statuses down with it; the strip just gets no readings.
+                        Stream.catchCause(() => Stream.empty),
                         Stream.map((payload) => ({
                           version: 1 as const,
                           type: "weeklyPlanReadingsUpdated" as const,
