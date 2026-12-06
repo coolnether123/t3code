@@ -2,6 +2,7 @@ import {
   CommandId,
   type EnvironmentId,
   isMovedThreadId,
+  isRuntimeModeAbove,
   linkOriginIsFenced,
   type OrchestratorMcpFailure,
   ThreadHandoffError,
@@ -29,7 +30,6 @@ import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
-import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
@@ -185,9 +185,7 @@ const make = Effect.gen(function* () {
       Effect.map(Option.getOrUndefined),
       Effect.orElseSucceed(() => undefined),
       Effect.map((link) =>
-        link === undefined ||
-        link.access === "read-only" ||
-        runtimeModeRank(mode) <= runtimeModeRank(link.access)
+        link === undefined || link.access === "read-only" || !isRuntimeModeAbove(mode, link.access)
           ? mode
           : link.access,
       ),

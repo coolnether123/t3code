@@ -10,7 +10,7 @@ export function OtisRing({
       aria-hidden
       className={
         small
-          ? "block size-9 rounded-full bg-(image:--otis-ring-small)"
+          ? "block size-6 rounded-full bg-(image:--otis-ring-small)"
           : calling
             ? "block size-[68px] rounded-full bg-(image:--otis-ring-calling)"
             : "block size-[68px] rounded-full bg-(image:--otis-ring)"

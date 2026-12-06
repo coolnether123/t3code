@@ -5,6 +5,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthAdministrativeClientScopes,
   AuthStandardClientScopes,
+  DEFAULT_RUNTIME_MODE,
   type AuthAccessTokenResult,
   type AuthBrowserSessionResult,
   type AuthClientMetadata,
@@ -1675,7 +1676,7 @@ export const make = Effect.gen(function* () {
             sessionId: session.sessionId,
             label: session.client.label ?? "MCP client",
             access: session.scopes.includes(AuthOrchestrationOperateScope)
-              ? (session.runtimeModeCeiling ?? "approval-required")
+              ? (session.runtimeModeCeiling ?? DEFAULT_RUNTIME_MODE)
               : "read-only",
             peerLink: session.peerLink === true,
           } satisfies McpClientSession;

@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import {
   ProviderInstanceId,
   CommandId,
+  DEFAULT_RUNTIME_MODE,
   EventId,
   MessageId,
   RunId,
@@ -115,7 +116,7 @@ const make = Effect.gen(function* () {
           createdBy: "user",
           creationSource: "server",
           modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" },
-          runtimeMode: "approval-required",
+          runtimeMode: DEFAULT_RUNTIME_MODE,
           interactionMode: "default",
           branch: null,
           worktreePath: null,

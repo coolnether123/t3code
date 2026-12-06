@@ -55,8 +55,10 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
+  endAction,
 }: {
   isElectron: boolean;
+  endAction?: ReactNode;
 }) {
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
@@ -71,9 +73,12 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       : null;
 
   return (
-    <div
+    <header
       className={cn(
-        "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
+        "relative flex shrink-0 items-center",
+        endAction
+          ? "min-h-[max(52px,var(--workspace-topbar-height))] flex-wrap gap-1 border-b px-2 py-1"
+          : "h-[var(--workspace-topbar-height)] gap-2 pr-3",
         isElectron && "drag-region",
       )}
     >
@@ -85,7 +90,12 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           aria-label={gt`Toggle main sidebar`}
         />
       </div>
-      <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
+      <div
+        className={cn(
+          "relative z-10 flex min-w-0 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5",
+          endAction ? "min-h-8 max-w-full flex-auto" : "h-8 flex-1",
+        )}
+      >
         <div className="flex max-w-full shrink-0 items-center gap-1">
           <SidebarBrand onBackdrop={backdropVariant !== null} />
           {isElectron ? (
@@ -103,7 +113,12 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           </div>
         ) : null}
       </div>
-    </div>
+      {endAction ? (
+        <div className="relative z-10 ml-auto max-w-full shrink-0 [-webkit-app-region:no-drag]">
+          {endAction}
+        </div>
+      ) : null}
+    </header>
   );
 });
 
@@ -184,7 +199,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
     <Link
       aria-label={gt`T3 Code home`}
       className={cn(
-        "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-5 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
+        "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden min-h-7 w-fit min-w-5 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
         onBackdrop ? "text-white" : "text-foreground",
       )}
       to="/"

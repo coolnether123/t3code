@@ -29,6 +29,7 @@ import {
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { make } from "./UsageService.ts";
+import { UsageScanClient } from "./usageScanClient.ts";
 import { quotaCostLedgerKey, readQuotaCostLedger } from "./usageQuotaCostLedger.ts";
 import { encodeScanCache, type ScanCache } from "./usageScanCache.ts";
 import { initialCodexScanState, type UsageRecord } from "./usageTranscripts.ts";
@@ -111,6 +112,15 @@ const testLayer = Layer.mergeAll(
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 beforeEach(() => {
+  vi.spyOn(UsageScanClient.prototype, "listTranscriptFilesBounded").mockImplementation(
+    listTranscriptFilesBounded,
+  );
+  vi.spyOn(UsageScanClient.prototype, "readTranscriptRecords").mockImplementation(
+    readTranscriptRecords,
+  );
+  vi.spyOn(UsageScanClient.prototype, "readTranscriptPrefixFingerprint").mockImplementation(
+    readTranscriptPrefixFingerprint,
+  );
   inventoryComplete = true;
   vi.mocked(listTranscriptFilesBounded).mockReset();
   vi.mocked(readTranscriptRecords).mockReset();

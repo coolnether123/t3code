@@ -370,6 +370,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
+    it.effect("defaults an operating MCP session with no ceiling to full access", () =>
+      Effect.gen(function* () {
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const session = yield* auth.issueSession({
+          subject: "mcp-client",
+          scopes: ["orchestration:read", "orchestration:operate"],
+        });
+        expect((yield* auth.authenticateMcpClient(makeBearerRequest(session.token))).access).toBe(
+          "full-access",
+        );
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
     it.effect("renews a peer link's session while it is used, and no other MCP client's", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;

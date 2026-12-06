@@ -247,14 +247,10 @@ function FleetList({
           )}
         </header>
       ) : (
-        <header className="flex items-center justify-between border-b px-2">
-          <div className="min-w-0 flex-1">
-            <SidebarChromeHeader isElectron={isElectron} />
-          </div>
-          <div className="shrink-0">
-            <OtisButton environmentId={environmentId} onOpen={openRef} />
-          </div>
-        </header>
+        <SidebarChromeHeader
+          isElectron={isElectron}
+          endAction={<OtisButton environmentId={environmentId} onOpen={openRef} />}
+        />
       )}
       <div className="min-h-0 flex-1 overflow-y-auto px-1 py-2">
         {!parent && (

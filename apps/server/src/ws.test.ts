@@ -4670,6 +4670,7 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
       nativeId: "cross-project",
     });
     const repaired: Array<{ threadId: ThreadId; workspaceRoot: string }> = [];
+    const launches: Array<ThreadLaunchService.ThreadLaunchInput> = [];
     const deleted: Array<string> = [];
     const session = (sessionId: string) => ({
       sessionId,
@@ -4710,7 +4711,7 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
       layerUnusedConfigRpcServices,
       Layer.fresh(layerConfigSources),
       Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
       Layer.mock(UsageLimitSources.UsageLimitSources)({}),
       Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
@@ -4747,8 +4748,20 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
               ),
             ),
       }),
-      // Repairing an existing thread must not launch another one.
-      Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        launch: (input) =>
+          Effect.sync(() => {
+            launches.push(input);
+          }).pipe(
+            Effect.andThen(projections.getThreadProjection(pending).pipe(Effect.orDie)),
+            Effect.map((projection) => ({
+              threadId: ThreadId.make("new-acp-thread"),
+              projection,
+              resumed: false,
+            })),
+          ),
+      }),
+      Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({ enqueueCommand: (effect) => effect }),
       Layer.mock(AgentSessionImporter.AgentSessionImporter)({
         importNativeHistory: ({ threadId, workspaceRoot }) =>
           Effect.sync(() => repaired.push({ threadId, workspaceRoot })).pipe(Effect.as(1)),
@@ -4842,6 +4855,16 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
       { threadId: pending, workspaceRoot: "/workspace/acp" },
       { threadId: crossProject, workspaceRoot: "/workspace/acp" },
     ]);
+    assert.lengthOf(launches, 0);
+    yield* client[WS_METHODS.serverImportAcpRegistrySession]({
+      instanceId: acpInstanceId,
+      projectId: acpProjectId,
+      sessionId: "new",
+    });
+    assert.deepEqual(
+      launches.map((launch) => launch.runtimeMode),
+      ["full-access"],
+    );
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
