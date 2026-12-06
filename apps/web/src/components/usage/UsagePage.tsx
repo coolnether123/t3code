@@ -90,6 +90,7 @@ import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
 import {
+  accountSegments,
   breakdownHourLabel,
   costTypeSegments,
   modelShare,
@@ -993,6 +994,15 @@ function UsageOverview({
               ) : null}
             </>
           )}
+          {merged.accounts.some((entry) => entry.account !== null) ? (
+            <UsageShareBar
+              label={metric === "tokens" ? gt("Tokens by account") : gt("Cost by account")}
+              segments={accountSegments(merged.accounts, metric, gt("Unlabeled"))}
+              format={
+                metric === "tokens" ? formatTokens : (value: number) => formatUsd(value, locale)
+              }
+            />
+          ) : null}
         </section>
       ) : null}
 
