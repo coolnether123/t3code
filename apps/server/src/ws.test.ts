@@ -370,7 +370,12 @@ it.effect("does not block server config when editor discovery never resolves", (
 );
 
 const snapshotConfig = (fields: Partial<ServerConfig>) =>
-  ({ availableEditors: [], settings: {}, ...fields }) as unknown as ServerConfig;
+  ({
+    availableEditors: [],
+    environment: { label: "Test" },
+    settings: {},
+    ...fields,
+  }) as unknown as ServerConfig;
 
 const settingsUpdated = (settings: object): ServerConfigStreamEvent => ({
   version: 1,
@@ -391,6 +396,7 @@ it.effect("resends late editors without rolling back updates already sent", () =
       },
       { resolveTargets: () => Effect.succeed([]) },
       { resolve: () => Effect.succeed([]) },
+      Effect.succeed("Test"),
     ).pipe(
       Stream.tap((event) =>
         event.type === "settingsUpdated" ? Deferred.succeed(settingsSent, undefined) : Effect.void,
@@ -423,6 +429,7 @@ it.effect("resends a reveal kind and remote targets that outlast the snapshot ti
       },
       { resolveTargets: () => Deferred.await(finishDiscovery) },
       { resolve: () => Effect.succeed([]) },
+      Effect.succeed("Test"),
     ).pipe(Stream.runCollect, Effect.forkScoped({ startImmediately: true }));
     yield* TestClock.adjust("6 seconds");
     yield* Deferred.succeed(finishDiscovery, targets);

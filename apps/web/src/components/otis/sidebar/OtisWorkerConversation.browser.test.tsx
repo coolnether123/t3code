@@ -132,7 +132,7 @@ it("replies to a managed worker and queues a message for its native parent", asy
   await page.getByText(worker.title, { exact: true }).click();
   await expect.element(page.getByText("I have the release.")).toBeVisible();
   await page.getByRole("textbox", { name: "Message", exact: true }).fill("Check the receipt.");
-  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByRole("button", { name: "Submit message", exact: true }).click();
   await expect.element(page.getByText("Message accepted.")).toBeVisible();
   expect(act).toHaveBeenCalledExactlyOnceWith({
     type: "message",
@@ -149,7 +149,7 @@ it("replies to a managed worker and queues a message for its native parent", asy
   await page.getByText("Otis #1", { exact: true }).click();
   await expect.element(page.getByRole("heading", { name: "Otis #1" })).toBeVisible();
   await page.getByRole("textbox", { name: "Message", exact: true }).fill("Queue this update.");
-  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByRole("button", { name: "Submit message", exact: true }).click();
   await expect.element(page.getByText("Message queued for the parent.")).toBeVisible();
   expect(act).toHaveBeenLastCalledWith({
     type: "message",
