@@ -3694,6 +3694,11 @@ export const make = Effect.gen(function* () {
     Stream.runForEach(() => publishWeeklyPlans),
     Effect.ensuring(Effect.sync(markReady)),
     Effect.ignoreCause({ log: true }),
+    // Windows drops a directory watcher whose buffer overflows. Start it again and re-read,
+    // since a save may have landed while nothing was watching.
+    Effect.andThen(Effect.sleep("30 seconds")),
+    Effect.andThen(publishWeeklyPlans),
+    Effect.forever,
     Effect.forkScoped,
   );
   yield* Deferred.await(watching);

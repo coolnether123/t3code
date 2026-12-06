@@ -37,14 +37,15 @@ function operations(filename: string) {
               NodePath.dirname(filename),
               "usage-" + provider + "-quota-history.json",
             );
-            const content = await NodeFSP.readFile(file, "utf8").catch(
-              (error: NodeJS.ErrnoException) => {
-                if (error.code === "ENOENT") return null;
-                throw error;
-              },
-            );
+            // One plan's file being locked mid-replace or unreadable must not blank the others.
+            const content = await NodeFSP.readFile(file, "utf8").catch(() => null);
             if (!content) return [];
-            const document: unknown = JSON.parse(content);
+            let document: unknown;
+            try {
+              document = JSON.parse(content);
+            } catch {
+              return [];
+            }
             const samples =
               plan.id === "codex"
                 ? decodeQuotaHistory(document).samples
