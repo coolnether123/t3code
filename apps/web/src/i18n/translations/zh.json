@@ -9528,7 +9528,7 @@
   "b4d3e3d43fd03323": "磁盘",
   "76e2fbdd0af19a6b": ["可用 ", ["free"]],
   "b1f5101e4ce5006d": "T3 Code 存放数据和工作树的位置",
-  "8ab1235557b08956": "选择要显示的内容",
+  "db60450b1e45f4ff": "选择要显示的内容",
   "f3e7ef7251a8e6f4": "已添加到输入框",
   "14f9582ca9470f21": "任务已在输入框中。请检查后发送。",
   "3ea879ebf405b05e": [
@@ -21231,7 +21231,6 @@
   "33de21d04355f84f": "发往父聊天的消息已加入队列。",
   "aaaa697a984e8c21": "Message accepted.",
   "cf7e92bc9c4a636a": "Otis could not confirm delivery. You can retry this message.",
-  "3c1b66a2c683daa3": "Send",
   "f55ce9a278972257": "Otis did not return a transcript.",
   "d223be0e75a6b96b": "Otis did not return the earlier messages.",
   "7e74202c4b84a7a3": "Load earlier messages",
@@ -21430,5 +21429,21 @@
   "9a83839455435b71": "Could not complete the sidebar action",
   "a38b969e28f58ca9": "Cost by account",
   "bde251dfc6333d7f": "Unlabeled",
-  "1d020c7ea679f4b1": "Tokens by account"
+  "1d020c7ea679f4b1": "Tokens by account",
+  "3b275592b5f0300a": "暂无详情",
+  "197b9350825945cc": [
+    [
+      "count"
+    ],
+    " 次工具调用"
+  ],
+  "72a9a0a9a0fd6cba": "1 条早期失败",
+  "8a99a41e6a357b5c": [
+    [
+      "count"
+    ],
+    " 条早期失败"
+  ],
+  "d374527ff2e7434d": "隐藏早期失败",
+  "7bb820f21aa868ab": "Otis 未能隐藏所有早期失败，请重试。"
 }

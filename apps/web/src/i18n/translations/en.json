@@ -10212,7 +10212,7 @@
   "b4d3e3d43fd03323": "Disk",
   "76e2fbdd0af19a6b": [["free"], " free"],
   "b1f5101e4ce5006d": "Where T3 Code keeps its data and worktrees",
-  "8ab1235557b08956": "Choose what to show",
+  "db60450b1e45f4ff": "Choose what to show",
   "f3e7ef7251a8e6f4": "Added to the composer",
   "14f9582ca9470f21": "The task is in the composer. Read it over, then send.",
   "3ea879ebf405b05e": [
@@ -22473,7 +22473,6 @@
   "33de21d04355f84f": "Message queued for the parent.",
   "aaaa697a984e8c21": "Message accepted.",
   "cf7e92bc9c4a636a": "Otis could not confirm delivery. You can retry this message.",
-  "3c1b66a2c683daa3": "Send",
   "f55ce9a278972257": "Otis did not return a transcript.",
   "d223be0e75a6b96b": "Otis did not return the earlier messages.",
   "7e74202c4b84a7a3": "Load earlier messages",
@@ -22691,5 +22690,21 @@
   "9a83839455435b71": "Could not complete the sidebar action",
   "a38b969e28f58ca9": "Cost by account",
   "bde251dfc6333d7f": "Unlabeled",
-  "1d020c7ea679f4b1": "Tokens by account"
+  "1d020c7ea679f4b1": "Tokens by account",
+  "3b275592b5f0300a": "No details available",
+  "197b9350825945cc": [
+    [
+      "count"
+    ],
+    " tool calls"
+  ],
+  "72a9a0a9a0fd6cba": "1 older failure",
+  "8a99a41e6a357b5c": [
+    [
+      "count"
+    ],
+    " older failures"
+  ],
+  "d374527ff2e7434d": "Dismiss older failures",
+  "7bb820f21aa868ab": "Otis could not dismiss every older failure. Try again."
 }

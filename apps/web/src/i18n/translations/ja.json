@@ -9864,7 +9864,7 @@
   "b4d3e3d43fd03323": "ディスク",
   "76e2fbdd0af19a6b": ["空き ", ["free"]],
   "b1f5101e4ce5006d": "T3 Code がデータとワークツリーを保存している場所",
-  "8ab1235557b08956": "表示する項目を選択",
+  "db60450b1e45f4ff": "表示する項目を選択",
   "f3e7ef7251a8e6f4": "入力欄に追加しました",
   "14f9582ca9470f21": "タスクは入力欄にあります。内容を確認してから送信してください。",
   "3ea879ebf405b05e": [
@@ -21757,7 +21757,6 @@
   "33de21d04355f84f": "親チャットへのメッセージをキューに追加しました。",
   "aaaa697a984e8c21": "Message accepted.",
   "cf7e92bc9c4a636a": "Otis could not confirm delivery. You can retry this message.",
-  "3c1b66a2c683daa3": "Send",
   "f55ce9a278972257": "Otis did not return a transcript.",
   "d223be0e75a6b96b": "Otis did not return the earlier messages.",
   "7e74202c4b84a7a3": "Load earlier messages",
@@ -21976,5 +21975,23 @@
   "9a83839455435b71": "Could not complete the sidebar action",
   "a38b969e28f58ca9": "Cost by account",
   "bde251dfc6333d7f": "Unlabeled",
-  "1d020c7ea679f4b1": "Tokens by account"
+  "1d020c7ea679f4b1": "Tokens by account",
+  "3b275592b5f0300a": "詳細はありません",
+  "197b9350825945cc": [
+    "ツール呼び出し ",
+    [
+      "count"
+    ],
+    " 件"
+  ],
+  "72a9a0a9a0fd6cba": "過去の失敗 1 件",
+  "8a99a41e6a357b5c": [
+    "過去の失敗 ",
+    [
+      "count"
+    ],
+    " 件"
+  ],
+  "d374527ff2e7434d": "過去の失敗を非表示にする",
+  "7bb820f21aa868ab": "一部の過去の失敗を非表示にできませんでした。もう一度お試しください。"
 }

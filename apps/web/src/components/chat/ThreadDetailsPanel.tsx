@@ -17,7 +17,7 @@ import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
 import GitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl, { type ProjectScriptActionResult } from "../ProjectScriptsControl";
-import { T } from "gt-react";
+import { useGT } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
@@ -102,6 +102,9 @@ interface ThreadDetailsPanelProps extends Pick<
 }
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+  const gt = useGT();
+  const emptyDetails = gt`No details available`;
+  const chooseDetails = gt`Choose what to show`;
   const hideCoding = useAgentInterface();
   const visible = useClientSettings((settings) =>
     resolveThreadDetailsVisibility(settings, hideCoding),
@@ -338,6 +341,11 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                   variant="ghost"
                   part="row"
                   panel
+                  aria-label={chooseDetails}
+                  aria-description={emptyDetails}
+                  aria-haspopup="menu"
+                  aria-expanded={menuPosition !== null}
+                  title={chooseDetails}
                   onClick={(event) => {
                     const rect = event.currentTarget.getBoundingClientRect();
                     setMenuPosition({ x: rect.left, y: rect.bottom });
@@ -345,7 +353,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 >
                   <SlidersHorizontalIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
                   <span className={cn("ml-0.5", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
-                    <T>Choose what to show</T>
+                    {emptyDetails}
                   </span>
                 </ThreadDetailsControl>
               </div>

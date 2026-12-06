@@ -10480,7 +10480,7 @@
   "b4d3e3d43fd03323": "Festplatte",
   "76e2fbdd0af19a6b": [["free"], " frei"],
   "b1f5101e4ce5006d": "Wo T3 Code seine Daten und Worktrees speichert",
-  "8ab1235557b08956": "Wähle, was angezeigt wird",
+  "db60450b1e45f4ff": "Wähle, was angezeigt wird",
   "f3e7ef7251a8e6f4": "Zum Eingabefeld hinzugefügt",
   "14f9582ca9470f21": "Die Aufgabe steht im Eingabefeld. Lies sie durch und sende sie dann.",
   "3ea879ebf405b05e": [
@@ -22833,7 +22833,6 @@
   "33de21d04355f84f": "Die Nachricht an den übergeordneten Chat wurde eingereiht.",
   "aaaa697a984e8c21": "Message accepted.",
   "cf7e92bc9c4a636a": "Otis could not confirm delivery. You can retry this message.",
-  "3c1b66a2c683daa3": "Send",
   "f55ce9a278972257": "Otis did not return a transcript.",
   "d223be0e75a6b96b": "Otis did not return the earlier messages.",
   "7e74202c4b84a7a3": "Load earlier messages",
@@ -23067,5 +23066,21 @@
   "9a83839455435b71": "Could not complete the sidebar action",
   "a38b969e28f58ca9": "Cost by account",
   "bde251dfc6333d7f": "Unlabeled",
-  "1d020c7ea679f4b1": "Tokens by account"
+  "1d020c7ea679f4b1": "Tokens by account",
+  "3b275592b5f0300a": "Keine Details verfügbar",
+  "197b9350825945cc": [
+    [
+      "count"
+    ],
+    " Werkzeugaufrufe"
+  ],
+  "72a9a0a9a0fd6cba": "1 älterer Fehler",
+  "8a99a41e6a357b5c": [
+    [
+      "count"
+    ],
+    " ältere Fehler"
+  ],
+  "d374527ff2e7434d": "Ältere Fehler ausblenden",
+  "7bb820f21aa868ab": "Otis konnte nicht alle älteren Fehler ausblenden. Versuche es erneut."
 }
