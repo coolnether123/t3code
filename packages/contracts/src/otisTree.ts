@@ -35,11 +35,13 @@ export const OtisNode = S.Struct({
   tokensReason: S.NullOr(S.Literals(["still-running", "provider-does-not-report"])),
   costUsd: S.NullOr(S.Finite),
   costSource: S.Literals(["provider", "priced", "unpriced", "api-equivalent-t3"]),
+  apiUsage: S.optionalKey(S.Struct({ records: count })),
   sub: S.Struct({
     nodes: count,
     running: count,
     waiting: count,
     failedUnseen: count,
+    failed: S.optionalKey(count),
     done: S.optionalKey(count),
     queued: S.optionalKey(count),
     tokens: count,

@@ -143,6 +143,12 @@ it("opens a managed worker directly and replies in its live transcript", async (
     .element(page.getByRole("textbox", { name: "Message this worker" }))
     .not.toBeInTheDocument();
   await expect.element(page.getByText(unassigned.title)).not.toBeInTheDocument();
+  const workers = page.getByRole("button", { name: "Otis workers", exact: true });
+  await expect.element(workers).toHaveAttribute("aria-expanded", "false");
+  await workers.click();
+  await expect.element(page.getByRole("button", { name: unassigned.title })).toBeVisible();
+  await workers.click();
+  await expect.element(page.getByText(unassigned.title)).not.toBeInTheDocument();
   await page.getByRole("button", { name: /Other chats/ }).click();
   await page.getByRole("button", { name: unassigned.title }).click();
   await expect.element(page.getByRole("heading", { name: unassigned.title })).toBeVisible();

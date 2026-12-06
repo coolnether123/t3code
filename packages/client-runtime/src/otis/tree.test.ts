@@ -1,14 +1,18 @@
 import { describe, expect, it } from "@effect/vitest";
-import type { OtisNode } from "@t3tools/contracts";
+import { OtisNode } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import {
   applyFleetEvent,
   applyTreeBatch,
   flattenFleet,
   fleetNeedsYou,
+  fleetParentCost,
   fleetRowLabels,
   groupSidebarWorkers,
   offlineFleet,
 } from "./tree.ts";
+
+const decodeOtisNode = Schema.decodeUnknownSync(OtisNode);
 
 const lane: OtisNode = {
   id: "parent",
@@ -45,6 +49,43 @@ const lane: OtisNode = {
   tailSeq: 0,
 };
 describe("fleet rows", () => {
+  it("keeps usage records without tokens and historical failures on the wire", () => {
+    const decoded = decodeOtisNode({
+      ...lane,
+      tokens: { in: 0, out: 0, cached: 0, total: 0 },
+      apiUsage: { records: 1, pricedRecords: 0, costUsd: null },
+      sub: { ...lane.sub, failed: 9 },
+    });
+    expect(fleetParentCost(decoded)).toEqual({ kind: "unpriced" });
+    expect(decoded.sub.failed).toBe(9);
+  });
+
+  it.each([
+    ["positive tokens", {}, { kind: "unpriced" }],
+    [
+      "zero measured tokens",
+      { tokens: { in: 0, out: 0, cached: 0, total: 0 } },
+      { kind: "no-usage" },
+    ],
+    ["missing tokens", { tokens: null }, { kind: "unknown" }],
+    [
+      "priced zero",
+      { costSource: "api-equivalent-t3", costUsd: 0 },
+      { kind: "api-equivalent-t3", usd: 0 },
+    ],
+    [
+      "provider period unknown",
+      { costSource: "provider", costUsd: 4 },
+      { kind: "provider", usd: 4 },
+    ],
+    ["model-rate period unknown", { costSource: "priced", costUsd: 4 }, { kind: "priced", usd: 4 }],
+  ] satisfies [string, Partial<OtisNode>, ReturnType<typeof fleetParentCost>][])(
+    "classifies parent cost with %s",
+    (_label, fields, expected) => {
+      expect(fleetParentCost({ ...lane, ...fields })).toEqual(expected);
+    },
+  );
+
   it("attaches worker chats to their parent or lane and keeps unassigned chats out of the tree", () => {
     const root = { ...lane, id: "lane:work" };
     const child: OtisNode = { ...lane, id: "child", kind: "run", parent: root.id };

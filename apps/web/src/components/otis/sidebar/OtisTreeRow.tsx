@@ -8,7 +8,14 @@ import { useRelativeTimeState } from "~/hooks/useRelativeTimeState";
 import { useOtisRowMenu } from "./useOtisRowMenu";
 import { runFleetAction } from "./fleetData";
 import { usePrimaryEnvironmentId } from "~/state/environments";
-import { memo, useRef, useState } from "react";
+import { memo, useId, useRef, useState } from "react";
+
+import {
+  OtisParentDetails,
+  OtisParentMeta,
+  OtisParentStatus,
+  OtisParentTurnDot,
+} from "./OtisParentMeta";
 
 interface Props extends ReturnType<typeof fleetRowLabels> {
   node: OtisNode;
@@ -54,16 +61,6 @@ function StateMark({ node, label }: { node: OtisNode; label: string }) {
   );
 }
 
-export function NeedsYouPill({ node }: { node: OtisNode }) {
-  const gt = useGT();
-  const count = node.waiting + node.sub.waiting;
-  return count > 0 ? (
-    <span className="ml-auto shrink-0 rounded-full bg-warning-surface px-2 text-xs font-semibold text-warning-foreground">
-      {gt("{count} needs you", { count })}
-    </span>
-  ) : null;
-}
-
 export function OtisRowMeta({
   node,
   labels,
@@ -72,39 +69,23 @@ export function OtisRowMeta({
   labels: ReturnType<typeof fleetRowLabels>;
 }) {
   const gt = useGT();
-  const lane = node.kind === "lane";
-  const counts = [
-    node.sub.running && gt("{count} running", { count: node.sub.running }),
-    node.sub.queued && gt("{count} queued", { count: node.sub.queued }),
-    node.sub.failedUnseen && gt("{count} failed", { count: node.sub.failedUnseen }),
-    node.sub.done && gt("{count} done", { count: node.sub.done }),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const age = useRelativeTimeState(lane ? null : (node.endedAt ?? node.startedAt));
+  const age = useRelativeTimeState(node.kind === "lane" ? null : (node.endedAt ?? node.startedAt));
+  if (node.kind === "lane") return <OtisParentMeta node={node} model={labels.model} />;
   const elapsed = age.status === "relative" ? (node.endedAt ? age.label : age.value) : null;
   const detail = [
     labels.model,
-    lane
-      ? counts || labels.state || gt("Idle")
-      : node.waiting
-        ? gt("Needs you")
-        : labels.state || gt("Idle"),
+    node.waiting ? gt("Needs you") : labels.state || gt("Idle"),
     elapsed,
   ]
     .filter(Boolean)
     .join(" · ");
+
   const cost =
     node.costSource !== "api-equivalent-t3" || node.costUsd == null
       ? // oxlint-disable-next-line t3code/no-em-dash-copy -- Specified missing-value glyph in the cost column.
         "—"
       : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(node.costUsd);
-  const metrics = [
-    cost,
-    node.tokens && (lane ? gt("{tokens} today", { tokens: labels.tokens }) : labels.tokens),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const metrics = [cost, node.tokens && labels.tokens].filter(Boolean).join(" · ");
   return (
     <span className="flex items-baseline justify-between gap-1 text-xs text-muted-foreground">
       <span className="min-w-0 flex-1">{detail}</span>
@@ -131,12 +112,13 @@ export const OtisTreeRow = memo(function OtisTreeRow({
 }: Props) {
   const gt = useGT();
   const lane = node.kind === "lane";
+  const detailsId = useId();
   const branch = !node.settled && (node.sub.nodes > 0 || childCount > 0);
   const environmentId = usePrimaryEnvironmentId();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const attempt = useRef<{ type: "seen" | "retry"; id: string } | null>(null);
-  const title = question || labels.title;
+  const title = lane ? labels.title : question || labels.title;
   const failedAt = node.state === "failed" ? (node.endedAt ?? node.observedAt) : null;
   const failureAge = useRelativeTimeState(failedAt);
   const retryWindowMs = 24 * 60 * 60 * 1000;
@@ -159,21 +141,35 @@ export const OtisTreeRow = memo(function OtisTreeRow({
       await runFleetAction(environmentId, { type, nodeId: node.id, requestId: attempt.current.id });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : gt("Otis could not confirm the action."));
-    } finally {
-      setSending(false);
     }
+    setSending(false);
   }
   const menu = useOtisRowMenu({ node, environmentId, onOpen, canRetry, onWorkerAction: runAction });
   const action = node.chat ? () => onOpen(node) : branch ? () => onExpand(node.id) : undefined;
   const name = (
     <>
-      <span className="flex min-w-0 items-center gap-1.5">
-        {!lane && <StateMark node={node} label={labels.state} />}
-        <FleetTitle
-          title={title}
-          detail={[labels.model, labels.state].filter(Boolean).join(" \u00b7 ")}
-        />
-        {lane && <NeedsYouPill node={node} />}
+      <span
+        className={`flex min-w-0 items-center ${lane ? "min-h-6 flex-wrap gap-1 pe-7 any-pointer-coarse:min-h-11 any-pointer-coarse:pe-12" : "gap-1.5"}`}
+      >
+        {lane ? (
+          <>
+            <span className="flex min-w-0 max-w-full items-center gap-1">
+              <OtisParentTurnDot node={node} />
+              <span data-otis-parent-title="" className="min-w-0 truncate font-medium">
+                {title}
+              </span>
+            </span>
+            <OtisParentStatus node={node} />
+          </>
+        ) : (
+          <>
+            <StateMark node={node} label={labels.state} />
+            <FleetTitle
+              title={title}
+              detail={[labels.model, labels.state].filter(Boolean).join(" · ")}
+            />
+          </>
+        )}
       </span>
       <OtisRowMeta node={node} labels={labels} />
     </>
@@ -184,7 +180,7 @@ export const OtisTreeRow = memo(function OtisTreeRow({
       <div
         {...menu}
         data-fleet-row=""
-        className={`flex min-w-0 items-center gap-1 rounded-md px-2 min-h-11 select-none [-webkit-touch-callout:none]`}
+        className={`relative flex min-w-0 items-center gap-1 rounded-md px-2 min-h-11 select-none [-webkit-touch-callout:none] ${lane ? "py-1" : ""}`}
         style={{ paddingInlineStart: 8 + (narrow ? 0 : Math.min(depth, 4) * 12) }}
       >
         {branch ? (
@@ -202,23 +198,35 @@ export const OtisTreeRow = memo(function OtisTreeRow({
             <Chevron size={14} />
           </button>
         ) : (
-          <span className="w-6 shrink-0" aria-hidden="true" />
+          !lane && <span className="w-6 shrink-0" aria-hidden="true" />
         )}
         {action ? (
           <button
             data-fleet-action=""
             className="flex min-w-0 flex-1 self-stretch items-center gap-1 text-left"
             aria-haspopup="menu"
+            aria-describedby={lane ? detailsId : undefined}
             onClick={action}
           >
             <span className="min-w-0 flex-1">{name}</span>
           </button>
         ) : (
           <div
-            tabIndex={0}
+            tabIndex={lane ? undefined : 0}
             className="min-w-0 flex-1 focus-visible:outline-2 focus-visible:outline-ring"
           >
             {name}
+          </div>
+        )}
+        {lane && (
+          <div className="absolute end-2 top-1">
+            <OtisParentDetails
+              node={node}
+              labels={labels}
+              title={title}
+              question={question}
+              descriptionId={action ? detailsId : undefined}
+            />
           </div>
         )}
         {branch && !expanded && !lane && childCount > 0 && (
