@@ -469,7 +469,8 @@ function Invoke-ProjectCommand {
         [Parameter(Mandatory)][string]$Label,
         [Parameter(Mandatory)][string[]]$Arguments,
         [Parameter(Mandatory)][string]$LogPath,
-        [Parameter()][string]$WorkingDirectory
+        [Parameter()][string]$WorkingDirectory,
+        [Parameter()][string]$Executable
     )
     if ($singleThreadedTypecheck -and $Label.EndsWith(' typecheck')) { $Arguments += '--singleThreaded' }
     Write-Host "  RUN $Label"
@@ -507,7 +508,12 @@ function Invoke-ProjectCommand {
             # use the native exit code for this one boundary, then restore the
             # launcher's fail-closed preference.
             $ErrorActionPreference = "Continue"
-            & $nodePath $vpCliPath @Arguments 1>> $LogPath 2>&1
+            if ($Executable) {
+                & $Executable @Arguments 1>> $LogPath 2>&1
+            }
+            else {
+                & $nodePath $vpCliPath @Arguments 1>> $LogPath 2>&1
+            }
             $projectCommandExitCode = $LASTEXITCODE
         }
         finally {
@@ -535,13 +541,20 @@ function Invoke-ProjectCommand {
 
 
 function Invoke-T3PreparedBuild {
+    param([string]$FrozenInstallPnpm)
     Write-Phase "dependencies"
     if ($dependencyNeedsInstall) {
         # Install the exact source lockfile without resolving or rewriting versions.
         $oldNpmConfigLockfile = $env:npm_config_lockfile
         try {
             $env:npm_config_lockfile = "true"
-            Invoke-ProjectCommand "vp i --frozen-lockfile" @("i", "--frozen-lockfile") $commandLogPath
+            if ($FrozenInstallPnpm) {
+                # Use the caller's pinned pnpm for Windows imports, including its explicit import mode.
+                Invoke-ProjectCommand "pnpm install --frozen-lockfile" @("install", "--frozen-lockfile") $commandLogPath -Executable $FrozenInstallPnpm
+            }
+            else {
+                Invoke-ProjectCommand "vp i --frozen-lockfile" @("i", "--frozen-lockfile") $commandLogPath
+            }
         }
         finally {
             if ($null -eq $oldNpmConfigLockfile) {

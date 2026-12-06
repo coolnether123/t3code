@@ -58,16 +58,18 @@ $deployCommitBefore = $sha
 $pruneArtifactRoot = $ArtifactRoot
 $commandLogPath = Join-Path $ArtifactRoot "prepare-$sha.log"
 $previousPath = $env:Path
+$frozenInstallPnpm = ''
 try {
     if ($PnpmBin) {
-        if (-not (Test-Path -LiteralPath (Join-Path $PnpmBin 'pnpm.cmd') -PathType Leaf)) {
+        $frozenInstallPnpm = Join-Path $PnpmBin 'pnpm.cmd'
+        if (-not (Test-Path -LiteralPath $frozenInstallPnpm -PathType Leaf)) {
             throw 'The requested pnpm shim is missing.'
         }
         $env:Path = "$PnpmBin;$previousPath"
     }
     [void](Invoke-GitText $Repository @('-c', 'core.longpaths=true', 'worktree', 'add', '--detach', $sourceRoot, $sha))
     [void](Sync-TrackedSourceFiles $sourceRoot $deployRoot)
-    Invoke-T3PreparedBuild
+    Invoke-T3PreparedBuild -FrozenInstallPnpm $frozenInstallPnpm
     foreach ($relative in @('apps/server/dist/bin.mjs', 'apps/server/dist/client/index.html', 'apps/web/dist/index.html')) {
         if (-not (Test-Path -LiteralPath (Join-Path $deployRoot $relative) -PathType Leaf)) {
             throw "Release is missing required artifact: $relative"
