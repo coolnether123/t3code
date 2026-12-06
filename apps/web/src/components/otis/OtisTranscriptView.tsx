@@ -13,6 +13,8 @@ import { isElectron } from "~/env";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import ChatMarkdown from "../ChatMarkdown";
+import { ComposerPrimaryActions } from "../chat/ComposerPrimaryActions";
+import { ComposerSurface } from "../chat/ComposerSurface";
 import { MESSAGE_HEADING_LEVEL } from "../chat/TimelineRowParts";
 import { WorkLogButton, WorkLogList, WorkLogRow } from "../chat/WorkLog";
 import { Button } from "../ui/button";
@@ -146,28 +148,47 @@ function TranscriptReply({
   }
 
   return (
-    <form className="shrink-0 border-t" onSubmit={(event) => void send(event)}>
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 py-3 sm:px-6">
-        <div className="flex items-end gap-2">
-          <textarea
-            aria-label={gt`Message`}
-            className="min-w-0 flex-1 resize-y rounded-md border bg-background px-3 py-2 text-sm"
-            disabled={sending}
-            maxLength={8192}
-            rows={2}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-          <Button type="submit" disabled={sending || !draft.trim()}>
-            {gt`Send`}
-          </Button>
-        </div>
+    <form
+      className="chat-composer-lane flex shrink-0 flex-col gap-1 pt-1.5 pb-4 sm:pt-2 sm:pb-5"
+      onSubmit={(event) => void send(event)}
+    >
+      <ComposerSurface.Shell>
+        <ComposerSurface.Host>
+          <div className="px-4 pt-3.5 pb-2 sm:pt-4">
+            <textarea
+              aria-label={gt`Message`}
+              placeholder={gt`Message`}
+              className="block max-h-[30dvh] w-full resize-none bg-transparent text-base outline-none sm:text-sm"
+              disabled={sending}
+              maxLength={8192}
+              rows={2}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+          </div>
+          <div className="flex items-center justify-end px-2 pb-2">
+            <ComposerPrimaryActions
+              compact={false}
+              canOperateThread
+              pendingAction={null}
+              isRunning={false}
+              canInterrupt={false}
+              isSendBusy={sending}
+              sendDisabledReason={null}
+              isEnvironmentUnavailable={false}
+              isPreparingWorktree={false}
+              hasSendableContent={Boolean(draft.trim())}
+              onPreviousPendingQuestion={() => {}}
+              onInterrupt={() => {}}
+            />
+          </div>
+        </ComposerSurface.Host>
         {result && (
-          <p role="status" className="text-xs text-muted-foreground">
+          <p role="status" className="px-4 pt-1 text-xs text-muted-foreground">
             {result}
           </p>
         )}
-      </div>
+      </ComposerSurface.Shell>
     </form>
   );
 }
