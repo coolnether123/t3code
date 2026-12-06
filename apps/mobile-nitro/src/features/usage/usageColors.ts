@@ -6,6 +6,9 @@ import { useTheme } from "../../ui/theme.ts";
 export function useProviderColors(): Record<UsageProviderKind, string> {
   const dark = useTheme().appearance === "dark";
   return {
+    gemini: "#4e8cff",
+    chatgpt: "#10a37f",
+    aistudio: "#f9ab00",
     claude: "#d97757",
     codex: dark ? "#e6e6e6" : "#3c3c43",
     grok: dark ? "#a1a1aa" : "#52525b",

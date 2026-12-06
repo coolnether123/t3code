@@ -432,6 +432,8 @@ export interface AtomQueryOptions extends AtomCommandOptions {
    * verification flows where a cached failure must not satisfy a retry.
    */
   readonly refresh?: boolean;
+  /** Bound a refresh so a disconnected environment cannot leave callers pending. */
+  readonly timeoutMs?: number;
 }
 
 /**
@@ -467,7 +469,17 @@ export function executeAtomQuery<A, E>(
   options: AtomQueryOptions = {},
   reporter: AtomCommandReporter = console,
 ): Promise<AtomCommandResult<A, E>> {
-  return settleAtEdge(awaitAtomResult(registry, atom, options), options, reporter);
+  const query = awaitAtomResult(registry, atom, options);
+  const bounded =
+    options.timeoutMs === undefined
+      ? query
+      : query.pipe(
+          Effect.timeoutOrElse({
+            duration: options.timeoutMs,
+            orElse: () => Effect.die(new Error("Query refresh timed out.")),
+          }),
+        );
+  return settleAtEdge(bounded, options, reporter);
 }
 
 /** Runs an effect on the calling fiber with the services of an atom runtime. */

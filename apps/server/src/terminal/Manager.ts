@@ -1997,6 +1997,7 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
   readonly deriveProviderInstanceConfigMap: typeof deriveProviderInstanceConfigMap;
   readonly serverSettings: ServerSettings.ServerSettingsService["Service"];
   readonly path: Path.Path;
+  readonly baseDir?: string;
   readonly rawProviderInstanceId: string;
   readonly env: Record<string, string> | undefined;
 }) {
@@ -2074,6 +2075,7 @@ export const make = Effect.fn("TerminalManager.make")(function* (
       path,
       rawProviderInstanceId,
       env,
+      baseDir,
     }),
   );
   return yield* makeWithOptions({

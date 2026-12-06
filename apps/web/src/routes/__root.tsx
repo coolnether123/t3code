@@ -62,6 +62,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../state/server";
 import { readProject } from "../state/entities";
 
+import { BirthdayCelebration } from "../components/BirthdayCelebration";
 import { getDesktopSnapShotBridge } from "../lib/desktopSnapShot";
 import { isChunkLoadError } from "../lib/chunkReloadGuard";
 import { shouldResumeSnapShotSetupOnStartup } from "../lib/snapShotSetupResume";
@@ -234,7 +235,7 @@ function RootRouteBranch() {
       {isWelcome ? (
         <>
           {appHosts}
-          {appShell}
+          <BirthdayCelebration>{appShell}</BirthdayCelebration>
         </>
       ) : (
         <FirstRunGate
@@ -245,7 +246,7 @@ function RootRouteBranch() {
           {primaryEnvironmentAuthenticated ? (
             <EventRouter skipInitialBootstrapNavigation={returningFromWelcome} />
           ) : null}
-          {appShell}
+          <BirthdayCelebration>{appShell}</BirthdayCelebration>
         </FirstRunGate>
       )}
       {/* Above both shells and the router, so drafts survive navigation, including to /welcome. */}

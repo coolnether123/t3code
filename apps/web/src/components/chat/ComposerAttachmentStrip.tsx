@@ -15,6 +15,7 @@ import {
   ImageIcon,
   PaperclipIcon,
   PlayIcon,
+  PlusIcon,
   XIcon,
 } from "lucide-react";
 import { type ComponentProps, type Ref, useLayoutEffect, useRef } from "react";
@@ -773,14 +774,16 @@ export function ComposerAttachInput({
 export function ComposerAttachButton({
   onOpenPicker,
   onPickFolder,
+  otis = false,
 }: {
+  readonly otis?: boolean;
   readonly onOpenPicker: () => void;
   /** Present when a folder can be attached; the button then opens a Files / Folder menu. */
   readonly onPickFolder?: (() => void) | undefined;
 }) {
   const gt = useGT();
   // The clip's weight sits in its upper loop; 1px down reads as centered on the row.
-  const icon = <PaperclipIcon className="translate-y-px" />;
+  const icon = otis ? <PlusIcon /> : <PaperclipIcon className="translate-y-px" />;
   if (onPickFolder === undefined) {
     return (
       <SharedTooltipTrigger

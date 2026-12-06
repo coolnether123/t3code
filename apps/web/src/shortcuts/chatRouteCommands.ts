@@ -31,6 +31,7 @@ import { readEnvironmentScope } from "../state/session";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
+import { resolveSidebarEnvironmentScope } from "../hooks/useSidebarEnvironmentScope";
 import { useUiStateStore } from "../uiStateStore";
 import { type CommandHandler, registerCommands } from "./dispatcher";
 
@@ -73,6 +74,18 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
       ? selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, threadRef) === "preview"
       : false;
   };
+  const readSelectedEnvironmentId = () =>
+    resolveSidebarEnvironmentScope(
+      useUiStateStore.getState().sidebarEnvironmentScopeId,
+      appAtomRegistry.get(primaryEnvironmentIdAtom),
+      [...appAtomRegistry.get(environmentPresentations.presentationsAtom).keys()],
+    );
+  const readScopedProjects = () => {
+    const selected = readSelectedEnvironmentId();
+    return readProjects().filter(
+      (project) => selected === null || project.environmentId === selected,
+    );
+  };
   const readThreadContext = () => {
     const lastUsedProjectKey = readLastUsedProjectKey();
     const target = readRouteTarget();
@@ -87,19 +100,20 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
       activeDraftThread,
       activeThread: activeThread ?? undefined,
       defaultProjectRef: resolveDefaultProjectRef(
-        readProjects(),
+        readScopedProjects(),
         useUiStateStore.getState().projectOrder,
         lastUsedProjectKey,
         appAtomRegistry.get(defaultProjectFallbackReadyAtom(lastUsedProjectKey)),
         selectProjectGroupingSettings(getClientSettings()),
       ),
       handleNewThread,
+      selectedEnvironmentId: readSelectedEnvironmentId(),
     };
   };
   // Grouped like the sidebar, so the shortcut and the New thread button agree.
   const readProjectGroups = () =>
     buildSidebarProjectSnapshots({
-      projects: readProjects(),
+      projects: readScopedProjects(),
       groupScratchProjects: true,
       settings: selectProjectGroupingSettings(getClientSettings()),
       primaryEnvironmentId: appAtomRegistry.get(primaryEnvironmentIdAtom),

@@ -1,3 +1,6 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
+import * as ServerConfig from "../config.ts";
 import {
   AuthSessionId,
   type AuthEnvironmentScope,
@@ -55,7 +58,9 @@ import * as ServerSettings from "../serverSettings.ts";
 
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
+import { DocumentText } from "../provider/DocumentText.ts";
 import * as OrchestrationHttp from "./http.ts";
+import * as VoiceThreadService from "../speech/VoiceThreadService.ts";
 import { OrchestratorProjectionError } from "./Orchestrator.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -148,6 +153,7 @@ const rolledBackRun = Schema.decodeSync(OrchestrationV2Run)({
 const serveOrchestrationHttp = (
   allowed: () => boolean,
   getThreadSnapshot?: ThreadManagementService.ThreadManagementServiceShape["getThreadSnapshot"],
+  voice = false,
 ) =>
   Effect.gen(function* () {
     const runtime = ProviderReplayHarness.layerWithRegistry(
@@ -181,6 +187,29 @@ const serveOrchestrationHttp = (
     });
     const routes = HttpApiBuilder.layer(TranscriptTestApi).pipe(
       Layer.provide(OrchestrationHttp.layer),
+      Layer.provide(Layer.mock(DocumentText)({})),
+      Layer.provide(
+        voice
+          ? Layer.mock(VoiceThreadService.VoiceThreadService)({
+              openCalls: () =>
+                Effect.succeed({
+                  coverage: "complete" as const,
+                  count: 1,
+                  openCalls: [{ callId: "synthetic-call", threadId: "otis-main" }],
+                  activeSessions: [{ threadId: ThreadId.make("otis-main"), status: "running" }],
+                  observedAt: DateTime.formatIso(now),
+                }),
+            })
+          : Layer.empty,
+      ),
+      Layer.provide(
+        Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+          enqueueCommand: (effect) => effect,
+        }),
+      ),
+      Layer.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-orchestration-http-test-" }),
+      ),
       Layer.provide(
         Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(environmentId),
@@ -213,7 +242,7 @@ const serveOrchestrationHttp = (
       Layer.provide(Layer.mock(ProjectEnrichmentService)({})),
       Layer.provide(HttpPlatform.layer),
       Layer.provide(Etag.layerWeak),
-      Layer.provide(NodeServices.layer),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
     const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
     yield* Effect.addFinalizer(() => Effect.promise(dispose));
@@ -374,8 +403,49 @@ it.effect("exports full history with size, scope, and missing-thread checks", ()
     ).toHaveLength(199);
 
     expect((yield* read(ThreadId.make("missing"))).status).toBe(404);
+    const readShell = (id: ThreadId) =>
+      Effect.promise(() =>
+        handler(
+          new Request(`http://localhost/api/orchestration/threads/${id}/shell`, {
+            headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+          }),
+        ),
+      );
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("archive-source"),
+          type: "thread.archived",
+          threadId: thread.id,
+          occurredAt: now,
+          payload: { ...thread, archivedAt: now },
+        },
+      ],
+    });
+    const archivedShell = yield* readShell(thread.id);
+    expect(archivedShell.status).toBe(200);
+    expect(yield* Effect.promise(() => archivedShell.json())).toMatchObject({
+      id: thread.id,
+      archivedAt: DateTime.formatIso(now),
+      itemCount: 199,
+    });
+    expect((yield* readShell(ThreadId.make("missing"))).status).toBe(404);
     allowed = false;
     expect((yield* read(thread.id)).status).toBe(403);
+    expect((yield* readShell(thread.id)).status).toBe(403);
+    allowed = true;
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("delete-source"),
+          type: "thread.deleted",
+          threadId: thread.id,
+          occurredAt: now,
+          payload: { ...thread, archivedAt: now, deletedAt: now },
+        },
+      ],
+    });
+    expect((yield* readShell(thread.id)).status).toBe(404);
   }),
 );
 
@@ -456,10 +526,10 @@ it.effect("streams the full snapshot with the endpoint's errors", () =>
 
 it.effect("leaves older settled threads out of the HTTP shell only when asked", () =>
   Effect.gen(function* () {
-    const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+    const { eventSink, handler } = yield* serveOrchestrationHttp(() => true, undefined, true);
     yield* eventSink.write({
       events: Array.from({ length: 26 }, (_, index) => {
-        const id = ThreadId.make(`settled-${index}`);
+        const id = ThreadId.make(index === 0 ? "otis-main" : `settled-${index}`);
         return {
           id: EventId.make(`create-${id}`),
           type: "thread.created" as const,
@@ -487,6 +557,7 @@ it.effect("leaves older settled threads out of the HTTP shell only when asked", 
           readonly projectIdentities?: string;
           readonly threads: ReadonlyArray<{ readonly id: string }>;
           readonly olderSettled?: { readonly counts: ReadonlyArray<unknown> };
+          readonly voice?: { readonly coverage: string; readonly count: number };
         };
       });
 
@@ -498,6 +569,16 @@ it.effect("leaves older settled threads out of the HTTP shell only when asked", 
       [thread.id, ...Array.from({ length: 25 }, (_, index) => `settled-${index + 1}`)].toSorted(),
     );
     expect(cut.olderSettled?.counts).toEqual([{ projectId: thread.projectId, count: 1 }]);
+    expect(cut.voice).toMatchObject({ coverage: "complete", count: 1 });
+    const otis = yield* Effect.promise(() =>
+      handler(
+        new Request("http://localhost/api/orchestration/threads/otis-main/shell", {
+          headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+        }),
+      ),
+    );
+    expect(otis.status).toBe(200);
+    expect(yield* Effect.promise(() => otis.json())).toMatchObject({ id: "otis-main" });
 
     // A client that holds rows the socket can replay from keeps them; any other cursor reloads.
     expect(full.projectIdentities).toBeTypeOf("string");

@@ -176,8 +176,8 @@ interface FilePreviewPanelProps {
   /** Retained descendant breadcrumb path after navigating up; see navigateFolder. */
   folderTrail: string | undefined;
   onPendingChange: (relativePath: string, pending: boolean) => void;
-  selectedFilePending: boolean;
-  workspaceMutationId: string | null;
+  selectedFilePending?: boolean;
+  workspaceMutationId?: string | null;
 }
 
 const MermaidFilePreview = lazy(() =>
@@ -1349,8 +1349,8 @@ function FilePreviewPanelContent({
   onNavigateFolder,
   folderTrail,
   onPendingChange,
-  selectedFilePending,
-  workspaceMutationId,
+  selectedFilePending = false,
+  workspaceMutationId = null,
 }: FilePreviewPanelProps) {
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;

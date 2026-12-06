@@ -3190,6 +3190,7 @@ const make = Effect.gen(function* () {
           // Electron resizes no hidden guest it does not paint; a pending capture makes the desktop paint it.
           let waiting = true;
           void (async () => {
+            // oxlint-disable-next-line no-unmodified-loop-condition -- The resize waiter clears waiting in its finally block.
             while (waiting && !tab.closing) {
               await tab.cdp.send("Page.captureScreenshot", DESKTOP_PAINT_CAPTURE);
             }

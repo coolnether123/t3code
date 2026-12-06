@@ -60,7 +60,7 @@ function valueFor(
   return metric === "tokens" ? entry.totalTokens : entry.costUsd;
 }
 
-function buildPeriodColumns(
+export function buildPeriodColumns(
   periods: readonly string[],
   byPeriod: ReadonlyMap<string, DailyTotals | HourlyTotals>,
   metric: UsageChartMetric,
@@ -198,7 +198,7 @@ function valueToY(value: number, max: number) {
   return max === 0 ? VIEW_HEIGHT : VIEW_HEIGHT - (value / max) * (VIEW_HEIGHT - PLOT_TOP);
 }
 
-function buildChart(
+export function buildChart(
   periods: readonly string[],
   byPeriod: ReadonlyMap<string, DailyTotals | HourlyTotals>,
   metric: UsageChartMetric,
@@ -246,6 +246,7 @@ function UsageChartTooltip({
   readonly loadingProviders: ReadonlySet<UsageProviderKind>;
   readonly format: (value: number) => string;
 }) {
+  const m = useMessages();
   const partial = providers.some((provider) => loadingProviders.has(provider));
   return (
     <div
@@ -264,10 +265,10 @@ function UsageChartTooltip({
             <span className="flex items-center gap-1.5 text-muted-foreground">
               <ProviderInstanceIcon
                 driverKind={driverKind}
-                displayName={providerLabel}
+                displayName={m(providerLabel)}
                 iconClassName="size-3"
               />
-              {providerLabel}
+              {m(providerLabel)}
             </span>
             <span
               className={cn(
@@ -560,7 +561,7 @@ export function UsageProviderChart({
               <th scope="col">{resolution === "hour" ? gt`Hour` : gt`Day`}</th>
               {providers.map((provider) => (
                 <th key={provider} scope="col">
-                  {PROVIDER_PRESENTATION[provider].label}
+                  {m(PROVIDER_PRESENTATION[provider].label)}
                 </th>
               ))}
               {providers.length > 1 ? (

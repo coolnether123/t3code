@@ -1,3 +1,7 @@
+import { useAgentInterface } from "~/hooks/useAgentInterface";
+import { OTIS_THREAD_ID } from "@t3tools/contracts";
+import { OtisChromeHost } from "./otis/OtisChromeHost";
+import "./otis/otis.css";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
@@ -91,6 +95,7 @@ import {
   type EnvironmentId,
   type MessageId,
   type ModelSelection,
+  type CallOptions,
   type PreviewAnnotationPayload,
   ProviderInstanceId,
   type ServerProvider,
@@ -406,6 +411,7 @@ import {
 } from "./chat/draftHeroTransition";
 import {
   buildLocalDraftThread,
+  buildVoiceThreadCreateInput,
   deriveCommittedServerUserMessageIds,
   deriveTimelineWorking,
   dismissBranchMismatchForSession,
@@ -564,6 +570,7 @@ function createPromptHistoryReader(input: {
 }
 
 export default function ChatView(props: ChatViewProps) {
+  const [otisHost, setOtisHost] = useState<HTMLDivElement | null>(null);
   const gt = useGT();
   const messages = useMessages();
   const {
@@ -591,6 +598,7 @@ export default function ChatView(props: ChatViewProps) {
       currentRouteThreadKeyRef.current = null;
     };
   }, [routeThreadKey]);
+  const createThread = useOrchestrationCommand(threadEnvironment.create, { reportFailure: false });
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -733,6 +741,7 @@ export default function ChatView(props: ChatViewProps) {
     return ids;
   })();
   const settings = useEnvironmentSettings(environmentId);
+  const hideCoding = useAgentInterface();
   const clientSettingsHydrated = useClientSettingsHydrated();
   const timestampFormat = settings.timestampFormat;
   const navigate = useNavigate();
@@ -1975,13 +1984,15 @@ export default function ChatView(props: ChatViewProps) {
     useAtomValue(serverEnvironment.configValueAtom(openInEnvironmentId))?.availableEditors ?? [];
   const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
   const remoteOpenState = useRemoteOpenState(openInEnvironmentId);
-  const showOpenInPicker = shouldShowOpenInPicker({
-    activeProjectName: activeProject?.title,
-    activeThreadEnvironmentId: openInEnvironmentId,
-    primaryEnvironmentId: primaryEnvironment?.environmentId ?? null,
-    hostEnvironmentId,
-    remoteOpenMode: remoteOpenState.mode,
-  });
+  const showOpenInPicker =
+    !hideCoding &&
+    shouldShowOpenInPicker({
+      activeProjectName: activeProject?.title,
+      activeThreadEnvironmentId: openInEnvironmentId,
+      primaryEnvironmentId: primaryEnvironment?.environmentId ?? null,
+      hostEnvironmentId,
+      remoteOpenMode: remoteOpenState.mode,
+    });
   useOpenFavoriteEditorShortcut({
     enabled: showOpenInPicker && !backgroundThread,
     environmentId: openInEnvironmentId,
@@ -2086,6 +2097,7 @@ export default function ChatView(props: ChatViewProps) {
   const showComposerContextStrip =
     !embedded &&
     shouldShowComposerContextStrip({
+      hideCoding,
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
       hasActiveProject: activeProject !== null && !showProviderSubagentBar,
@@ -2152,6 +2164,7 @@ export default function ChatView(props: ChatViewProps) {
   const canInterruptRunningThread =
     canOperateThread && deriveCanInterruptRunningThread(activeThread !== undefined, activeRuntime);
   const onInterrupt = async () => {
+    composerRef.current?.stopVoice();
     if (
       !activeThread ||
       !readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
@@ -3280,6 +3293,24 @@ export default function ChatView(props: ChatViewProps) {
     void sendStandaloneCommand("/compact", gt`Failed to compact context.`);
   };
 
+  const ensureVoiceThread = async (options: CallOptions) => {
+    if (isServerThread) return;
+    if (!activeThread || !activeProject || options.threadId !== activeThread.id)
+      throw new Error("Choose an available project before starting a call.");
+    const result = await createThread(
+      buildVoiceThreadCreateInput({
+        thread: activeThread,
+        projectId: activeProject.id,
+        options,
+        runtimeMode,
+        interactionMode: activeThread.interactionMode,
+        branch: activeThreadBranch,
+      }),
+    );
+    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+  };
+
+  const ensureVoiceThreadStable = useStableCallback(ensureVoiceThread);
   const {
     getModelDisabledReason,
     handleRuntimeModeChangeStable,
@@ -3830,8 +3861,10 @@ export default function ChatView(props: ChatViewProps) {
   const content = (
     <div
       ref={setWorkspaceLayoutElement}
+      data-otis-screen={activeThread.id === OTIS_THREAD_ID ? "true" : undefined}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
     >
+      {activeThread.id === OTIS_THREAD_ID ? <div ref={setOtisHost} id="otis-chrome" /> : null}
       {embedded ? null : (
         <DeviceSetupDialogHost threadKey={activeThreadKey} threadRef={activeThreadRef} />
       )}
@@ -3877,6 +3910,9 @@ export default function ChatView(props: ChatViewProps) {
             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
             <ChatHeader
+              contextWindow={activeContextWindow}
+              contextProviderIsClaude={selectedProvider === "claudeAgent"}
+              onToggleThreadPanel={toggleThreadPanelStable}
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
@@ -4149,6 +4185,7 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
+                                ensureVoiceThread={ensureVoiceThreadStable}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}
@@ -4594,10 +4631,10 @@ export default function ChatView(props: ChatViewProps) {
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
-          diffAvailable={diffAvailable}
+          diffAvailable={!hideCoding && diffAvailable}
           filesAvailable={activeProject !== null}
-          pullRequestAvailable={pullRequestSurfaceAvailable}
-          pullRequestsAvailable={linkedItemsSurfaceAvailable}
+          pullRequestAvailable={!hideCoding && pullRequestSurfaceAvailable}
+          pullRequestsAvailable={!hideCoding && linkedItemsSurfaceAvailable}
           deviceAvailable={activeThreadRef !== null}
           sideChatAvailable={sideChat.available}
           sideChatDisabledReason={sideChatDisabledReason}
@@ -4630,7 +4667,7 @@ export default function ChatView(props: ChatViewProps) {
       checkpoints={serverProjection?.checkpoints}
       checkpointScopes={serverProjection?.checkpointScopes}
     >
-      {content}
+      <OtisChromeHost value={otisHost}>{content}</OtisChromeHost>
     </FileMetadataThreadProvider>
   );
 }

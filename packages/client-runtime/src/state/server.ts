@@ -2205,10 +2205,10 @@ export function createServerEnvironmentAtoms<R, E>(
         const forced = forcedFreshUsageEnvironments.delete(target.environmentId);
         const { maxStaleMs: requestedMaxStaleMs, ...baseInput } = input;
         const readBaseInput: UsageSummaryInput = forced
-          ? baseInput
+          ? { ...baseInput, refresh: true }
           : { ...baseInput, maxStaleMs: requestedMaxStaleMs ?? USAGE_MAX_STALE_MS };
         const followUpBaseInput: UsageSummaryInput = forced
-          ? { ...baseInput, awaitRefresh: true }
+          ? { ...readBaseInput, awaitRefresh: true }
           : {
               ...baseInput,
               awaitRefresh: true,
@@ -2288,6 +2288,38 @@ export function createServerEnvironmentAtoms<R, E>(
       // Reopening Add provider reuses recent results. Submitting the same search asks the
       // server again, which reuses a Registry index fetched in the last five minutes.
       staleTimeMs: 5 * 60_000,
+    }),
+    usageReport: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:usage-report",
+      tag: WS_METHODS.serverGetUsageReport,
+      staleTimeMs: 60_000,
+    }),
+    resetCheck: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:reset-check",
+      tag: WS_METHODS.serverGetResetCheck,
+      staleTimeMs: 1_000,
+    }),
+    communityCheck: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:community-check",
+      tag: WS_METHODS.serverGetCommunityCheck,
+      staleTimeMs: 1_000,
+    }),
+    startCommunityCheck: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:server:start-community-check",
+      tag: WS_METHODS.serverStartCommunityCheck,
+    }),
+    cancelCommunityCheck: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:server:cancel-community-check",
+      tag: WS_METHODS.serverCancelCommunityCheck,
+    }),
+    startResetCheck: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:start-reset-check",
+      tag: WS_METHODS.serverStartResetCheck,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    cancelResetCheck: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cancel-reset-check",
+      tag: WS_METHODS.serverCancelResetCheck,
     }),
     configProjection,
     welcome,

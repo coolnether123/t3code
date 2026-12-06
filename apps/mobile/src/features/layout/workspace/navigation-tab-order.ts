@@ -30,8 +30,9 @@ export function effectiveHiddenNavigationTabs(
   saved: readonly unknown[] | undefined,
   selected: NavigationTab,
   last: unknown,
+  hideCoding = false,
 ) {
-  const hidden = resolveHiddenNavigationTabs(saved);
+  const hidden = resolveHiddenNavigationTabs(saved, hideCoding);
   return [...hidden, sharedSlotAbsentee(selected, last, hidden)];
 }
 
@@ -72,8 +73,13 @@ export function moveNavigationTab(
   return order;
 }
 
-export function resolveHiddenNavigationTabs(saved?: readonly unknown[]): readonly NavigationTab[] {
-  return [...new Set(saved?.filter(isNavigationTab) ?? [])];
+export function resolveHiddenNavigationTabs(
+  saved?: readonly unknown[],
+  hideCoding = false,
+): readonly NavigationTab[] {
+  const hidden = saved?.filter(isNavigationTab) ?? [];
+  if (hideCoding) hidden.push("pullRequests", "issues");
+  return [...new Set(hidden)];
 }
 
 export function toggleNavigationTabVisibility(

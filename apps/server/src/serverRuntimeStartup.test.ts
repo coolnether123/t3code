@@ -13,6 +13,7 @@ import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Exit from "effect/Exit";
@@ -60,6 +61,8 @@ it.effect.each([
       scenario === "disabled-default" ? "custom" : "codex",
     );
     const events: ServerLifecycleStreamEvent[] = [];
+    const finishDelegatedRecovery = yield* Deferred.make<void>();
+    const delegatedRecoveryDone = yield* Deferred.make<void>();
     const recovery = {
       terminalizedRuns: 0,
       stoppedSessions: 0,
@@ -103,6 +106,7 @@ it.effect.each([
         noBrowser: true,
         startupPresentation: "browser",
         autoBootstrapProjectFromCwd: true,
+        databaseRehearsal: false,
       }),
       Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
       Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
@@ -115,7 +119,11 @@ it.effect.each([
         prepareForShutdown: Effect.void,
         reconcile: () => Effect.succeed(recovery),
       }),
-      Layer.mock(Orchestrator.OrchestratorV2)({ recoverDelegatedTasks: Effect.void }),
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        recoverDelegatedTasks: Deferred.await(finishDelegatedRecovery).pipe(
+          Effect.andThen(Deferred.succeed(delegatedRecoveryDone, undefined)),
+        ),
+      }),
       Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
       Layer.mock(AgentAwarenessRelay.AgentAwarenessRelay)({ start: () => Effect.void }),
       Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),
@@ -225,6 +233,10 @@ it.effect.each([
       yield* startup.markHttpListening;
       const ready = yield* Effect.exit(startup.awaitCommandReady);
       assert.equal(Exit.isSuccess(ready), scenario !== "project-failure");
+      if (Exit.isSuccess(ready)) {
+        yield* Deferred.succeed(finishDelegatedRecovery, undefined);
+        yield* Deferred.await(delegatedRecoveryDone);
+      }
       const welcome = events.find((event) => event.type === "welcome");
       if (scenario === "project-failure") {
         assert.isUndefined(welcome);

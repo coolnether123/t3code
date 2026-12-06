@@ -8,7 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { parseRateTable, priceUsage } from "../../usage/usagePricing.ts";
+import { parseRateTable, priceUsageRecord } from "../../usage/usagePricing.ts";
 
 import {
   decodeAntigravityUsageCache,
@@ -222,7 +222,7 @@ describe("readAntigravityUsage", () => {
         "gemini-3.8-flash": { input_cost_per_token: 0.75e-6, output_cost_per_token: 3.75e-6 },
         "gemini-3.5-flash": { input_cost_per_token: 0.5e-6, output_cost_per_token: 3e-6 },
       });
-      const priced = records(result).map((record) => priceUsage(table, record));
+      const priced = records(result).map((record) => priceUsageRecord(table, record));
       assert.deepStrictEqual(
         priced.map(({ costSource }) => costSource),
         Array(4).fill("modelPriced"),
