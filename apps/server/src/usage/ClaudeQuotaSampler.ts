@@ -125,17 +125,23 @@ export const make = Effect.gen(function* () {
 
   const loop = Effect.gen(function* () {
     yield* Effect.sleep(FIRST_READING_DELAY);
-    let available = true;
+    let failures = 0;
     while (true) {
       const shouldRun = yield* hostAllowsSampling(backgroundPolicy, settingsService);
       if (shouldRun) {
-        available = yield* sampleNow.pipe(
+        const available = yield* sampleNow.pipe(
           Effect.catchCause((cause) =>
             Effect.logDebug("Claude quota reading failed", { cause }).pipe(Effect.as(false)),
           ),
         );
+        failures = available ? 0 : failures + 1;
       }
-      const wait = available ? yield* interval : UNAVAILABLE_RETRY;
+      const wait =
+        failures === 0
+          ? yield* interval
+          : failures === 1
+            ? Duration.seconds(30)
+            : UNAVAILABLE_RETRY;
       yield* Effect.sleep(Duration.toMillis(wait) <= 0 ? Duration.seconds(60) : wait);
     }
   });

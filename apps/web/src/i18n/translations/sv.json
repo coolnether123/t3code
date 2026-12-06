@@ -22990,9 +22990,6 @@
   "8e7e7ddc77c5594c": "Parent name",
   "5cf9b07352d7fa53": "Läser in avslutade chattar…",
   "4c859af4cd43e5b9": "Det gick inte att läsa in avslutade chattar. Öppna avsnittet igen.",
-  "aeb68f21cd14269a": ["~", ["unused"], " % oanvänt"],
-  "a2f88b3edf763794": ["slut runt ", ["time"]],
-  "9250319bfd0bba98": ["slut till ", ["time"]],
   "23ecc48f0173494b": [
     ["plan"],
     ": ",
@@ -23087,5 +23084,11 @@
   "65ae1d201eebbc6c": "Avsluta",
   "fa081cfca6657e83": "Slå på mikrofonen",
   "fdacfa462e6fa207": "Stäng av mikrofonen",
-  "7a54b97fb5b641dd": "Tillbaka till samtalet"
+  "7a54b97fb5b641dd": "Tillbaka till samtalet",
+  "3e2a229837932bcc": "Veckogränser",
+  "11c8f6e866adf83b": "ingen avläsning än",
+  "5a7a42ad3bf9ac9a": ["nollställd ", ["time"], " · väntar på avläsning"],
+  "a108e70633636438": ["avläst för ", ["age"], " sedan"],
+  "4b06ddfbd60513d6": ["åter ", ["time"]],
+  "5cf1a96c5c953d26": ["tar slut ", ["time"]]
 }

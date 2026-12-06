@@ -23256,9 +23256,6 @@
   "8e7e7ddc77c5594c": "Parent name",
   "5cf9b07352d7fa53": "Chargement des discussions terminées…",
   "4c859af4cd43e5b9": "Impossible de charger les discussions terminées. Rouvrez la section pour réessayer.",
-  "aeb68f21cd14269a": ["~", ["unused"], " % inutilisés"],
-  "a2f88b3edf763794": ["épuisé vers ", ["time"]],
-  "9250319bfd0bba98": ["épuisé jusqu’à ", ["time"]],
   "23ecc48f0173494b": [
     ["plan"],
     " : ",
@@ -23353,5 +23350,11 @@
   "65ae1d201eebbc6c": "Terminer",
   "fa081cfca6657e83": "Réactiver le micro",
   "fdacfa462e6fa207": "Couper le micro",
-  "7a54b97fb5b641dd": "Revenir à l’appel"
+  "7a54b97fb5b641dd": "Revenir à l’appel",
+  "3e2a229837932bcc": "Limites hebdomadaires",
+  "11c8f6e866adf83b": "aucun relevé",
+  "5a7a42ad3bf9ac9a": ["remise à zéro ", ["time"], " · relevé en attente"],
+  "a108e70633636438": ["relevé il y a ", ["age"]],
+  "4b06ddfbd60513d6": ["revient ", ["time"]],
+  "5cf1a96c5c953d26": ["épuisé vers ", ["time"]]
 }

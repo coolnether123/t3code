@@ -707,7 +707,6 @@ export function UsageResetPage() {
             </p>
           ) : null}
           <PlanOutlook
-            refreshHistory={() => history.refresh({ ...historyInput, refresh: false })}
             summary={
               source?.summary ??
               history.environments.find((environment) => environment.summary !== null)?.summary ??

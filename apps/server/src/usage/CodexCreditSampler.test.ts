@@ -120,7 +120,7 @@ describe("CodexCreditSampler", () => {
       );
       yield* TestClock.adjust("45 seconds");
       expect(request).not.toHaveBeenCalled();
-      yield* TestClock.adjust("5 minutes");
+      yield* TestClock.adjust("30 seconds");
       expect(request).toHaveBeenCalledTimes(1);
       yield* TestClock.adjust("5 minutes");
       expect(request).toHaveBeenCalledTimes(2);

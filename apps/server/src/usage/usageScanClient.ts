@@ -69,7 +69,8 @@ export class UsageScanClient {
     method: M,
     ...args: Parameters<ScanOperations[M]>
   ): Promise<Awaited<ReturnType<ScanOperations[M]>>> {
-    if (method !== "initialize" && method !== "warm") await this.ensureReady();
+    if (method !== "initialize" && method !== "warm" && method !== "weeklyPlanReadings")
+      await this.ensureReady();
     const child = this.child ?? this.start();
     const id = this.nextId++;
     return new Promise<Awaited<ReturnType<ScanOperations[M]>>>((resolve, reject) => {
@@ -107,6 +108,7 @@ export class UsageScanClient {
   queryHistory(...args: Parameters<ScanOperations["queryHistory"]>) {
     return Effect.promise(() => this.request("queryHistory", ...args));
   }
+  readonly weeklyPlanReadings = Effect.promise(() => this.request("weeklyPlanReadings"));
   readonly warm = Effect.promise(() => this.request("warm"));
   readonly readAntigravityDatabase = (
     ...args: Parameters<ScanOperations["readAntigravityDatabase"]>

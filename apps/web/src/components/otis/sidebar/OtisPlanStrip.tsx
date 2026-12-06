@@ -1,38 +1,20 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { makeWindow } from "@t3tools/shared/usageFormat";
-import { planQuotaTime, planRunOutTime, type PlanOutlook } from "@t3tools/shared/usagePlanOutlook";
+import { planQuotaTime, planRunOutTime } from "@t3tools/shared/usagePlanOutlook";
+import { QUOTA_STALE_MS, quotaDuration } from "@t3tools/shared/usageQuotaForecast";
 import { useGT } from "gt-react";
-import { useState } from "react";
-import { useUsage } from "~/state/usage";
-import { usePlanReadings, weeklyReadingStatus } from "../../usage/PlanOutlook";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
+import { usePlanReadings } from "../../usage/PlanOutlook";
 
-function PlanPhrase({ outlook, now }: { readonly outlook: PlanOutlook; readonly now: number }) {
-  const gt = useGT();
-  switch (outlook.status) {
-    case "leftover":
-      return (
-        <>
-          {gt`~${{ unused: Math.floor(outlook.unused) }}% unused`}
-          <span className="hidden @min-[300px]/plan-strip:inline">
-            {" "}
-            · {gt`resets ${{ time: planQuotaTime(outlook.reset, now) }}`}
-          </span>
-        </>
-      );
-    case "runsOut":
-      return gt`out ~${{ time: planRunOutTime(outlook.runsOutAt, now) }}`;
-    case "exhausted":
-      return gt`out until ${{ time: planQuotaTime(outlook.reset, now) }}`;
-    case "stale":
-      return weeklyReadingStatus(outlook, now, gt);
-    case "noPace":
-      return gt`resets ${{ time: planQuotaTime(outlook.reset, now) }}`;
-    case "missing":
-      return weeklyReadingStatus(outlook, now, gt);
-    case "loading":
-      return gt`Reading limits…`;
-  }
-}
+const shortTime = new Intl.DateTimeFormat(undefined, {
+  timeZone: "America/Chicago",
+  weekday: "short",
+  hour: "numeric",
+});
+
+const shortDay = new Intl.DateTimeFormat(undefined, {
+  timeZone: "America/Chicago",
+  weekday: "short",
+});
 
 export function OtisPlanStrip({
   environmentId,
@@ -42,64 +24,81 @@ export function OtisPlanStrip({
   readonly onOpen: () => void;
 }) {
   const gt = useGT();
-  const [input] = useState(() => ({ ...makeWindow(1), quotaHistoryOnly: true }));
-  const history = useUsage(input, new Set([environmentId]));
-  const summary =
-    history.environments.find((environment) => environment.environmentId === environmentId)
-      ?.summary ?? null;
-  const { now, plans } = usePlanReadings(environmentId, summary, true, () =>
-    history.refresh({ ...input, refresh: false }),
-  );
+  const { now, plans } = usePlanReadings(environmentId, null, true);
   return (
     <section
       className="@container/plan-strip mb-1 border-b border-border pb-1"
-      aria-label={gt`Plans`}
+      aria-label={gt`Weekly limits`}
     >
-      <h2 className="px-2.5 text-2xs text-muted-foreground">{gt`Plans`}</h2>
-      {plans.map(({ plan, outlook }) => {
+      <h2 className="px-2.5 text-2xs text-muted-foreground">{gt`Weekly limits`}</h2>
+      {plans.map(({ plan, live, saved, outlook }) => {
+        const latest = "observed" in outlook ? outlook : undefined;
+        // Older Antigravity histories sometimes labeled a model balance as account-wide.
+        const modelOnly =
+          plan.id === "gemini" && live && !live.unavailable && live.windows.length > 0 && !latest;
+        const reading =
+          !modelOnly && saved && (!latest || saved.observed >= latest.observed) ? saved : latest;
+        const old = reading && now - reading.observed > QUOTA_STALE_MS;
+        const expired = reading && reading.reset <= now;
         const remaining =
-          outlook.status !== "stale" && "remaining" in outlook
-            ? Number(outlook.remaining.toFixed(plan.id === "gemini" ? 1 : 0))
-            : null;
-        const status = weeklyReadingStatus(outlook, now, gt);
+          reading && Number(reading.remaining.toFixed(plan.id === "gemini" ? 1 : 0));
+        const forecast =
+          reading && saved?.reset === reading.reset && saved.remaining === reading.remaining
+            ? saved
+            : undefined;
+        const runsOut = !expired && !old && forecast?.runsOutAt;
+        const time =
+          reading && (expired ? shortDay : shortTime).format(reading.reset).replace(",", "");
+        const detail = !reading
+          ? gt`no reading yet`
+          : expired
+            ? gt`reset ${{ time }} · waiting for a reading`
+            : old
+              ? gt`read ${{ age: quotaDuration(now - reading.observed) }} ago`
+              : remaining === 0
+                ? gt`back ${{ time }}`
+                : runsOut
+                  ? gt`runs out ${{ time: shortTime.format(runsOut).replace(",", "") }}`
+                  : gt`resets ${{ time }}`;
         const label =
-          remaining !== null && "reset" in outlook
-            ? gt`${{ plan: plan.short }}: ${{ remaining }}% of the week left, resets ${{ time: planQuotaTime(outlook.reset, now) }}.`
-            : [plan.short, status].filter(Boolean).join(". ");
-        const prediction =
-          outlook.status === "leftover"
-            ? gt`Prediction: about ${{ unused: Math.floor(outlook.unused) }}% unused at reset.`
-            : outlook.status === "runsOut"
-              ? gt`Predicted to run out about ${{ time: planRunOutTime(outlook.runsOutAt, now) }}.`
-              : "";
+          reading && !expired
+            ? gt`${{ plan: plan.short }}: ${{ remaining }}% of the week left, resets ${{ time: planQuotaTime(reading.reset, now) }}.`
+            : [
+                plan.short,
+                expired && reading
+                  ? gt`reset ${{ time: planQuotaTime(reading.reset, now) }} · waiting for a reading`
+                  : detail,
+              ].join(". ");
+        const prediction = runsOut
+          ? gt`Predicted to run out about ${{ time: planRunOutTime(runsOut, now) }}.`
+          : !old && !expired && forecast?.unused !== undefined
+            ? gt`Prediction: about ${{ unused: Math.floor(forecast.unused) }}% unused at reset.`
+            : "";
+        const description = [label, old && !expired ? detail : "", prediction]
+          .filter(Boolean)
+          .join(" ");
         return (
-          <button
-            key={plan.id}
-            type="button"
-            data-fleet-link=""
-            aria-label={`${label} ${prediction}`.trim()}
-            onClick={onOpen}
-          >
-            <span className="w-12 shrink-0 text-xs">{plan.short}</span>
-            {remaining !== null && (
-              <span className="shrink-0 text-xs tabular-nums">{remaining}% ·</span>
-            )}
-            <span
-              className={
-                outlook.status === "leftover"
-                  ? "truncate text-xs text-foreground"
-                  : "truncate text-xs text-muted-foreground"
+          <Tooltip key={plan.id}>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  className={old || expired || !reading ? "text-muted-foreground" : undefined}
+                />
               }
+              data-fleet-link=""
+              aria-label={description}
+              onClick={onOpen}
             >
-              <PlanPhrase outlook={outlook} now={now} />
-            </span>
-            {outlook.status === "runsOut" && (
-              <span className="ml-auto size-1.5 shrink-0 rounded-full bg-warning" />
-            )}
-            {outlook.status === "exhausted" && (
-              <span className="ml-auto size-1.5 shrink-0 rounded-full bg-destructive" />
-            )}
-          </button>
+              <span className="w-10 shrink-0 text-xs">{plan.short}</span>
+              <span className="whitespace-nowrap text-2xs tabular-nums @min-[300px]/plan-strip:text-xs">
+                {reading && !expired && <>{gt`${{ percent: remaining }}% left`} · </>}
+                <span className={runsOut ? "text-warning-foreground" : undefined}>{detail}</span>
+              </span>
+              {runsOut && <span className="size-1.5 shrink-0 rounded-full bg-warning" />}
+            </TooltipTrigger>
+            <TooltipPopup>{description}</TooltipPopup>
+          </Tooltip>
         );
       })}
     </section>

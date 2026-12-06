@@ -4,6 +4,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -48,7 +49,7 @@ export const make = Effect.gen(function* () {
   const sample = Effect.fn("CodexCreditSampler.sample")(
     function* (scheduled: boolean) {
       let stage = "settings";
-      yield* Effect.gen(function* () {
+      return yield* Effect.gen(function* () {
         const settings = yield* settingsService.getSettings;
         if (scheduled) {
           stage = "host-policy";
@@ -60,7 +61,7 @@ export const make = Effect.gen(function* () {
             )
           ) {
             yield* Effect.logDebug("Codex quota sample deferred by host policy");
-            return;
+            return true;
           }
         }
         stage = "provider-settings";
@@ -88,7 +89,7 @@ export const make = Effect.gen(function* () {
         );
         if (typeof reading === "string") {
           yield* Effect.logWarning("Codex quota sample unavailable", { stage, reason: reading });
-          return;
+          return false;
         }
         stage = "history-write";
         yield* Effect.tryPromise({
@@ -99,6 +100,7 @@ export const make = Effect.gen(function* () {
             ),
           catch: (cause) => new CodexQuotaWriteError({ cause }),
         });
+        return true;
       }).pipe(
         Effect.catchCause((cause) => {
           if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
@@ -114,7 +116,7 @@ export const make = Effect.gen(function* () {
             reason,
             ...(rpcCode === undefined ? {} : { rpcCode }),
             ...(typeof fileCode === "string" && /^E[A-Z]+$/u.test(fileCode) ? { fileCode } : {}),
-          });
+          }).pipe(Effect.as(false));
         }),
       );
     },
@@ -124,12 +126,23 @@ export const make = Effect.gen(function* () {
 
   yield* Effect.gen(function* () {
     yield* Effect.sleep("45 seconds");
+    let retry = false;
     while (true) {
-      yield* sample(true);
-      yield* Effect.sleep("5 minutes");
+      const saved = yield* sample(true);
+      retry = !saved && !retry;
+      const interval = yield* settingsService.getSettings.pipe(
+        Effect.map(
+          (settings) =>
+            resolveServerBackgroundActivitySettings(settings).providerHealthRefreshInterval,
+        ),
+        Effect.orElseSucceed(() => Duration.minutes(5)),
+      );
+      yield* Effect.sleep(
+        retry ? Duration.seconds(30) : Duration.isZero(interval) ? Duration.minutes(5) : interval,
+      );
     }
   }).pipe(forkParked);
-  return { sampleNow: sample(false) };
+  return { sampleNow: sample(false).pipe(Effect.asVoid) };
 });
 
 export const layer = Layer.effect(CodexCreditSampler, make);

@@ -1075,6 +1075,18 @@ export const ServerFeatureFlags = Schema.Struct({
 });
 export type ServerFeatureFlags = typeof ServerFeatureFlags.Type;
 
+export const WeeklyPlanReadings = Schema.Array(
+  Schema.Struct({
+    plan: Schema.Literals(["claude", "codex", "gemini"]),
+    remaining: Schema.Number,
+    observed: Schema.Number,
+    reset: Schema.Number,
+    runsOutAt: Schema.optional(Schema.Number),
+    unused: Schema.optional(Schema.Number),
+  }),
+);
+export type WeeklyPlanReadings = typeof WeeklyPlanReadings.Type;
+
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
@@ -1141,6 +1153,7 @@ export const ServerConfig = Schema.Struct({
   environmentThemes: Schema.optional(Schema.Array(EnvironmentTheme)),
   /** Stream-only and opt-in; the source stream emits the current set on subscribe. */
   usageLimitSources: Schema.optional(UsageLimitSourceSnapshots),
+  weeklyPlanReadings: Schema.optional(WeeklyPlanReadings),
   /** Stream-only and opt-in, like `usageLimitSources`; absent while there is none. */
   hostPressure: Schema.optional(HostPressure),
 });
@@ -1383,6 +1396,11 @@ export type ServerConfigStreamCheckStampsUpdatedEvent =
   typeof ServerConfigStreamCheckStampsUpdatedEvent.Type;
 
 export const ServerConfigStreamEvent = Schema.Union([
+  Schema.Struct({
+    version: Schema.Literal(1),
+    type: Schema.Literal("weeklyPlanReadingsUpdated"),
+    payload: WeeklyPlanReadings,
+  }),
   ServerConfigStreamSnapshotEvent,
   ServerConfigStreamCompactSnapshotEvent,
   ServerConfigStreamKeybindingsUpdatedEvent,

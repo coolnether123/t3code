@@ -23218,9 +23218,6 @@
   "8e7e7ddc77c5594c": "Parent name",
   "5cf9b07352d7fa53": "Abgeschlossene Chats werden geladen…",
   "4c859af4cd43e5b9": "Abgeschlossene Chats konnten nicht geladen werden. Öffne den Abschnitt erneut.",
-  "aeb68f21cd14269a": ["~", ["unused"], " % ungenutzt"],
-  "a2f88b3edf763794": ["leer gegen ", ["time"]],
-  "9250319bfd0bba98": ["leer bis ", ["time"]],
   "23ecc48f0173494b": [
     ["plan"],
     ": ",
@@ -23315,5 +23312,11 @@
   "65ae1d201eebbc6c": "Beenden",
   "fa081cfca6657e83": "Stummschaltung aufheben",
   "fdacfa462e6fa207": "Stummschalten",
-  "7a54b97fb5b641dd": "Zurück zum Anruf"
+  "7a54b97fb5b641dd": "Zurück zum Anruf",
+  "3e2a229837932bcc": "Wochenlimits",
+  "11c8f6e866adf83b": "noch kein Messwert",
+  "5a7a42ad3bf9ac9a": ["seit ", ["time"], " zurückgesetzt · warte auf Messwert"],
+  "a108e70633636438": ["vor ", ["age"], " gelesen"],
+  "4b06ddfbd60513d6": ["wieder ab ", ["time"]],
+  "5cf1a96c5c953d26": ["reicht bis ", ["time"]]
 }

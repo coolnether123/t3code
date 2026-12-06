@@ -23157,9 +23157,6 @@
   "8e7e7ddc77c5594c": "Parent name",
   "5cf9b07352d7fa53": "Carregando conversas concluídas…",
   "4c859af4cd43e5b9": "Não foi possível carregar as conversas concluídas. Reabra a seção para tentar de novo.",
-  "aeb68f21cd14269a": ["~", ["unused"], "% sem uso"],
-  "a2f88b3edf763794": ["acaba por volta de ", ["time"]],
-  "9250319bfd0bba98": ["esgotado até ", ["time"]],
   "23ecc48f0173494b": [
     ["plan"],
     ": ",
@@ -23254,5 +23251,11 @@
   "65ae1d201eebbc6c": "Encerrar",
   "fa081cfca6657e83": "Ativar microfone",
   "fdacfa462e6fa207": "Silenciar",
-  "7a54b97fb5b641dd": "Voltar à chamada"
+  "7a54b97fb5b641dd": "Voltar à chamada",
+  "3e2a229837932bcc": "Limites semanais",
+  "11c8f6e866adf83b": "sem leitura ainda",
+  "5a7a42ad3bf9ac9a": ["reinício ", ["time"], " · aguardando leitura"],
+  "a108e70633636438": ["leitura há ", ["age"]],
+  "4b06ddfbd60513d6": ["volta ", ["time"]],
+  "5cf1a96c5c953d26": ["acaba ", ["time"]]
 }

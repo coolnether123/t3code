@@ -23142,9 +23142,6 @@
   "8e7e7ddc77c5594c": "Parent name",
   "5cf9b07352d7fa53": "Cargando chats finalizados…",
   "4c859af4cd43e5b9": "No se pudieron cargar los chats finalizados. Vuelve a abrir la sección.",
-  "aeb68f21cd14269a": ["~", ["unused"], " % sin usar"],
-  "a2f88b3edf763794": ["se agota hacia ", ["time"]],
-  "9250319bfd0bba98": ["agotado hasta ", ["time"]],
   "23ecc48f0173494b": [
     ["plan"],
     ": queda el ",
@@ -23239,5 +23236,11 @@
   "65ae1d201eebbc6c": "Finalizar",
   "fa081cfca6657e83": "Activar micrófono",
   "fdacfa462e6fa207": "Silenciar",
-  "7a54b97fb5b641dd": "Volver a la llamada"
+  "7a54b97fb5b641dd": "Volver a la llamada",
+  "3e2a229837932bcc": "Límites semanales",
+  "11c8f6e866adf83b": "sin lectura aún",
+  "5a7a42ad3bf9ac9a": ["reinicio ", ["time"], " · esperando lectura"],
+  "a108e70633636438": ["leído hace ", ["age"]],
+  "4b06ddfbd60513d6": ["vuelve ", ["time"]],
+  "5cf1a96c5c953d26": ["se agota ", ["time"]]
 }

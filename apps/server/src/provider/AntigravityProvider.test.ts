@@ -848,7 +848,11 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           Effect.tap((count) =>
             Deferred.succeed(count === 1 ? initialRead : intervalRead, undefined),
           ),
-          Effect.as(limits),
+          Effect.map((count): ServerProviderUsageLimits =>
+            count === 2
+              ? { ...limits, windows: [], unavailable: { reason: "probeFailed" } }
+              : limits,
+          ),
         ),
       });
       yield* harness.provider.onSessionStarted(started);
@@ -860,6 +864,10 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       yield* TestClock.adjust("5 minutes");
       yield* Deferred.await(intervalRead);
       expect(yield* Ref.get(reads)).toBe(2);
+      yield* TestClock.adjust("29 seconds");
+      expect(yield* Ref.get(reads)).toBe(2);
+      yield* TestClock.adjust("1 second");
+      expect(yield* Ref.get(reads)).toBe(3);
     }),
   );
 

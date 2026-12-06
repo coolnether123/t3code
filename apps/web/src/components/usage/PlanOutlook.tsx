@@ -1,4 +1,3 @@
-import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ServerProviderUsageLimits, UsageSummary } from "@t3tools/contracts";
 import { UsageDay } from "@t3tools/contracts";
@@ -21,9 +20,6 @@ import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
-import { useQuietThreadShells } from "~/state/entities";
-import { serverEnvironment } from "~/state/server";
-import { useAtomCommand } from "~/state/use-atom-command";
 import { environmentPresentations } from "~/state/presentation";
 import { useUsage } from "~/state/usage";
 import { otisLaneUsage, useFleet } from "../otis/sidebar/fleetData";
@@ -32,13 +28,10 @@ import { limitWindows } from "./usageLimitWindows";
 
 type Plan = (typeof PLANS)[number];
 
-const pendingPlanProbes = new Map<EnvironmentId, Promise<unknown>>();
-
 export function usePlanReadings(
   environmentId: EnvironmentId | undefined,
   summary: UsageSummary | null,
   onScreen: boolean,
-  refreshHistory: () => Promise<unknown>,
 ) {
   const { visible } = useSyncExternalStore(
     subscribeDocumentActivity,
@@ -50,65 +43,29 @@ export function usePlanReadings(
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
   const presentation = environmentId ? presentations.get(environmentId) : undefined;
   const providers = presentation?.serverConfig?.providers;
-  const connected = presentation?.connection.phase === "connected";
   const plans = PLANS.map((plan) => {
     const live = providers?.find(
       (provider) => provider.enabled && planForProvider(provider.driver)?.id === plan.id,
     )?.usageLimits;
-    return { plan, live, outlook: weeklyPlanOutlook(summary, plan, live, now) };
-  });
-  const threads = useQuietThreadShells({ enabled: active && connected });
-  const lastTurn = threads.reduce((latest, thread) => {
-    const completed = thread.environmentId === environmentId && thread.latestRun?.completedAt;
-    return completed && completed > latest ? completed : latest;
-  }, "");
-  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
-    reportFailure: false,
-  });
-  const refresh = useEffectEvent(async () => {
-    if (!environmentId || !connected || document.visibilityState !== "visible") return;
-    try {
-      let probe = pendingPlanProbes.get(environmentId);
-      if (!probe) {
-        probe = refreshUsageLimits(
-          environmentId,
-          () => refreshProviders({ environmentId, input: { limitsOnly: true } }),
-          true,
-        ).finally(() => pendingPlanProbes.delete(environmentId));
-        pendingPlanProbes.set(environmentId, probe);
-      }
-      await probe;
-      await refreshHistory();
-    } catch {
-      // Retain the original observation time until a subsequent probe succeeds.
-    }
+    const saved = presentation?.serverConfig?.weeklyPlanReadings?.find(
+      (reading) => reading.plan === plan.id,
+    );
+    return { plan, live, saved, outlook: weeklyPlanOutlook(summary, plan, live, now) };
   });
   const nextReset = Math.min(
-    ...plans.map(({ outlook }) =>
-      "reset" in outlook && outlook.reset > now ? outlook.reset : Infinity,
+    ...plans.flatMap(({ outlook, saved }) =>
+      [saved?.reset, "reset" in outlook ? outlook.reset : undefined].filter(
+        (time): time is number => time !== undefined && time > now,
+      ),
     ),
   );
-  const lastReset = Math.max(
-    0,
-    ...plans.map(({ outlook }) => ("reset" in outlook && outlook.reset <= now ? outlook.reset : 0)),
-  );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Recheck visible plans when a turn finishes or an environment reconnects.
-  useEffect(() => {
-    if (!active || !connected) return;
-    void refresh();
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Each environment switch, completed turn, or weekly reset requests a provider probe.
-  }, [active, connected, environmentId, lastTurn, lastReset]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Update the visible age and refresh limits periodically.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Update the age of the last observation while visible.
   useEffect(() => {
     if (!active) return;
     const tick = () => setNow(Date.now());
     tick();
     const clock = window.setInterval(tick, 60_000);
-    const poll = window.setInterval(() => void refresh(), 5 * 60_000);
-    return () => {
-      window.clearInterval(clock);
-      window.clearInterval(poll);
-    };
+    return () => window.clearInterval(clock);
   }, [active]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Expire the displayed balance at its provider's reset time.
   useEffect(() => {
@@ -124,7 +81,7 @@ export function usePlanReadings(
   return { active, now, plans };
 }
 
-export function weeklyReadingStatus(outlook: Outlook, now: number, gt: ReturnType<typeof useGT>) {
+function weeklyReadingStatus(outlook: Outlook, now: number, gt: ReturnType<typeof useGT>) {
   if (outlook.status === "missing") return gt`Weekly limit not reported`;
   if (outlook.status === "stale") {
     const age = quotaDuration(now - outlook.observed);
@@ -446,9 +403,7 @@ function PlanCard({
 export function PlanOutlook({
   summary,
   environmentId,
-  refreshHistory,
 }: {
-  readonly refreshHistory: () => Promise<unknown>;
   readonly summary: UsageSummary | null;
   readonly environmentId: EnvironmentId | undefined;
 }) {
@@ -464,7 +419,7 @@ export function PlanOutlook({
     observer.observe(panel.current);
     return () => observer.disconnect();
   }, []);
-  const { active, now, plans } = usePlanReadings(environmentId, summary, onScreen, refreshHistory);
+  const { active, now, plans } = usePlanReadings(environmentId, summary, onScreen);
   const lastReading = Math.max(
     0,
     ...plans.map(({ outlook }) => ("observed" in outlook ? outlook.observed : 0)),

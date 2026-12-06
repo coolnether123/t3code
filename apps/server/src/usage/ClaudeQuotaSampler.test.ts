@@ -57,6 +57,7 @@ describe("ClaudeQuotaSampler", () => {
           checkedAt: DateTime.formatIso(DateTime.makeUnsafe(now + 45000)),
         }),
       );
+      read.mockReturnValueOnce(Effect.die("temporary CLI failure"));
       read.mockReturnValueOnce(
         Effect.succeed({
           _tag: "Windows",
@@ -99,6 +100,8 @@ describe("ClaudeQuotaSampler", () => {
         const first = decodeClaudeQuotaHistory(JSON.parse(yield* fs.readFileString(historyPath)));
         expect(claudeQuotaHistories(first)[0]?.samples.at(-1)?.resetsAt).toBe(window.resetsAt);
         yield* Queue.offer(tick, undefined);
+        expect(yield* nextSleep).toBe(30_000);
+        yield* Queue.offer(tick, undefined);
         expect(yield* nextSleep).toBe(60_000);
         const second = decodeClaudeQuotaHistory(JSON.parse(yield* fs.readFileString(historyPath)));
         expect(claudeQuotaHistories(second)[0]?.samples.map((sample) => sample.resetsAt)).toEqual([
@@ -106,7 +109,7 @@ describe("ClaudeQuotaSampler", () => {
           window.resetsAt,
           "2026-11-15T09:01:00.000Z",
         ]);
-        expect(read).toHaveBeenCalledTimes(2);
+        expect(read).toHaveBeenCalledTimes(3);
       }).pipe(Effect.provide(policy));
     }).pipe(
       Effect.provide(

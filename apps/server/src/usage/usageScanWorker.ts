@@ -1,3 +1,10 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Filesystem I/O runs inside the Node scanner subprocess.
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import { planOutlook, PLANS } from "@t3tools/shared/usagePlanOutlook";
+import { decodeClaudeQuotaHistory } from "./claudeQuotaHistory.ts";
+import { decodeQuotaHistory } from "./usageQuotaHistory.ts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { readAntigravityDatabase } from "../provider/Drivers/antigravityUsageReader.ts";
 import type { makeScanHistory } from "./usageScanHistory.ts";
@@ -21,6 +28,52 @@ function operations(filename: string) {
     },
     queryHistory: (...args: Parameters<ReturnType<typeof makeScanHistory>["query"]>) =>
       history?.query(...args),
+    weeklyPlanReadings: async () =>
+      (
+        await Promise.all(
+          PLANS.map(async (plan) => {
+            const provider = plan.id === "gemini" ? "antigravity" : plan.id;
+            const file = NodePath.join(
+              NodePath.dirname(filename),
+              "usage-" + provider + "-quota-history.json",
+            );
+            const content = await NodeFSP.readFile(file, "utf8").catch(
+              (error: NodeJS.ErrnoException) => {
+                if (error.code === "ENOENT") return null;
+                throw error;
+              },
+            );
+            if (!content) return [];
+            const document: unknown = JSON.parse(content);
+            const samples =
+              plan.id === "codex"
+                ? decodeQuotaHistory(document).samples
+                : decodeClaudeQuotaHistory(document).windows[
+                    plan.weekly.slice(provider.length + 1)
+                  ]?.samples.map(([observed, remainingPercent, reset]) => ({
+                    observedAt: DateTime.formatIso(DateTime.makeUnsafe(observed)),
+                    remainingPercent,
+                    resetsAt: DateTime.formatIso(DateTime.makeUnsafe(reset)),
+                  }));
+            const reading = planOutlook(
+              samples,
+              Date.parse(samples?.at(-1)?.observedAt ?? ""),
+              plan.id,
+            );
+            if (!("remaining" in reading)) return [];
+            return [
+              {
+                plan: plan.id,
+                remaining: reading.remaining,
+                observed: reading.observed,
+                reset: reading.reset,
+                ...(reading.status === "runsOut" ? { runsOutAt: reading.runsOutAt } : {}),
+                ...(reading.status === "leftover" ? { unused: reading.unused } : {}),
+              },
+            ];
+          }),
+        )
+      ).flat(),
     warm: () => true,
     readAntigravityDatabase: (...args: Parameters<typeof readAntigravityDatabase>) =>
       Effect.runPromise(readAntigravityDatabase(...args)),

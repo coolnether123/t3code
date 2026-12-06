@@ -343,7 +343,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     if (
       throttled &&
       lastUsageReadAt !== undefined &&
-      now - lastUsageReadAt < USAGE_REFRESH_INTERVAL_MS
+      now - lastUsageReadAt <
+        (options.quotaSampling
+          ? Duration.toMillis(yield* options.quotaSampling.interval)
+          : USAGE_REFRESH_INTERVAL_MS)
     ) {
       return;
     }
@@ -351,6 +354,20 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     yield* FiberHandle.run(
       usageRead,
       options.probeUsage.pipe(
+        Effect.flatMap((reading) => {
+          if (
+            !throttled ||
+            reading.unavailable?.reason !== "probeFailed" ||
+            !options.quotaSampling ||
+            !options.probeUsage
+          )
+            return Effect.succeed(reading);
+          const probe = options.probeUsage;
+          return Effect.sleep("30 seconds").pipe(
+            Effect.andThen(options.quotaSampling.allowed),
+            Effect.flatMap((allowed) => (allowed ? probe : Effect.succeed(reading))),
+          );
+        }),
         Effect.flatMap((probed) =>
           SubscriptionRef.update(metadata, (state) => ({
             ...state,
@@ -503,7 +520,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       yield* Effect.sleep(interval);
       const state = yield* SubscriptionRef.get(metadata);
       if (state.draft.auth.status !== "unauthenticated" && (yield* sampling.allowed)) {
-        yield* refreshUsage();
+        yield* refreshUsage(true);
       }
     }).pipe(Effect.forever, Effect.forkScoped);
   }
@@ -574,7 +591,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       return [draft.supportedRuntimeModes, next] as const;
     });
     yield* rememberRuntimeModes(previousModes, supportedRuntimeModes);
-    if (!before.draft.usageLimits || before.draft.usageLimits.unavailable) yield* refreshUsage();
+    if (!before.draft.usageLimits || before.draft.usageLimits.unavailable)
+      yield* refreshUsage(true);
   });
 
   const onConfigOptionsUpdated = Effect.fn("AntigravityProvider.onConfigOptionsUpdated")(function* (

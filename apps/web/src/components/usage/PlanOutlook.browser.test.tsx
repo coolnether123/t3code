@@ -5,6 +5,7 @@ import {
   type UsageSummary,
 } from "@t3tools/contracts";
 import { renderLocalizedMarkup } from "../../../test/renderLocalizedMarkup";
+import { userEvent } from "vite-plus/test/browser";
 import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import { OtisPlanStrip } from "../otis/sidebar/OtisPlanStrip";
@@ -12,7 +13,6 @@ import { PlanOutlook } from "./PlanOutlook";
 
 const state = vi.hoisted(() => ({
   presentations: new Map(),
-  threads: [] as Array<{ environmentId: EnvironmentId; latestRun: { completedAt: string } }>,
   refreshProviders: vi.fn(),
   history: vi.fn(),
   useUsage: vi.fn(),
@@ -20,10 +20,6 @@ const state = vi.hoisted(() => ({
 vi.mock("@effect/atom-react", async (original) => ({
   ...(await original<typeof import("@effect/atom-react")>()),
   useAtomValue: () => state.presentations,
-}));
-vi.mock("../../state/entities", async (original) => ({
-  ...(await original<typeof import("../../state/entities")>()),
-  useQuietThreadShells: () => state.threads,
 }));
 vi.mock("../../state/usage", () => ({ useUsage: state.useUsage }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => state.refreshProviders }));
@@ -75,6 +71,12 @@ it("suppresses expired balances and model-only readings in both Plans views and 
   state.presentations.set(environmentId, {
     connection: { phase: "connected" },
     serverConfig: {
+      weeklyPlanReadings: ["claude", "codex", "gemini"].map((plan) => ({
+        plan,
+        remaining: 27,
+        observed: now - 60_000,
+        reset: plan === "gemini" ? Date.parse(future) : now - 10_000,
+      })),
       providers: [
         {
           enabled: true,
@@ -100,64 +102,49 @@ it("suppresses expired balances and model-only readings in both Plans views and 
     refresh: state.history,
   });
   const cards = renderLocalizedMarkup(
-    <PlanOutlook environmentId={environmentId} summary={summary} refreshHistory={state.history} />,
+    <PlanOutlook environmentId={environmentId} summary={summary} />,
   );
   expect(cards).not.toContain("% left");
   expect(cards).toContain("Weekly limit not reported");
   expect(cards).toContain("Weekly reset passed");
-  let finish!: () => void;
-  state.refreshProviders.mockImplementationOnce(
-    () =>
-      new Promise<void>((resolve) => {
-        finish = resolve;
-      }),
-  );
   await using screen = await render(
     <OtisPlanStrip environmentId={environmentId} onOpen={() => {}} />,
   );
-  await vi.waitFor(() =>
-    expect(state.refreshProviders).toHaveBeenCalledWith({
-      environmentId,
-      input: { limitsOnly: true },
-    }),
-  );
-  expect(state.history).not.toHaveBeenCalled();
-  finish();
-  await vi.waitFor(() => expect(state.history).toHaveBeenCalled());
   const buttons = Array.from(screen.container.querySelectorAll("button"));
   expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
-    expect.stringContaining("Claude. Weekly reset passed"),
-    expect.stringContaining("Codex. Weekly reset passed"),
-    expect.stringContaining("Gemini. Weekly limit not reported"),
+    expect.stringContaining("waiting for a reading"),
+    expect.stringContaining("waiting for a reading"),
+    expect.stringContaining("no reading yet"),
   ]);
   for (const button of buttons) {
     expect(button.textContent).not.toContain("%");
     expect(button.getAttribute("aria-label")).not.toContain("%");
   }
+  expect(state.refreshProviders).not.toHaveBeenCalled();
+  expect(state.useUsage).not.toHaveBeenCalled();
 });
 
-it("refreshes visible weekly limits after a completed run on that environment", async () => {
-  const environmentId = EnvironmentId.make("plans-turn-test");
-  const now = Date.parse("2026-12-01T06:30:00.000Z");
-  using clock = vi.spyOn(Date, "now").mockReturnValue(now);
-  state.refreshProviders.mockReset().mockResolvedValue(undefined);
-  state.history.mockReset().mockResolvedValue([]);
-  state.presentations.set(environmentId, {
-    connection: { phase: "connected" },
-    serverConfig: { providers: [] },
+it.each(["runs out", "unused"])("explains the %s forecast and weekly reset", async (kind) => {
+  const id = EnvironmentId.make("saved-plans");
+  const now = Date.parse("2026-12-06T17:00:00Z");
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const reading = { plan: "gemini", remaining: 92.5, observed: now, reset: now + 2 * 86400_000 };
+  const forecast = kind === "runs out" ? { runsOutAt: now + 86400_000 } : { unused: 47 };
+  state.presentations.set(id, {
+    serverConfig: { providers: [], weeklyPlanReadings: [{ ...reading, ...forecast }] },
   });
-  state.useUsage.mockReturnValue({ environments: [], refresh: state.history });
-  state.threads = [];
-  const strip = () => <OtisPlanStrip environmentId={environmentId} onOpen={() => {}} />;
-  await using screen = await render(strip());
-  await vi.waitFor(() => expect(state.history).toHaveBeenCalledTimes(1));
-  // The shared provider probe is throttled for five minutes.
-  const completed = now + 6 * 60_000;
-  clock.mockReturnValue(completed);
-  state.threads = [
-    { environmentId, latestRun: { completedAt: new Date(completed).toISOString() } },
-  ];
-  await screen.rerender(strip());
-  await vi.waitFor(() => expect(state.refreshProviders).toHaveBeenCalledTimes(2));
-  expect(state.history).toHaveBeenCalledTimes(2);
+  await using screen = await render(<OtisPlanStrip environmentId={id} onOpen={() => {}} />);
+  const gemini = screen.container.querySelectorAll("button")[2]!;
+  expect(gemini.textContent).toContain(
+    kind === "runs out" ? "runs out Mon 11 AM" : "resets Tue 11 AM",
+  );
+  expect(gemini.getAttribute("aria-label")).toContain("resets Tue 11 AM.");
+  expect(gemini.getAttribute("aria-label")).toContain(
+    kind === "runs out" ? "Predicted to run out" : "about 47% unused at reset.",
+  );
+  screen.container.querySelectorAll("button")[1]!.focus();
+  await userEvent.keyboard("{Tab}");
+  await expect
+    .poll(() => document.querySelector('[data-slot="tooltip-viewport"]')?.textContent)
+    .toBe(gemini.getAttribute("aria-label"));
 });

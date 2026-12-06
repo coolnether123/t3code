@@ -14,6 +14,7 @@ import {
   CodexSettings,
   ClaudeSettings,
   type UsageBucket,
+  type WeeklyPlanReadings,
   type UsageProviderKind,
   type UsageRepeatedInputCoverageGap,
   type UsageRepeatedInputCatalogItem,
@@ -50,6 +51,8 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Scope from "effect/Scope";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
@@ -512,6 +515,7 @@ const encodeRateDocument = Schema.encodeSync(ScanCacheJson);
 export class UsageService extends Context.Service<
   UsageService,
   {
+    readonly weeklyPlanReadings: Stream.Stream<WeeklyPlanReadings>;
     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
     readonly readReport: <Input extends UsageReportInput>(
       input: Input,
@@ -594,6 +598,7 @@ const emptyUsageSummary = (input: {
 export const layerTest = Layer.succeed(
   UsageService,
   UsageService.of({
+    weeklyPlanReadings: Stream.empty,
     readSummary: Effect.fn("UsageService.readSummary")((input) =>
       Effect.succeed(emptyUsageSummary(input)),
     ),
@@ -3674,8 +3679,28 @@ export const make = Effect.gen(function* () {
       : summary;
   });
 
+  const weeklyPlans = yield* SubscriptionRef.make<WeeklyPlanReadings>([]);
+  const publishWeeklyPlans = scanStore.weeklyPlanReadings.pipe(
+    Effect.flatMap((readings) => SubscriptionRef.set(weeklyPlans, readings)),
+    Effect.ignoreCause({ log: true }),
+  );
+  const watching = yield* Deferred.make<void>();
+  const markReady = () => Deferred.doneUnsafe(watching, Exit.void);
+  yield* fileSystem.watch(config.stateDir, { onReady: markReady }).pipe(
+    Stream.filter((event) =>
+      /^usage-(claude|codex|antigravity)-quota-history\.json$/.test(path.basename(event.path)),
+    ),
+    Stream.debounce("30 millis"),
+    Stream.runForEach(() => publishWeeklyPlans),
+    Effect.ensuring(Effect.sync(markReady)),
+    Effect.ignoreCause({ log: true }),
+    Effect.forkScoped,
+  );
+  yield* Deferred.await(watching);
+  yield* publishWeeklyPlans;
   yield* scanStore.warm.pipe(Effect.ignoreCause({ log: true }));
   return {
+    weeklyPlanReadings: SubscriptionRef.changes(weeklyPlans),
     refreshHistory,
     scanSummary: scanSummaryWithQuota,
     readSummary: readSummaryWithQuota,
@@ -3726,6 +3751,7 @@ export const layer = Layer.effect(
       ),
     );
     return UsageService.of({
+      weeklyPlanReadings: Stream.unwrap(Effect.map(ready, (service) => service.weeklyPlanReadings)),
       readSummary: Effect.fn("UsageService.readSummary")((input: UsageSummaryInput) =>
         Effect.flatMap(ready, (service) => service.readSummary(input)),
       ),

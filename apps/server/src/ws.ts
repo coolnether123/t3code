@@ -509,6 +509,8 @@ export const withLateConfigDiscovery = <E, R>(
               ],
             ];
           }
+          case "weeklyPlanReadingsUpdated":
+            return [{ ...current, weeklyPlanReadings: event.payload }, [event]];
           case "keybindingsUpdated":
             return [{ ...current, ...event.payload }, [event]];
           case "providerStatuses":
@@ -4420,7 +4422,18 @@ export const layerWsRpc = (
               );
 
               const liveUpdates = Stream.merge(
-                keybindingsUpdates,
+                input.weeklyPlanReadings === true
+                  ? Stream.merge(
+                      keybindingsUpdates,
+                      usage.weeklyPlanReadings.pipe(
+                        Stream.map((payload) => ({
+                          version: 1 as const,
+                          type: "weeklyPlanReadingsUpdated" as const,
+                          payload,
+                        })),
+                      ),
+                    )
+                  : keybindingsUpdates,
                 Stream.merge(
                   providerStatuses,
                   Stream.merge(

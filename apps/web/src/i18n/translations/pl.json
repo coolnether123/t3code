@@ -24775,9 +24775,6 @@
   "8e7e7ddc77c5594c": "Parent name",
   "5cf9b07352d7fa53": "Loading done chats…",
   "4c859af4cd43e5b9": "Could not load done chats. Reopen Done to try again.",
-  "aeb68f21cd14269a": ["~", ["unused"], "% unused"],
-  "a2f88b3edf763794": ["out ~", ["time"]],
-  "9250319bfd0bba98": ["out until ", ["time"]],
   "23ecc48f0173494b": [["plan"], ": ", ["remaining"], "% of the week left, resets ", ["time"], "."],
   "f758dd405456f70e": ["Prediction: about ", ["unused"], "% unused at reset."],
   "1e71a123d2322ad9": ["Predicted to run out about ", ["time"], "."],
@@ -24865,5 +24862,11 @@
   "65ae1d201eebbc6c": "Zakończ",
   "fa081cfca6657e83": "Włącz mikrofon",
   "fdacfa462e6fa207": "Wycisz",
-  "7a54b97fb5b641dd": "Wróć do połączenia"
+  "7a54b97fb5b641dd": "Wróć do połączenia",
+  "3e2a229837932bcc": "Limity tygodniowe",
+  "11c8f6e866adf83b": "brak odczytu",
+  "5a7a42ad3bf9ac9a": ["reset ", ["time"], " · czekam na odczyt"],
+  "a108e70633636438": ["odczyt ", ["age"], " temu"],
+  "4b06ddfbd60513d6": ["wraca ", ["time"]],
+  "5cf1a96c5c953d26": ["wyczerpie się ", ["time"]]
 }
