@@ -6,12 +6,19 @@ import { useGT } from "gt-react";
 import type { EnvironmentId, OtisNode, OtisTailInput, OtisTailPage } from "@t3tools/contracts";
 import { createOtisTreeAtoms } from "@t3tools/client-runtime/state/otis-tree";
 import * as Effect from "effect/Effect";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { connectionAtomRuntime } from "~/connection/runtime";
 import { isElectron } from "~/env";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { usePrimaryEnvironmentId } from "~/state/environments";
+import ChatMarkdown from "../ChatMarkdown";
+import { ComposerPrimaryActions } from "../chat/ComposerPrimaryActions";
+import { ComposerSurface } from "../chat/ComposerSurface";
+import { MESSAGE_HEADING_LEVEL } from "../chat/TimelineRowParts";
+import { WorkLogButton, WorkLogList, WorkLogRow } from "../chat/WorkLog";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import * as Schema from "effect/Schema";
 import { writeLocalStorageValue } from "~/hooks/useLocalStorage";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
@@ -142,29 +149,97 @@ function TranscriptReply({
   }
 
   return (
-    <form className="shrink-0 border-t" onSubmit={(event) => void send(event)}>
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 py-3 sm:px-6">
-        <div className="flex items-end gap-2">
-          <textarea
-            aria-label={gt`Message`}
-            className="min-w-0 flex-1 resize-y rounded-md border bg-background px-3 py-2 text-sm"
-            disabled={sending}
-            maxLength={8192}
-            rows={2}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-          <Button type="submit" disabled={sending || !draft.trim()}>
-            {gt`Send`}
-          </Button>
-        </div>
+    <form
+      className="chat-composer-lane flex shrink-0 flex-col gap-1 pt-1.5 pb-4 sm:pt-2 sm:pb-5"
+      onSubmit={(event) => void send(event)}
+    >
+      <ComposerSurface.Shell>
+        <ComposerSurface.Host>
+          <div className="px-4 pt-3.5 pb-2 sm:pt-4">
+            <textarea
+              aria-label={gt`Message`}
+              placeholder={gt`Message`}
+              className="block max-h-[30dvh] w-full resize-none bg-transparent text-base outline-none sm:text-sm"
+              disabled={sending}
+              maxLength={8192}
+              rows={2}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+          </div>
+          <div className="flex items-center justify-end px-2 pb-2">
+            <ComposerPrimaryActions
+              compact={false}
+              canOperateThread
+              pendingAction={null}
+              isRunning={false}
+              canInterrupt={false}
+              isSendBusy={sending}
+              sendDisabledReason={null}
+              isEnvironmentUnavailable={false}
+              isPreparingWorktree={false}
+              hasSendableContent={Boolean(draft.trim())}
+              onPreviousPendingQuestion={() => {}}
+              onInterrupt={() => {}}
+            />
+          </div>
+        </ComposerSurface.Host>
         {result && (
-          <p role="status" className="text-xs text-muted-foreground">
+          <p role="status" className="px-4 pt-1 text-xs text-muted-foreground">
             {result}
           </p>
         )}
-      </div>
+      </ComposerSurface.Shell>
     </form>
+  );
+}
+
+const transcriptUserMarkdown = { userMessage: true, leadingWhitespace: true };
+
+function taskNotificationSummary(text: string): string | undefined {
+  const block = /^<task-notification>\s*([\s\S]*?)\s*<\/task-notification>$/.exec(text.trim());
+  return block?.[1]
+    ?.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]
+    ?.replace(/\s+/g, " ")
+    .trim();
+}
+
+type TranscriptItem = OtisTailPage["items"][number];
+
+function groupToolCalls(items: readonly TranscriptItem[]) {
+  const result: (TranscriptItem | TranscriptItem[])[] = [];
+  for (const item of items) {
+    const previous = result.at(-1);
+    if (!item.tool) result.push(item);
+    else if (Array.isArray(previous)) previous.push(item);
+    else result.push([item]);
+  }
+  return result;
+}
+
+function TranscriptToolCalls({ items }: { items: readonly TranscriptItem[] }) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const first = items[0]?.tool;
+  if (items.length === 1 && first) {
+    return <WorkLogRow label={gt`Called ${{ name: first.name }}`} />;
+  }
+  const Chevron = expanded ? ChevronDown : ChevronRight;
+  return (
+    <WorkLogList>
+      <WorkLogButton
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+        icon={<Chevron aria-hidden className="size-3.5" />}
+        label={gt`${{ count: items.length }} tool calls`}
+      />
+      {expanded &&
+        items.map((item) =>
+          item.tool ? (
+            <WorkLogRow key={item.seq} label={gt`Called ${{ name: item.tool.name }}`} />
+          ) : null,
+        )}
+    </WorkLogList>
   );
 }
 
@@ -283,29 +358,51 @@ function Transcript({
         )}
         {items === null && !error && <p role="status">{gt`Loading transcript…`}</p>}
         {items?.length === 0 && !error && <p role="status">{gt`No messages yet.`}</p>}
-        {items?.map((item) =>
-          item.tool ? (
-            <p key={item.seq} className="text-xs text-muted-foreground">
-              {gt`Called ${{ name: item.tool.name }}`}
-            </p>
-          ) : (
-            <article key={item.seq} className="rounded-lg border px-4 py-3">
-              <h2 className="mb-1 text-xs font-medium text-muted-foreground">
-                {item.from === "parent"
-                  ? gt`Parent`
-                  : item.role === "user"
-                    ? gt`You`
-                    : item.role === "assistant"
-                      ? gt`Assistant`
-                      : gt`System`}
-              </h2>
-              <p className="text-sm wrap-anywhere whitespace-pre-wrap">
-                {item.text}
-                {item.cut && "…"}
-              </p>
-            </article>
-          ),
-        )}
+        {items &&
+          groupToolCalls(items).map((item) => {
+            if (Array.isArray(item)) return <TranscriptToolCalls key={item[0]!.seq} items={item} />;
+            const summary = item.role === "user" ? taskNotificationSummary(item.text) : undefined;
+            if (summary) {
+              return (
+                <SharedTooltipTrigger
+                  key={item.seq}
+                  render={<p className="truncate text-xs text-muted-foreground" />}
+                  label={summary}
+                >
+                  {summary}
+                </SharedTooltipTrigger>
+              );
+            }
+            return (
+              <article key={item.seq} className="rounded-lg border px-4 py-3">
+                <h2 className="mb-1 text-xs font-medium text-muted-foreground">
+                  {item.from === "parent"
+                    ? gt`Parent`
+                    : item.role === "user"
+                      ? gt`You`
+                      : item.role === "assistant"
+                        ? gt`Assistant`
+                        : gt`System`}
+                </h2>
+                {item.role === "user" || item.role === "assistant" ? (
+                  <ChatMarkdown
+                    text={item.cut ? item.text + "…" : item.text}
+                    cwd={undefined}
+                    {...(item.role === "user" && { className: "user-message-markdown" })}
+                    lineBreaks={item.role === "user"}
+                    parseRawHtml={false}
+                    extensions={item.role === "user" ? transcriptUserMarkdown : undefined}
+                    headingLevelOffset={MESSAGE_HEADING_LEVEL}
+                  />
+                ) : (
+                  <p className="text-sm wrap-anywhere whitespace-pre-wrap">
+                    {item.text}
+                    {item.cut && "…"}
+                  </p>
+                )}
+              </article>
+            );
+          })}
         {error && (
           <div className="flex items-center gap-2">
             <p role="status">

@@ -23180,5 +23180,12 @@
   "f9542c595df3565f": "{tokens} tokens hoy",
   "cf6adaf48988e348": "{count} fallos desde que se inició el agente principal",
   "f389254cdfc8c0e7": "Detalles de {title}",
-  "cf20f22bee135444": "Agentes de Otis"
+  "cf20f22bee135444": "Agentes de Otis",
+  "db60450b1e45f4ff": "Elige qué mostrar",
+  "3b275592b5f0300a": "No hay detalles disponibles",
+  "197b9350825945cc": [["count"], " llamadas a herramientas"],
+  "72a9a0a9a0fd6cba": "1 fallo anterior",
+  "8a99a41e6a357b5c": [["count"], " fallos anteriores"],
+  "d374527ff2e7434d": "Ocultar fallos anteriores",
+  "7bb820f21aa868ab": "Otis no pudo ocultar todos los fallos anteriores. Inténtalo de nuevo."
 }

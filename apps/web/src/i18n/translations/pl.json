@@ -24806,5 +24806,12 @@
   "f9542c595df3565f": "Dzisiejsze tokeny: {tokens}",
   "cf6adaf48988e348": "Niepowodzenia od rozpoczęcia sesji nadrzędnej: {count}",
   "f389254cdfc8c0e7": "Szczegóły: {title}",
-  "cf20f22bee135444": "Agenci Otisa"
+  "cf20f22bee135444": "Agenci Otisa",
+  "db60450b1e45f4ff": "Wybierz, co pokazywać",
+  "3b275592b5f0300a": "Brak szczegółów",
+  "197b9350825945cc": ["Wywołania narzędzi (", ["count"], ")"],
+  "72a9a0a9a0fd6cba": "1 starsze niepowodzenie",
+  "8a99a41e6a357b5c": ["Starsze niepowodzenia (", ["count"], ")"],
+  "d374527ff2e7434d": "Ukryj starsze niepowodzenia",
+  "7bb820f21aa868ab": "Otis nie zdołał ukryć wszystkich starszych niepowodzeń. Spróbuj ponownie."
 }

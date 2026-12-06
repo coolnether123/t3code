@@ -5,7 +5,10 @@ import { Info } from "lucide-react";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../ui/popover";
 
 function hasParentModel(node: OtisNode) {
-  return node.modelEvidence !== null || node.model !== "No model assigned";
+  return (
+    node.model.trim().toLowerCase() !== "unobserved" &&
+    (node.modelEvidence !== null || node.model !== "No model assigned")
+  );
 }
 
 export function OtisParentTurnDot({ node }: { node: OtisNode }) {
@@ -19,29 +22,34 @@ export function OtisParentTurnDot({ node }: { node: OtisNode }) {
   ) : null;
 }
 
-export function OtisParentMeta({ node, model }: { node: OtisNode; model: string }) {
+export function useParentCostLabel(node: OtisNode) {
   const gt = useGT();
   const locale = useLocale();
   const cost = fleetParentCost(node);
+  return;
+  cost.kind === "api-equivalent-t3"
+    ? gt`${{
+        cost: `≈${new Intl.NumberFormat(locale, {
+          style: "currency",
+          currency: "USD",
+          ...(cost.usd >= 1000 ? { notation: "compact", maximumFractionDigits: 1 } : {}),
+        }).format(cost.usd)}`,
+      }} today`
+    : cost.kind === "unpriced"
+      ? gt`Unpriced`
+      : cost.kind === "no-usage"
+        ? gt`No usage today`
+        : cost.kind === "unknown"
+          ? gt`Unknown`
+          : gt`Period unknown`;
+}
+
+export function OtisParentMeta({ node, model }: { node: OtisNode; model: string }) {
+  const gt = useGT();
   const running = node.sub.running;
   const activity =
     running > 0 ? gt`${{ count: running }} running` : node.state === "running" ? gt`Working` : null;
-  const costLabel =
-    cost.kind === "api-equivalent-t3"
-      ? gt`${{
-          cost: `≈${new Intl.NumberFormat(locale, {
-            style: "currency",
-            currency: "USD",
-            ...(cost.usd >= 1000 ? { notation: "compact", maximumFractionDigits: 1 } : {}),
-          }).format(cost.usd)}`,
-        }} today`
-      : cost.kind === "unpriced"
-        ? gt`Unpriced`
-        : cost.kind === "no-usage"
-          ? gt`No usage today`
-          : cost.kind === "unknown"
-            ? gt`Unknown`
-            : gt`Period unknown`;
+  const costLabel = useParentCostLabel(node);
   return (
     <span
       data-otis-parent-meta=""
@@ -54,7 +62,7 @@ export function OtisParentMeta({ node, model }: { node: OtisNode; model: string 
         {costLabel}
       </span>
       {activity !== null && (
-        <span data-otis-parent-metric="" className="max-w-full wrap-anywhere">
+        <span data-otis-parent-metric="" aria-label={activity} className="max-w-full wrap-anywhere">
           {activity}
         </span>
       )}
@@ -62,7 +70,13 @@ export function OtisParentMeta({ node, model }: { node: OtisNode; model: string 
   );
 }
 
-export function OtisParentStatus({ node }: { node: OtisNode }) {
+export function OtisParentStatus({
+  node,
+  showFailures = true,
+}: {
+  node: OtisNode;
+  showFailures?: boolean;
+}) {
   const gt = useGT();
   const needsYou = node.waiting + node.sub.waiting;
   return (
@@ -72,7 +86,7 @@ export function OtisParentStatus({ node }: { node: OtisNode }) {
           {gt`${{ count: needsYou }} needs you`}
         </span>
       )}
-      {node.sub.failedUnseen > 0 && (
+      {showFailures && node.sub.failedUnseen > 0 && (
         <span className="whitespace-nowrap rounded-full bg-error-surface px-1 text-xs font-semibold text-error-foreground tabular-nums">
           <span aria-hidden="true">{gt`${{ count: node.sub.failedUnseen }} failed`}</span>
           <span className="sr-only">

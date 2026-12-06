@@ -1000,7 +1000,13 @@ function SidebarEnvironmentScopePicker(props: {
   );
 }
 
-export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
+export default function Sidebar({
+  routeReveal,
+  belowHeader,
+}: {
+  routeReveal: SidebarRouteReveal;
+  belowHeader?: ReactNode;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const {
@@ -3341,6 +3347,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
+      {belowHeader}
       <SidebarContent
         ref={sidebarContentRef}
         className="min-h-full"

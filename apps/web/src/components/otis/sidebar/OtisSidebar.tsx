@@ -19,6 +19,7 @@ import {
 } from "@t3tools/client-runtime/otis/tree";
 import { isElectron } from "~/env";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
 import { useThreadRefs } from "~/state/entities";
@@ -27,10 +28,12 @@ import { buildThreadRouteParams } from "~/threadRoutes";
 import { SidebarChromeHeader } from "../../sidebar/SidebarChrome";
 import { useSidebar, useSidebarVisibility } from "../../ui/sidebar";
 import { OtisButton } from "../OtisButton";
+import { useFleetTitle } from "./FleetTitle";
 import { OtisPlanStrip } from "./OtisPlanStrip";
 import { OtisDoneFold } from "./OtisDoneFold";
 import { OtisTreeRow, OtisRowMeta } from "./OtisTreeRow";
 import { OtisParentDetails, OtisParentStatus, OtisParentTurnDot } from "./OtisParentMeta";
+import { OtisOlderFailures } from "./OtisOlderFailures";
 import { useOtisRowMenu } from "./useOtisRowMenu";
 import { readWorkerNodes, useFleet } from "./fleetData";
 import { useConnectingParents } from "./MakeParent";
@@ -42,12 +45,12 @@ const noIds: readonly string[] = [];
 function FleetList({
   fleet,
   environmentId,
-  otherChats,
+  renderOtherChats,
   onOtherChats,
 }: {
   fleet: FleetState;
   environmentId: EnvironmentId;
-  otherChats?: ReactNode;
+  renderOtherChats?: ((belowHeader: ReactNode) => ReactNode) | undefined;
   onOtherChats: () => void;
 }) {
   const gt = useGT();
@@ -84,12 +87,32 @@ function FleetList({
   const path = phonePath.filter((id) => nodes.has(id));
   const parent = isMobile ? nodes.get(path.at(-1) ?? "") : undefined;
   const parentLabels = parent && fleetRowLabels(parent, nodes, false);
+  const parentTitle = useFleetTitle(parent);
   const expanded = new Set(isMobile ? path : expandedIds);
-  const rows = flattenFleet(nodes, expanded);
+  const [openFailureGroups, setOpenFailureGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const failureCutoff = Date.parse(useNowMinute() + ":00Z") - 24 * 60 * 60 * 1000;
+  const olderFailures = new Map<string, string[]>();
+  const olderFailureParents = new Map<string, string>();
   const children = new Map<string, { count: number; represented: number }>();
   const bound = new Set<string>();
   for (const node of nodes.values()) {
     if (node.parent !== null) {
+      if (
+        node.kind !== "lane" &&
+        node.state === "failed" &&
+        !node.seenAt &&
+        !node.waiting &&
+        !node.sub.waiting &&
+        !node.sub.running &&
+        !node.sub.queued &&
+        Date.parse(node.endedAt ?? node.observedAt) < failureCutoff
+      ) {
+        const failures = olderFailures.get(node.parent);
+        if (failures) failures.push(node.id);
+        else olderFailures.set(node.parent, [node.id]);
+        olderFailureParents.set(node.id, node.parent);
+        if (!openFailureGroups.has(node.parent)) expanded.delete(node.id);
+      }
       const group = children.get(node.parent) ?? { count: 0, represented: 0 };
       children.set(node.parent, {
         count: group.count + 1,
@@ -134,7 +157,7 @@ function FleetList({
     }
   });
   const workerLinks =
-    otherChats || workersExpanded
+    renderOtherChats || workersExpanded
       ? workerChats.map((node) => (
           <button key={node.id} data-fleet-link="" onClick={() => open(node)}>
             <span className="truncate">{node.title}</span>
@@ -161,16 +184,15 @@ function FleetList({
       />
     ) : null;
   };
-  if (otherChats) {
-    return (
+  if (renderOtherChats) {
+    return renderOtherChats(
       <>
         <button data-fleet-link="" className="shrink-0 border-b" onClick={onOtherChats}>
           <ChevronLeft size={14} />
           {gt`Back to Otis fleet`}
         </button>
         {workerChats.length > 0 && <div className="max-h-[40%] overflow-y-auto">{workerLinks}</div>}
-        {otherChats}
-      </>
+      </>,
     );
   }
   const items: ReactNode[] = [];
@@ -181,9 +203,35 @@ function FleetList({
       items.push(done(row.node, row.depth + 1));
     }
   };
-  for (const { node, depth } of rows) {
+  const emittedFailureGroups = new Set<string>();
+  for (const { node, depth } of flattenFleet(nodes, expanded)) {
     if (isMobile && node.parent !== (parent?.id ?? null)) continue;
     closeGroups(depth);
+    const failureParent = olderFailureParents.get(node.id);
+    if (failureParent !== undefined) {
+      const openGroup = openFailureGroups.has(failureParent);
+      if (!emittedFailureGroups.has(failureParent)) {
+        emittedFailureGroups.add(failureParent);
+        items.push(
+          <OtisOlderFailures
+            key={`older-failures:${failureParent}`}
+            environmentId={environmentId}
+            nodeIds={olderFailures.get(failureParent)!}
+            depth={depth}
+            open={openGroup}
+            onToggle={() =>
+              setOpenFailureGroups((previous) => {
+                const next = new Set(previous);
+                if (next.has(failureParent)) next.delete(failureParent);
+                else next.add(failureParent);
+                return next;
+              })
+            }
+          />,
+        );
+      }
+      if (!openGroup) continue;
+    }
     items.push(
       <OtisTreeRow
         key={node.id}
@@ -191,6 +239,7 @@ function FleetList({
         {...fleetRowLabels(node, nodes, !expanded.has(node.id))}
         depth={depth}
         narrow={isMobile}
+        bulkDismiss={failureParent !== undefined}
         expanded={expanded.has(node.id)}
         childCount={children.get(node.id)?.count ?? 0}
         question={questions.get(node.id)}
@@ -217,17 +266,21 @@ function FleetList({
               data-fleet-link=""
               className="min-w-0 flex-1"
               onClick={() => setPhonePath(path.slice(0, -1))}
-              aria-label={gt`Back from ${{ title: parent.title }}`}
+              aria-label={gt`Back from ${{ title: parentTitle ?? parent.title }}`}
             >
               <ChevronLeft size={16} className="shrink-0" />
               {parent.kind === "lane" && <OtisParentTurnDot node={parent} />}
-              <span className="truncate">{path.map((id) => nodes.get(id)?.title).join(" / ")}</span>
+              <span className="truncate">
+                {path
+                  .map((id) => (id === parent.id ? parentTitle : nodes.get(id)?.title))
+                  .join(" / ")}
+              </span>
             </button>
             {parent.kind === "lane" && (
               <OtisParentDetails
                 node={parent}
                 labels={parentLabels}
-                title={parentLabels.title}
+                title={parentTitle ?? parentLabels.title}
                 question={questions.get(parent.id)}
               />
             )}
@@ -316,7 +369,7 @@ function FleetList({
   );
 }
 
-export function OtisSidebar({ children }: { children: ReactNode }) {
+export function OtisSidebar({ children }: { children: (belowHeader?: ReactNode) => ReactNode }) {
   const gt = useGT();
   const fleet = useFleet();
   const environmentId = usePrimaryEnvironmentId();
@@ -331,7 +384,7 @@ export function OtisSidebar({ children }: { children: ReactNode }) {
             {gt`Otis tree unavailable. Showing all chats.`}
           </div>
         )}
-        {children}
+        {children()}
       </>
     );
   return other || (visible && activity.visible) ? (
@@ -339,7 +392,7 @@ export function OtisSidebar({ children }: { children: ReactNode }) {
       key={environmentId}
       fleet={fleet}
       environmentId={environmentId}
-      otherChats={other ? children : undefined}
+      renderOtherChats={other ? children : undefined}
       onOtherChats={() => setOther(!other)}
     />
   ) : null;

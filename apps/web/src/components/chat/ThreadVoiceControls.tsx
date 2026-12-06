@@ -293,6 +293,7 @@ export function ThreadVoiceControls({
         }
         status={callStatusLabel(state, call)}
         error={configurationError ?? (state === "error" ? detail : undefined)}
+        noticeHost={otisHost.notice}
         start={() =>
           void sessionRef.current?.start(
             {
@@ -312,7 +313,7 @@ export function ThreadVoiceControls({
         mute={(muted) => sessionRef.current?.setMuted(muted)}
         speaker={(enabled) => audioRef.current?.setSpeaker(enabled)}
       />,
-      otisHost,
+      otisHost.chrome,
     );
   return (
     <Popover open={expanded} onOpenChange={setExpanded}>

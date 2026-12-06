@@ -1,6 +1,7 @@
 import { OtisRing } from "./OtisRing";
 import { useRouter } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { MenuIcon, PhoneIcon, Minimize2Icon, MicOffIcon, Volume2Icon } from "lucide-react";
 import { useSidebar } from "../ui/sidebar";
 import "./otis.css";
@@ -11,6 +12,7 @@ export function OtisChrome(props: {
   ready: boolean;
   status: string;
   error?: string | undefined;
+  noticeHost?: HTMLElement | null;
   retry?: (() => void) | undefined;
   start: () => void;
   end: () => void;
@@ -36,6 +38,23 @@ export function OtisChrome(props: {
     return () => clearInterval(timer);
   }, [props.active]);
   const showCall = full && props.active;
+  const notice = error ? (
+    <p
+      role="alert"
+      className="pointer-events-auto mx-4 mb-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl bg-otis-chip px-4.5 py-2 text-sm text-otis-chip-text"
+    >
+      <span className="min-w-0 wrap-anywhere">{error}</span>
+      {props.canCall !== false && props.retry ? (
+        <button
+          type="button"
+          className="shrink-0 rounded-full border border-current px-2.5 py-1 text-xs font-medium hover:bg-white/10"
+          onClick={props.retry}
+        >
+          Retry call
+        </button>
+      ) : null}
+    </p>
+  ) : null;
   const chats = () => {
     if (isMobile) setOpenMobile(true);
     else if (props.active) {
@@ -113,14 +132,7 @@ export function OtisChrome(props: {
           <div className="absolute top-[210px] w-full text-center text-3xl font-medium tracking-otis-timer text-otis-timer [&_p]:p-3 [&_p]:text-sm [&_p]:tracking-normal">
             {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
             <p role="status">{props.status}</p>
-            {error ? (
-              <p role="alert">
-                {error}
-                {props.canCall !== false && props.retry ? (
-                  <button onClick={props.retry}>Retry call</button>
-                ) : null}
-              </p>
-            ) : null}
+            {notice}
           </div>
           <div className="absolute inset-x-0 bottom-[52px] flex justify-around gap-2 px-5.5 text-center text-base [&_span]:mx-auto [&_span]:mb-2.5 [&_span]:grid [&_span]:size-[86px] [&_span]:max-w-[22vw] [&_span]:place-items-center [&_span]:rounded-full [&_svg]:size-[34px]">
             <button
@@ -170,17 +182,7 @@ export function OtisChrome(props: {
               Return to call
             </button>
           ) : null}
-          {error ? (
-            <p
-              role="alert"
-              className="pointer-events-auto absolute inset-x-4 bottom-[210px] wrap-anywhere rounded-2xl bg-otis-chip px-4.5 py-3 text-otis-chip-text"
-            >
-              {error}
-              {props.canCall !== false && props.retry ? (
-                <button onClick={props.retry}>Retry call</button>
-              ) : null}
-            </p>
-          ) : null}
+          {props.noticeHost ? createPortal(notice, props.noticeHost) : notice}
         </>
       )}
     </div>

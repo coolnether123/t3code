@@ -193,6 +193,7 @@ it("opens the native parent chat, expands its children, and follows it on deskto
   expect(header?.textContent).toContain("Astra");
   expect(header?.textContent).toContain("2 running");
   await expect.element(lane.getByRole("button", { name: "Details for Otis #1" })).toBeVisible();
+  await expect.element(lane.getByLabelText("2 running")).toBeVisible();
   await expect.element(lane.getByRole("button", { name: "Done · 1" })).toBeVisible();
   await page.screenshot({ path: "__screenshots__/fleet-v1-phone.png" });
   await lane.getByRole("button", { name: "Open chat", exact: true }).click();
