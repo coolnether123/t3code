@@ -8,6 +8,7 @@ import { useRelativeTimeState } from "~/hooks/useRelativeTimeState";
 import { useOtisRowMenu } from "./useOtisRowMenu";
 import { runFleetAction } from "./fleetData";
 import { usePrimaryEnvironmentId } from "~/state/environments";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { memo, useRef, useState, type ReactNode } from "react";
 
 interface Props extends ReturnType<typeof fleetRowLabels> {
@@ -112,8 +113,12 @@ function RowMeta({
     .filter(Boolean)
     .join(" · ");
   return (
-    <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <span className="flex min-w-0 flex-1 items-center gap-1" title={detail.full}>
+    <SharedTooltipTrigger
+      render={<span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" />}
+      label={[detail.full, full].filter(Boolean).join("\n")}
+      className="whitespace-pre-line"
+    >
+      <span className="flex min-w-0 flex-1 items-center gap-1">
         {detail.counts.map(({ Icon, count, label }) => (
           <span
             key={label}
@@ -129,11 +134,10 @@ function RowMeta({
       <span
         className="shrink-0 whitespace-nowrap text-right tabular-nums"
         aria-label={gt`API-equivalent cost and tokens: ${{ metrics: full }}`}
-        title={full}
       >
         {metrics}
       </span>
-    </span>
+    </SharedTooltipTrigger>
   );
 }
 

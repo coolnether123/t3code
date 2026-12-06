@@ -18,6 +18,7 @@ import { ComposerSurface } from "../chat/ComposerSurface";
 import { MESSAGE_HEADING_LEVEL } from "../chat/TimelineRowParts";
 import { WorkLogButton, WorkLogList, WorkLogRow } from "../chat/WorkLog";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import * as Schema from "effect/Schema";
 import { writeLocalStorageValue } from "~/hooks/useLocalStorage";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
@@ -363,13 +364,13 @@ function Transcript({
             const summary = item.role === "user" ? taskNotificationSummary(item.text) : undefined;
             if (summary) {
               return (
-                <p
+                <SharedTooltipTrigger
                   key={item.seq}
-                  className="truncate text-xs text-muted-foreground"
-                  title={summary}
+                  render={<p className="truncate text-xs text-muted-foreground" />}
+                  label={summary}
                 >
                   {summary}
-                </p>
+                </SharedTooltipTrigger>
               );
             }
             return (
@@ -387,7 +388,7 @@ function Transcript({
                   <ChatMarkdown
                     text={item.cut ? item.text + "…" : item.text}
                     cwd={undefined}
-                    className={item.role === "user" ? "user-message-markdown" : undefined}
+                    {...(item.role === "user" && { className: "user-message-markdown" })}
                     lineBreaks={item.role === "user"}
                     parseRawHtml={false}
                     extensions={item.role === "user" ? transcriptUserMarkdown : undefined}

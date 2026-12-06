@@ -1,5 +1,6 @@
 import { EnvironmentId, ThreadId, type OtisNode } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useQuietThreadShell } from "~/state/entities";
 
 export function useFleetTitle(node: OtisNode | undefined): string | undefined {
@@ -14,8 +15,12 @@ export function useFleetTitle(node: OtisNode | undefined): string | undefined {
 
 export function FleetTitle({ title, detail }: { title: string; detail?: string | null }) {
   return (
-    <span className="block min-w-0 truncate" title={detail ? title + "\n" + detail : title}>
+    <SharedTooltipTrigger
+      render={<span className="block min-w-0 truncate" />}
+      label={detail ? title + "\n" + detail : title}
+      className="whitespace-pre-line"
+    >
       {title}
-    </span>
+    </SharedTooltipTrigger>
   );
 }
