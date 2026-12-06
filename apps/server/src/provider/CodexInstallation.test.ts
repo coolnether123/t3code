@@ -247,7 +247,11 @@ it.effect.each([{ layout: "npm bin symlink", persists: true }])(
   ({ layout, persists }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-install-test-" });
+      const path = yield* Path.Path;
+      const baseDir = (yield* fs.makeTempDirectoryScoped({
+        prefix: "t3-codex-install-test-",
+        directory: path.resolve("."),
+      })).replaceAll("\\", "/");
       const packageDirectory =
         layout === "npm shim"
           ? `${baseDir}/local/node_modules/@openai/codex`
