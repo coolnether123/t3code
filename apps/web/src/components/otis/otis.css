@@ -18,6 +18,15 @@
 [data-otis-screen="true"] [data-timeline-root] {
   background: #000;
 }
+[data-otis-screen="true"] [data-provider-status-banner] {
+  --warning-foreground: var(--color-amber-300);
+  --error-foreground: var(--color-red-300);
+  --background: #15100a;
+  --glass-opacity: 100%;
+  --popover: #302312;
+  --input: #694c2e;
+  --accent: #3b2813;
+}
 [data-otis-screen="true"] [data-message-role="assistant"] {
   background: #232323;
   border-radius: 26px;

@@ -187,6 +187,7 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   return (
     <div className="pointer-events-auto mx-auto w-fit max-w-[calc(100%-2rem)] pt-3">
       <Alert
+        data-provider-status-banner
         variant={isWarning ? "warning" : "error"}
         role={incompatible && incompatible.status !== "broken" ? "status" : "alert"}
         surface="glass"
