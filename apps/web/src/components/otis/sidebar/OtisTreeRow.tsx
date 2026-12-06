@@ -1,4 +1,4 @@
-import { FleetTitle } from "./FleetTitle";
+import { FleetTitle, useFleetTitle } from "./FleetTitle";
 import { useGT } from "gt-react";
 import { randomUUID } from "~/lib/utils";
 import type { OtisNode } from "@t3tools/contracts";
@@ -80,7 +80,7 @@ function useOtisRowDetail(node: OtisNode, labels: ReturnType<typeof fleetRowLabe
   const age = useRelativeTimeState(lane ? null : (node.endedAt ?? node.startedAt));
   const elapsed = age.status === "relative" ? (node.endedAt ? age.label : age.value) : null;
   const state = [
-    labels.model,
+    labels.model.trim().toLowerCase() === "unobserved" ? null : labels.model,
     counts.length ? null : node.waiting ? gt`Needs you` : labels.state || gt`Idle`,
     elapsed,
   ]
@@ -164,7 +164,8 @@ export const OtisTreeRow = memo(function OtisTreeRow({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const attempt = useRef<{ type: "seen" | "retry"; id: string } | null>(null);
-  const title = question || labels.title;
+  const fleetTitle = useFleetTitle(node);
+  const title = question || fleetTitle || labels.title;
   const failedAt = node.state === "failed" ? (node.endedAt ?? node.observedAt) : null;
   const failureAge = useRelativeTimeState(failedAt);
   const retryWindowMs = 24 * 60 * 60 * 1000;

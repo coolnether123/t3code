@@ -27,6 +27,7 @@ import { buildThreadRouteParams } from "~/threadRoutes";
 import { SidebarChromeHeader } from "../../sidebar/SidebarChrome";
 import { useSidebar, useSidebarVisibility } from "../../ui/sidebar";
 import { OtisButton } from "../OtisButton";
+import { useFleetTitle } from "./FleetTitle";
 import { OtisPlanStrip } from "./OtisPlanStrip";
 import { OtisDoneFold } from "./OtisDoneFold";
 import { OtisTreeRow, NeedsYouPill, OtisRowMeta } from "./OtisTreeRow";
@@ -79,6 +80,7 @@ function FleetList({
   const { nodes, unassigned } = groupSidebarWorkers(fleet.nodes, featuredWorkers);
   const path = phonePath.filter((id) => nodes.has(id));
   const parent = isMobile ? nodes.get(path.at(-1) ?? "") : undefined;
+  const parentTitle = useFleetTitle(parent);
   const expanded = new Set(isMobile ? path : expandedIds);
   const rows = flattenFleet(nodes, expanded);
   const children = new Map<string, { count: number; represented: number }>();
@@ -211,10 +213,10 @@ function FleetList({
           <button
             data-fleet-link=""
             onClick={() => setPhonePath(path.slice(0, -1))}
-            aria-label={gt`Back from ${{ title: parent.title }}`}
+            aria-label={gt`Back from ${{ title: parentTitle ?? parent.title }}`}
           >
             <ChevronLeft size={16} />
-            <span className="truncate">{path.map((id) => nodes.get(id)?.title).join(" / ")}</span>
+            <span className="truncate">{path.map((id) => (id === parent.id ? parentTitle : nodes.get(id)?.title)).join(" / ")}</span>
             {parent.kind === "lane" && <NeedsYouPill node={parent} />}
           </button>
           <div className="px-3">
