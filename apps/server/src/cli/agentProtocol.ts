@@ -129,13 +129,9 @@ export function decodeAgentAction(json: string): AgentAction {
     reject("Agent project creation requires an existing directory.");
   if (
     command.type === "thread.create" &&
-    (command.runtimeMode !== "approval-required" ||
-      command.branch !== null ||
-      command.worktreePath !== null)
+    (command.branch !== null || command.worktreePath !== null)
   )
-    reject(
-      "New agent CLI threads require approval-required mode and the project's existing checkout.",
-    );
+    reject("New agent CLI threads require the project's existing checkout.");
   if (command.type === "runtime-request.respond" && command.decision === "acceptForSession")
     reject("Session-wide approval is not exposed by t3 agent. Respond to one request.");
   if (

@@ -4,6 +4,7 @@ import {
   type RunId,
   idleCompactionOf,
   isProviderAvailable,
+  isRuntimeModeAbove,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -138,7 +139,6 @@ import {
   refuseAgentModePick,
   resolveInteractionMode,
   resolveRuntimeMode,
-  runtimeModeRank,
   taskPrompt,
 } from "./delegatedTaskModes.ts";
 import {
@@ -2511,7 +2511,7 @@ const make = Effect.gen(function* () {
     },
     modes: { readonly runtimeMode: RuntimeMode; readonly interactionMode: ProviderInteractionMode },
   ) =>
-    runtimeModeRank(modes.runtimeMode) <= runtimeModeRank(limits.runtimeMode) &&
+    !isRuntimeModeAbove(modes.runtimeMode, limits.runtimeMode) &&
     interactionModeRank(modes.interactionMode) <= interactionModeRank(limits.interactionMode);
 
   /**

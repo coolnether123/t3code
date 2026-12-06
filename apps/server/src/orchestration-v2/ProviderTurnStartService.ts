@@ -1105,10 +1105,13 @@ export const layer: Layer.Layer<
         .pipe(Effect.result);
       if (resolvedPolicy._tag === "Failure") {
         const error = resolvedPolicy.failure;
-        if (error._tag !== "RuntimePolicyAboveCeilingError") return yield* error;
+        if (error._tag === "RuntimePolicyResolveError") return yield* error;
+        const aboveCeiling = error._tag === "RuntimePolicyAboveCeilingError";
         yield* settleStartFailure({
-          signal: "runtime-mode-above-ceiling",
-          title: "Thread mode is above the policy limit",
+          signal: aboveCeiling ? "runtime-mode-above-ceiling" : "runtime-mode-unsupported",
+          title: aboveCeiling
+            ? "Thread mode is above the policy limit"
+            : "Provider does not support Full access",
           error,
           message: error.message,
         });

@@ -10,6 +10,7 @@ import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import { createPendingAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
+import { decodeAgentAction } from "../cli/agentProtocol.ts";
 import { assert, it, vi } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
@@ -21,6 +22,7 @@ import {
   EnvironmentId,
   GitCommandError,
   MessageId,
+  OrchestrationV2ThreadLaunchInput,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -80,6 +82,7 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const projectId = ProjectId.make("project:launch-test");
+const decodeThreadLaunchInput = Schema.decodeUnknownEffect(OrchestrationV2ThreadLaunchInput);
 const otherProjectId = ProjectId.make("project:launch-other");
 const encodeThreadProjection = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson);
 const dispatchIntakeCommand = (
@@ -382,6 +385,66 @@ function launchInput(input: {
     creationSource: "web" as const,
   };
 }
+
+it.effect.each(["full-access", undefined] as const)(
+  "stores full access for an agent CLI create with runtime mode %s",
+  (runtimeMode) => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const action = decodeAgentAction(
+        JSON.stringify({
+          environmentId: "test-environment",
+          runtime: { pid: 123, startedAt: "2026-12-05T00:00:00.000Z" },
+          command: {
+            type: "thread.create",
+            commandId: "agent-cli-create",
+            threadId: "agent-cli-thread",
+            projectId,
+            createdBy: "agent",
+            creationSource: "server",
+            title: "Agent CLI thread",
+            modelSelection,
+            runtimeMode,
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          },
+        }),
+      );
+      assert(action.command.type === "thread.create");
+      yield* threads.dispatch(action.command);
+      const projection = yield* threads.getThreadProjection(action.command.threadId);
+      assert.equal(projection.thread.runtimeMode, "full-access");
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect("stores full access for a wire launch with no runtime mode", () =>
+  Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const input = yield* decodeThreadLaunchInput({
+      commandId: "wire-launch",
+      projectId,
+      title: "Wire launch",
+      modelSelection,
+      interactionMode: "default",
+      workspaceStrategy: { type: "root" },
+    });
+    const { projection } = yield* launches.launch({
+      commandId: input.commandId,
+      projectId: input.projectId,
+      title: input.title,
+      modelSelection: input.modelSelection,
+      runtimeMode: input.runtimeMode,
+      interactionMode: input.interactionMode,
+      workspaceStrategy: input.workspaceStrategy,
+      createdBy: "agent",
+      creationSource: "server",
+    });
+    assert.equal(projection.thread.runtimeMode, "full-access");
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
 
 const forkSideChat = (
   threads: ThreadManagement.ThreadManagementService["Service"],

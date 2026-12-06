@@ -54,9 +54,15 @@ export class RuntimePolicyAboveCeilingError extends Schema.TaggedError<RuntimePo
 
 export const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
+class RuntimePolicyUnsupportedModeError extends Schema.TaggedError<RuntimePolicyUnsupportedModeError>()(
+  "RuntimePolicyUnsupportedModeError",
+  { message: Schema.String },
+) {}
+
 export const RuntimePolicyV2Error = Schema.Union([
   RuntimePolicyResolveError,
   RuntimePolicyAboveCeilingError,
+  RuntimePolicyUnsupportedModeError,
 ]);
 export type RuntimePolicyV2Error = typeof RuntimePolicyV2Error.Type;
 
@@ -152,6 +158,12 @@ export const layerFromProjectStore: Layer.Layer<
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
+        const runtimeMode = providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes);
+        if (input.thread.runtimeMode === "full-access" && runtimeMode !== "full-access") {
+          return yield* new RuntimePolicyUnsupportedModeError({
+            message: `Provider ${input.modelSelection.instanceId} does not support Full access. Switch this thread's mode or provider to continue.`,
+          });
+        }
         const cwd =
           input.thread.worktreePath ??
           (yield* projects.get(input.thread.projectId).pipe(
@@ -191,7 +203,7 @@ export const layerFromProjectStore: Layer.Layer<
             ),
           );
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
+          runtimeMode,
           interactionMode: input.thread.interactionMode,
           ...(input.thread.subagentBackend === undefined
             ? {}

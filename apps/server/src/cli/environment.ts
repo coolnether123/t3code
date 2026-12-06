@@ -1,5 +1,6 @@
 import {
   AuthMcpClientAccess,
+  DEFAULT_RUNTIME_MODE,
   EnvironmentId,
   PeerLinkError,
   peerLinkFailureKind,
@@ -231,7 +232,7 @@ const environmentLinkCommand = Command.make("link", {
     Flag.withDescription(
       "What this environment's agents may do there: read-only, or the broadest runtime mode.",
     ),
-    Flag.withDefault("approval-required" as const),
+    Flag.withDefault(DEFAULT_RUNTIME_MODE),
   ),
 }).pipe(
   Command.withDescription(

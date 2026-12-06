@@ -1,6 +1,7 @@
 import {
   AcpRegistryOperationError,
   CommandId,
+  DEFAULT_RUNTIME_MODE,
   ThreadId,
   type AcpRegistryImportSessionInput,
   type AcpRegistryImportSessionResult,
@@ -214,7 +215,7 @@ const make = Effect.gen(function* () {
           projectId: input.projectId,
           title: input.title ?? "Imported ACP session",
           modelSelection: { instanceId: input.instanceId, model },
-          runtimeMode: "approval-required",
+          runtimeMode: DEFAULT_RUNTIME_MODE,
           interactionMode: "default",
           workspaceStrategy: { type: "root" },
           importedNativeThread: {

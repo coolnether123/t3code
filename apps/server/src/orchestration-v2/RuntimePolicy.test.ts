@@ -70,6 +70,7 @@ function makeThread(input: {
 const grokInstanceId = ProviderInstanceId.make("grok");
 const antigravityInstanceId = ProviderInstanceId.make("antigravity");
 const supportedRuntimeModesByInstance = new Map<ProviderInstanceId, ReadonlyArray<RuntimeMode>>([
+  [ProviderInstanceId.make("supervised-only"), ["approval-required"]],
   [grokInstanceId, ["approval-required", "auto", "full-access"]],
   [antigravityInstanceId, ["approval-required", "auto-accept-edits", "full-access"]],
 ]);
@@ -183,6 +184,11 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
       assert.equal(yield* modeFor(grokInstanceId, "auto"), "auto");
       assert.equal(yield* modeFor(grokInstanceId, "full-access"), "full-access");
       assert.equal(yield* modeFor(providerInstanceId, "auto-accept-edits"), "auto-accept-edits");
+      const rejected = yield* modeFor(
+        ProviderInstanceId.make("supervised-only"),
+        "full-access",
+      ).pipe(Effect.flip);
+      assert.include(rejected.message, "does not support Full access");
     }),
   );
 });

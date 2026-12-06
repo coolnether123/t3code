@@ -4018,6 +4018,11 @@ describe("OrchestratorMcpService provider resolution", () => {
       Effect.gen(function* () {
         assert.equal(yield* resolveRuntimeMode("full-access", "inherit", muse), "full-access");
         assert.equal(yield* resolveRuntimeMode("auto", undefined, muse), "approval-required");
+        const rejected = yield* resolveRuntimeMode("full-access", undefined, {
+          ...muse,
+          supportedRuntimeModes: ["approval-required"],
+        }).pipe(Effect.flip);
+        assert.equal(rejected.code, "invalid_request");
       }),
     );
   });

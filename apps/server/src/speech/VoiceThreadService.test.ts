@@ -780,6 +780,7 @@ it.effect(
       expect(opened).toEqual(["otis-main", "otis-main"]);
       const snapshot = yield* service.snapshot(opened[0]!);
       expect(snapshot.projection.thread.title).toBe("Otis");
+      expect(snapshot.projection.thread.runtimeMode).toBe("full-access");
       expect(snapshot.projection.thread.modelSelection.model).toBe("gpt-6.1-sol");
       const config = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
