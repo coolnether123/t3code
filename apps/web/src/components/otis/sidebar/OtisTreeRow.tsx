@@ -77,19 +77,34 @@ function useOtisRowDetail(node: OtisNode, labels: ReturnType<typeof fleetRowLabe
       count: node.sub.failedUnseen,
       label: gt`${{ count: node.sub.failedUnseen }} failed`,
     },
-    { Icon: Check, count: node.sub.done, label: gt`${{ count: node.sub.done }} done` },
   ].filter(({ count }) => lane && (count ?? 0) > 0);
+  const doneCount = node.sub.done ?? 0;
+  const done =
+    lane && doneCount > 0
+      ? { Icon: Check, count: doneCount, label: gt`${{ count: doneCount }} done` }
+      : null;
   const age = useRelativeTimeState(lane ? null : (node.endedAt ?? node.startedAt));
   const elapsed = age.status === "relative" ? (node.endedAt ? age.label : age.value) : null;
   const state = [
     labels.model.trim().toLowerCase() === "unobserved" ? null : labels.model,
-    counts.length ? null : node.waiting ? gt`Needs you` : labels.state || gt`Idle`,
+    counts.length || done ? null : node.waiting ? gt`Needs you` : labels.state || gt`Idle`,
     elapsed,
   ]
     .filter(Boolean)
     .join(" · ");
-  const full = [state, ...counts.map(({ label }) => label)].filter(Boolean).join(" · ");
-  return { counts, state, full };
+  const full = [state, ...counts.map(({ label }) => label), done?.label]
+    .filter(Boolean)
+    .join(" · ");
+  return { counts, done, state, full };
+}
+
+function CountChip({ Icon, count, label }: ReturnType<typeof useOtisRowDetail>["counts"][number]) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-0.5 tabular-nums" aria-label={label}>
+      <Icon aria-hidden="true" className="size-2.5" />
+      <span aria-hidden="true">{count}</span>
+    </span>
+  );
 }
 
 function RowMeta({
@@ -112,31 +127,38 @@ function RowMeta({
   const full = [cost, tokens && (node.kind === "lane" ? gt`${{ tokens }} today` : tokens)]
     .filter(Boolean)
     .join(" · ");
+  const hasCounts = detail.counts.length > 0 || detail.done !== null;
+  const state = detail.state ? (
+    <span className={hasCounts ? "min-w-[3ch] flex-1 truncate" : "min-w-0 flex-1 truncate"}>
+      {detail.state}
+    </span>
+  ) : null;
   return (
     <SharedTooltipTrigger
-      render={<span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" />}
+      render={
+        <span
+          className={
+            hasCounts
+              ? "flex h-4 min-w-0 flex-wrap content-start items-center gap-x-1 overflow-clip whitespace-nowrap text-xs leading-4 text-muted-foreground"
+              : "flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+          }
+        />
+      }
       label={[detail.full, full].filter(Boolean).join("\n")}
       className="whitespace-pre-line"
     >
-      <span className="flex min-w-0 flex-1 items-center gap-1">
-        {detail.counts.map(({ Icon, count, label }) => (
-          <span
-            key={label}
-            className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
-            aria-label={label}
-          >
-            <Icon aria-hidden="true" className="size-2.5" />
-            <span aria-hidden="true">{count}</span>
-          </span>
-        ))}
-        <span className="truncate">{detail.state}</span>
-      </span>
+      {detail.counts.map((chip) => (
+        <CountChip key={chip.label} {...chip} />
+      ))}
+      {hasCounts ? null : state}
       <span
-        className="shrink-0 whitespace-nowrap text-right tabular-nums"
+        className="ml-auto shrink-0 whitespace-nowrap tabular-nums"
         aria-label={gt`API-equivalent cost and tokens: ${{ metrics: full }}`}
       >
         {metrics}
       </span>
+      {detail.done && <CountChip {...detail.done} />}
+      {hasCounts ? state : null}
     </SharedTooltipTrigger>
   );
 }
