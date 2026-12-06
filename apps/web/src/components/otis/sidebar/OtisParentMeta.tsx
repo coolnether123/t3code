@@ -32,11 +32,13 @@ export function OtisParentMeta({ node, model }: { node: OtisNode; model: string 
         : null;
   const costLabel =
     cost.kind === "api-equivalent-t3"
-      ? `≈${new Intl.NumberFormat(locale, {
-          style: "currency",
-          currency: "USD",
-          ...(cost.usd >= 1000 ? { notation: "compact", maximumFractionDigits: 1 } : {}),
-        }).format(cost.usd)}`
+      ? gt("{cost} today", {
+          cost: `≈${new Intl.NumberFormat(locale, {
+            style: "currency",
+            currency: "USD",
+            ...(cost.usd >= 1000 ? { notation: "compact", maximumFractionDigits: 1 } : {}),
+          }).format(cost.usd)}`,
+        })
       : cost.kind === "unpriced"
         ? gt("Unpriced")
         : cost.kind === "no-usage"
@@ -47,34 +49,19 @@ export function OtisParentMeta({ node, model }: { node: OtisNode; model: string 
   return (
     <span
       data-otis-parent-meta=""
-      className="@container/otis-parent-meta -me-1 block text-xs text-sidebar-foreground/80 tabular-nums"
+      className="-me-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs text-sidebar-foreground/80 tabular-nums"
     >
-      <span className="flex flex-wrap items-baseline gap-x-px @min-[15em]/otis-parent-meta:flex-nowrap">
-        <span data-otis-parent-metric="" className="min-w-[3ch] max-w-full truncate">
-          {hasParentModel(node) ? model : gt("No model")}
-        </span>
-        <span className="inline-flex max-w-full shrink-0 items-baseline gap-x-px">
-          <span aria-hidden="true">·</span>
-          {cost.kind === "api-equivalent-t3" ? (
-            <span data-otis-parent-metric="" className="whitespace-nowrap">
-              <span aria-hidden="true" className="@min-[12rem]/otis-parent-meta:hidden">
-                {costLabel}
-              </span>
-              <span className="sr-only @min-[12rem]/otis-parent-meta:not-sr-only">
-                {gt("{cost} today", { cost: costLabel })}
-              </span>
-            </span>
-          ) : (
-            <span data-otis-parent-metric="">{costLabel}</span>
-          )}
-        </span>
-        {activity !== null && (
-          <span className="inline-flex shrink-0 items-baseline gap-x-px whitespace-nowrap">
-            <span aria-hidden="true">·</span>
-            <span data-otis-parent-metric="">{activity}</span>
-          </span>
-        )}
+      <span data-otis-parent-metric="" className="max-w-full truncate">
+        {hasParentModel(node) ? model : gt("No model")}
       </span>
+      <span data-otis-parent-metric="" className="max-w-full wrap-anywhere">
+        {costLabel}
+      </span>
+      {activity !== null && (
+        <span data-otis-parent-metric="" className="max-w-full wrap-anywhere">
+          {activity}
+        </span>
+      )}
     </span>
   );
 }
