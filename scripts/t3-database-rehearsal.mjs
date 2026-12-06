@@ -151,6 +151,7 @@ export async function rehearseDatabase({ node, server, backup }) {
     });
   });
   let proof;
+  let phase = "waiting for runtime publication";
   try {
     const runtimeFile = NodePath.join(data, "server-runtime.json");
     const deadline = Date.now() + 300_000;
@@ -159,13 +160,17 @@ export async function rehearseDatabase({ node, server, backup }) {
       if (NodeFS.existsSync(runtimeFile)) {
         try {
           const runtime = JSON.parse(NodeFS.readFileSync(runtimeFile, "utf8"));
+          phase = "runtime PID differs from spawned server";
           if (runtime.pid === child.pid) {
+            phase = "waiting for authenticated snapshot";
             const { stdout } = await execFile(
               node,
               [server, "agent", "snapshot", "--base-dir", home],
               { cwd: profile, env, windowsHide: true, timeout: 20_000 },
             );
+            phase = "decoding snapshot";
             const result = JSON.parse(stdout);
+            phase = "checking snapshot PID and sequence";
             if (
               result.runtime?.pid === child.pid &&
               Number.isSafeInteger(result.snapshotSequence)
@@ -174,16 +179,36 @@ export async function rehearseDatabase({ node, server, backup }) {
               break;
             }
           }
-        } catch {
-          // Runtime publication can precede HTTP command readiness.
+        } catch (error) {
+          if (error?.killed) phase = "snapshot command timed out";
+          else if (Number.isInteger(error?.code)) {
+            const reasons = [
+              "No running server is recorded",
+              "Cannot read the selected environment identity",
+              "Server descriptor does not match",
+              "Could not issue a short-lived agent session",
+              "Resolved auth storage differs",
+              "Live server request failed",
+              "Output exceeds 192 KiB",
+              "Invalid agent request",
+              "Agent CLI requires a bare loopback HTTP server origin",
+              "ERR_MODULE_NOT_FOUND",
+              "ERR_SQLITE_ERROR",
+            ];
+            const diagnostic = reasons.find((reason) => error.stderr?.includes(reason));
+            phase += ` (command exit ${error.code}${diagnostic ? ", " + diagnostic : ""})`;
+          }
         }
       }
       await NodeTimersPromises.setTimeout(1_000);
     }
     if (!proof) {
-      throw new Error("Database rehearsal never reached authenticated projection readiness", {
-        cause: startupError,
-      });
+      throw new Error(
+        `Database rehearsal never reached authenticated projection readiness (${phase})`,
+        {
+          cause: startupError,
+        },
+      );
     }
   } finally {
     if (!exited) {

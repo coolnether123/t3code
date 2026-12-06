@@ -3,7 +3,6 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
-  OrchestrationV2ShellHttpSnapshot,
   EnvironmentId,
   EnvironmentAuthInvalidError,
   EnvironmentRequestInvalidError,
@@ -195,17 +194,21 @@ export const executeAgentRequest = Effect.fn("executeAgentRequest")(function* (
           authorization: `Bearer ${token}`,
           [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
         } as const;
+        const readShell = Effect.fn("agent.readShell")(function* () {
+          const response = yield* boundedHttp(
+            client.orchestration.shellSnapshot({ headers, query: {} }),
+          );
+          if ("resumable" in response)
+            return yield* fail("Expected a full orchestration snapshot.");
+          return response;
+        });
         const context = {
           environmentId: target.environmentId,
           runtime: target.runtime,
           origin: target.origin,
         };
         if (request.kind === "capabilities") {
-          const shell = yield* boundedHttp(
-            client.orchestration
-              .shellSnapshot({ headers, query: {} })
-              .pipe(Effect.flatMap(Schema.decodeUnknownEffect(OrchestrationV2ShellHttpSnapshot))),
-          );
+          const shell = yield* readShell();
           const capabilities = target.descriptor.capabilities;
           const commands = AGENT_COMMAND_TYPES.filter((type) => {
             if (type === "thread.pin" || type === "thread.unpin")
@@ -263,11 +266,7 @@ export const executeAgentRequest = Effect.fn("executeAgentRequest")(function* (
           );
           return compactAgentProviders(target, providerSnapshot);
         }
-        const shell = yield* boundedHttp(
-          client.orchestration
-            .shellSnapshot({ headers, query: {} })
-            .pipe(Effect.flatMap(Schema.decodeUnknownEffect(OrchestrationV2ShellHttpSnapshot))),
-        );
+        const shell = yield* readShell();
         const threadId =
           request.kind === "snapshot"
             ? request.threadId
@@ -385,11 +384,7 @@ export const executeAgentRequest = Effect.fn("executeAgentRequest")(function* (
           };
         const readback = yield* Effect.result(
           Effect.gen(function* () {
-            const nextShell = yield* boundedHttp(
-              client.orchestration
-                .shellSnapshot({ headers, query: {} })
-                .pipe(Effect.flatMap(Schema.decodeUnknownEffect(OrchestrationV2ShellHttpSnapshot))),
-            );
+            const nextShell = yield* readShell();
             const nextDetail =
               "threadId" in command ? yield* loadThread(command.threadId) : undefined;
             return compactAgentSnapshot(target, nextShell, nextDetail);

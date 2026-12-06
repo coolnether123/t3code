@@ -31,6 +31,7 @@ function environment(
   return {
     environmentId: EnvironmentId.make(id),
     label: id,
+    pinned: false,
     connection: { phase: "connected", error: null, traceId: null },
     isPending: cost === null,
     canReadDiagnostics: true,

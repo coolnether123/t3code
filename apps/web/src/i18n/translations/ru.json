@@ -11404,7 +11404,6 @@
   "1c528b5b00db717f": ["Доступно ", ["available"]],
   "2a38ecc77815d9a8": "Агенты постоянно ждут, пока система освобождает память.",
   "b4d3e3d43fd03323": "Диск",
-  "8ab1235557b08956": "Выберите, что показывать",
   "f3e7ef7251a8e6f4": "Добавлено в поле ввода",
   "14f9582ca9470f21": "Задача в поле ввода. Прочитайте её и отправьте.",
   "3ea879ebf405b05e": [
@@ -24404,7 +24403,6 @@
   "33de21d04355f84f": "Сообщение добавлено в очередь родительского чата.",
   "aaaa697a984e8c21": "Message accepted.",
   "cf7e92bc9c4a636a": "Otis could not confirm delivery. You can retry this message.",
-  "3c1b66a2c683daa3": "Send",
   "f55ce9a278972257": "Otis did not return a transcript.",
   "d223be0e75a6b96b": "Otis did not return the earlier messages.",
   "7e74202c4b84a7a3": "Load earlier messages",
@@ -24569,11 +24567,22 @@
   "e435f135816dd37a": [["window"], " limit"],
   "54a8a70d7dd7fda1": "Learning",
   "31416dae1e6f48bd": "Limit details",
-  "9b39ff2cc57c11e0": ["No saved readings for the ", { "i": 1, "v": "v" }, " yet"],
+  "9b39ff2cc57c11e0": [
+    "No saved readings for the ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " yet"
+  ],
   "0b7cf36dc3abe68c": [
     "T3 reads Claude's session and weekly limits through the Claude CLI on this computer every few minutes, without sending a prompt. If the CLI is signed out, run",
     " ",
-    { "t": "code", "i": 1, "c": "claude auth login" },
+    {
+      "t": "code",
+      "i": 1,
+      "c": "claude auth login"
+    },
     " once in a terminal; readings appear within a few minutes."
   ],
   "9f131c94567c4032": "Codex readings come from the Codex Limits tracker running on this computer.",
@@ -24581,12 +24590,25 @@
   "57a7de0c46b5aeee": "Both",
   "2d4e263a245c06ab": "No saved limit readings yet. They appear once a connected computer records them.",
   "8830a32adf1d52f9": "Codex credits",
-  "9ebcf102fe0561d9": ["Last reading ", { "i": 1, "v": "v" }, "."],
+  "9ebcf102fe0561d9": [
+    "Last reading ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
   "9b27a5b32bc32fec": "API value",
   "fcb44924dde5e5fb": "API-equivalent value of the recorded transcript usage this cycle. An estimate, not a bill.",
   "767beab42c17b6eb": "Left at API prices",
   "9a3573314b8dd9c6": "What the remaining limit is worth at API prices, at this cycle's burn.",
-  "005483581355d9da": ["Transcript costs from ", { "i": 1, "v": "v" }],
+  "005483581355d9da": [
+    "Transcript costs from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "a84b32dd9d01820e": "120 дней",
   "6ec4b1012d829a5a": "1 год",
   "90b6479297656d45": "Could not bind this parent.",
@@ -24634,32 +24656,29 @@
   "a38b969e28f58ca9": "Cost by account",
   "bde251dfc6333d7f": "Unlabeled",
   "1d020c7ea679f4b1": "Tokens by account",
-  "f408de0ac0219576": "Токены по аккаунтам",
-  "1e6f3af13bd9e9d4": "Стоимость по аккаунтам",
-  "749ca7edb4f6539e": "Без метки",
-  "6fc06fe33fb219d5": "Ход родительского агента выполняется",
-  "1481014f3bb7ce84": "Сегодня использования нет",
-  "49a5db026036f614": "Период неизвестен",
-  "e3b3ab50c23f7fcf": "Нет модели",
-  "68ece0dc7d72ac90": "{cost} сегодня",
-  "7604344bb748eecb": "Неподтверждённых сбоев: {count}",
-  "aa97721fc79678ce": "Оценка затрат по тарифам API за сегодня: {cost}",
-  "c00d2417f03b5ef2": "Стоимость по данным поставщика: {cost} (период неизвестен)",
-  "f2d68a973a45c6e1": "Расчётная стоимость: {cost} (период неизвестен)",
-  "65bc2b34c947f70c": "Использование без цены за сегодня",
-  "cbd347984e2e4ca1": "Стоимость неизвестна",
-  "e3ce159867fa8a98": "Модель не назначена",
-  "f93e7027e6d6d0f3": "Оценка может не включать использование без цены.",
-  "8dcb9966faed20e9": "Работающих исполнителей: {count}",
-  "f9542c595df3565f": "Токенов сегодня: {tokens}",
-  "cf6adaf48988e348": "Сбоев с момента запуска родительского агента: {count}",
-  "f389254cdfc8c0e7": "Детали: {title}",
-  "cf20f22bee135444": "Агенты Otis",
   "db60450b1e45f4ff": "Выберите, что показывать",
   "3b275592b5f0300a": "Нет доступных сведений",
   "197b9350825945cc": ["Вызовы инструментов (", ["count"], ")"],
   "72a9a0a9a0fd6cba": "1 давний сбой",
   "8a99a41e6a357b5c": ["Давние сбои (", ["count"], ")"],
   "d374527ff2e7434d": "Скрыть давние сбои",
-  "7bb820f21aa868ab": "Otis не удалось скрыть все давние сбои. Попробуйте ещё раз."
+  "7bb820f21aa868ab": "Otis не удалось скрыть все давние сбои. Попробуйте ещё раз.",
+  "ac4bc9b9ce144c53": "Ход родительского агента выполняется",
+  "d57df75891df3244": [["cost"], " сегодня"],
+  "24a96b0895e5e642": "Сегодня использования нет",
+  "452b06a82a838cd5": "Период неизвестен",
+  "6fc9534f1ab8a482": "Нет модели",
+  "6ecb5b6a78c071bd": ["Неподтверждённых сбоев: ", ["count"]],
+  "ff30c9ef7be0e2b9": ["Оценка затрат по тарифам API за сегодня: ", ["cost"]],
+  "66c471735d6e41da": ["Стоимость по данным поставщика: ", ["cost"], " (период неизвестен)"],
+  "1515021403704ab8": ["Расчётная стоимость: ", ["cost"], " (период неизвестен)"],
+  "c52aa71115f4b1e4": "Использование без цены за сегодня",
+  "563850c207aad291": "Стоимость неизвестна",
+  "65a43b1083f2df6a": "Модель не назначена",
+  "1fdcc4d16eb9218f": "Оценка может не включать использование без цены.",
+  "9039380d3bd68938": ["Работающих исполнителей: ", ["count"]],
+  "91a27946f771eb2f": ["Токенов сегодня: ", ["tokens"]],
+  "6488dc82e1f4a6ee": ["Сбоев с момента запуска родительского агента: ", ["count"]],
+  "893b823bdf5664bd": ["Детали: ", ["title"]],
+  "c24559d947dce49b": "Агенты Otis"
 }

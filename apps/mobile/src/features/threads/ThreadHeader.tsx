@@ -1,7 +1,7 @@
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { formatContextWindowTokens } from "@t3tools/shared/contextWindowTokens";
 import { useMobileAgentInterface } from "../../state/preferences";
-import { useGT, useMessages } from "gt-react-native";
+import { useGT, useLocale, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope, EnvironmentId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -40,6 +40,7 @@ export function ThreadHeader(props: {
   readonly onOpenFilesInspector: () => void;
 }) {
   const gt = useGT();
+  const locale = useLocale();
   const m = useMessages();
   const goBack = useWorkspaceBackNavigation();
   const { toggleAuxiliaryPane, startNewTask } = useAdaptiveWorkspaceLayout();
@@ -92,13 +93,13 @@ export function ThreadHeader(props: {
   const context = usage
     ? [usage.usedTokens, usage.maxTokens]
         .filter((value) => value !== undefined)
-        .map(formatContextWindowTokens)
+        .map((value) => formatContextWindowTokens(value, locale))
         .join(" / ")
     : null;
   return (
     <AppBar
       title={props.title}
-      subtitle={[props.subtitle, context].filter(Boolean).join(" · ")}
+      subtitle={[props.subtitle, context].filter(Boolean).join(" Ãƒâ€šÃ‚Â· ")}
       onBackToList={goBack}
       onCompose={props.draft ? undefined : startNewTask}
       backInSplitView={

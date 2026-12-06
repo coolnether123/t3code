@@ -331,7 +331,7 @@ function totalOutputTokens(summary: { buckets: readonly { totals: { outputTokens
 }
 
 describe("UsageService", () => {
-  it.live("reads an enabled instanceâ€™s history only while access is allowed", () =>
+  it.live("reads an enabled instanceÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢s history only while access is allowed", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;
       yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
@@ -2331,6 +2331,7 @@ describe("UsageService", () => {
         yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
         yield* Effect.gen(function* () {
           const service = yield* UsageService.make;
+          yield* service.refreshHistory();
           const first = yield* service.readSummary(WINDOW);
           assert.isString(first.revision);
           assert.isUndefined(first.notModified);
@@ -2369,7 +2370,8 @@ describe("UsageService", () => {
           assert.strictEqual(staleNotModified.notModified, true);
           assert.deepStrictEqual(staleNotModified.buckets, []);
 
-          // Explicit fresh read (no maxStaleMs) sees the new disk record and returns full buckets.
+          // A completed refresh publishes the new index to conditional readers.
+          yield* service.refreshHistory();
           const changed = yield* service.readSummary({
             ...WINDOW,
             ifRevision: first.revision,

@@ -9852,7 +9852,6 @@
   "1c528b5b00db717f": [["available"], " 사용 가능"],
   "2a38ecc77815d9a8": "시스템이 메모리를 확보하는 동안 에이전트가 계속 기다리고 있습니다.",
   "b4d3e3d43fd03323": "디스크",
-  "8ab1235557b08956": "표시할 항목 선택",
   "f3e7ef7251a8e6f4": "입력창에 추가됨",
   "14f9582ca9470f21": "작업이 입력창에 들어 있습니다. 검토한 후 보내세요.",
   "3ea879ebf405b05e": [
@@ -21753,7 +21752,6 @@
   "33de21d04355f84f": "상위 채팅으로 보낼 메시지를 대기열에 추가했습니다.",
   "aaaa697a984e8c21": "Message accepted.",
   "cf7e92bc9c4a636a": "Otis could not confirm delivery. You can retry this message.",
-  "3c1b66a2c683daa3": "Send",
   "f55ce9a278972257": "Otis did not return a transcript.",
   "d223be0e75a6b96b": "Otis did not return the earlier messages.",
   "7e74202c4b84a7a3": "Load earlier messages",
@@ -21909,11 +21907,22 @@
   "e435f135816dd37a": [["window"], " limit"],
   "54a8a70d7dd7fda1": "Learning",
   "31416dae1e6f48bd": "Limit details",
-  "9b39ff2cc57c11e0": ["No saved readings for the ", { "i": 1, "v": "v" }, " yet"],
+  "9b39ff2cc57c11e0": [
+    "No saved readings for the ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " yet"
+  ],
   "0b7cf36dc3abe68c": [
     "T3 reads Claude's session and weekly limits through the Claude CLI on this computer every few minutes, without sending a prompt. If the CLI is signed out, run",
     " ",
-    { "t": "code", "i": 1, "c": "claude auth login" },
+    {
+      "t": "code",
+      "i": 1,
+      "c": "claude auth login"
+    },
     " once in a terminal; readings appear within a few minutes."
   ],
   "9f131c94567c4032": "Codex readings come from the Codex Limits tracker running on this computer.",
@@ -21921,12 +21930,25 @@
   "57a7de0c46b5aeee": "Both",
   "2d4e263a245c06ab": "No saved limit readings yet. They appear once a connected computer records them.",
   "8830a32adf1d52f9": "Codex credits",
-  "9ebcf102fe0561d9": ["Last reading ", { "i": 1, "v": "v" }, "."],
+  "9ebcf102fe0561d9": [
+    "Last reading ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
   "9b27a5b32bc32fec": "API value",
   "fcb44924dde5e5fb": "API-equivalent value of the recorded transcript usage this cycle. An estimate, not a bill.",
   "767beab42c17b6eb": "Left at API prices",
   "9a3573314b8dd9c6": "What the remaining limit is worth at API prices, at this cycle's burn.",
-  "005483581355d9da": ["Transcript costs from ", { "i": 1, "v": "v" }],
+  "005483581355d9da": [
+    "Transcript costs from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "a84b32dd9d01820e": "120일",
   "6ec4b1012d829a5a": "1년",
   "90b6479297656d45": "Could not bind this parent.",
@@ -21967,32 +21989,29 @@
   "a38b969e28f58ca9": "Cost by account",
   "bde251dfc6333d7f": "Unlabeled",
   "1d020c7ea679f4b1": "Tokens by account",
-  "f408de0ac0219576": "계정별 토큰",
-  "1e6f3af13bd9e9d4": "계정별 비용",
-  "749ca7edb4f6539e": "라벨 없음",
-  "6fc06fe33fb219d5": "상위 에이전트 턴 실행 중",
-  "1481014f3bb7ce84": "오늘 사용량 없음",
-  "49a5db026036f614": "기간 알 수 없음",
-  "e3b3ab50c23f7fcf": "모델 없음",
-  "68ece0dc7d72ac90": "오늘 {cost}",
-  "7604344bb748eecb": "확인할 실패 {count}건",
-  "aa97721fc79678ce": "오늘의 API 환산 예상 비용: {cost}",
-  "c00d2417f03b5ef2": "제공업체가 보고한 비용: {cost}(기간 알 수 없음)",
-  "f2d68a973a45c6e1": "예상 비용: {cost}(기간 알 수 없음)",
-  "65bc2b34c947f70c": "오늘 요금 미산정 사용량",
-  "cbd347984e2e4ca1": "비용 알 수 없음",
-  "e3ce159867fa8a98": "할당된 모델 없음",
-  "f93e7027e6d6d0f3": "추정 비용에는 요금이 산정되지 않은 사용량이 빠질 수 있습니다.",
-  "8dcb9966faed20e9": "실행 중인 작업자: {count}개",
-  "f9542c595df3565f": "오늘 {tokens}토큰",
-  "cf6adaf48988e348": "상위 에이전트 시작 이후 {count}건 실패",
-  "f389254cdfc8c0e7": "{title} 상세 정보",
-  "cf20f22bee135444": "Otis 작업 에이전트",
   "db60450b1e45f4ff": "표시할 항목 선택",
   "3b275592b5f0300a": "표시할 세부 정보가 없습니다",
   "197b9350825945cc": ["도구 호출 ", ["count"], "건"],
   "72a9a0a9a0fd6cba": "이전 실패 1건",
   "8a99a41e6a357b5c": ["이전 실패 ", ["count"], "건"],
   "d374527ff2e7434d": "이전 실패 숨기기",
-  "7bb820f21aa868ab": "Otis가 일부 이전 실패를 숨기지 못했습니다. 다시 시도하세요."
+  "7bb820f21aa868ab": "Otis가 일부 이전 실패를 숨기지 못했습니다. 다시 시도하세요.",
+  "ac4bc9b9ce144c53": "상위 에이전트 턴 실행 중",
+  "d57df75891df3244": ["오늘 ", ["cost"]],
+  "24a96b0895e5e642": "오늘 사용량 없음",
+  "452b06a82a838cd5": "기간 알 수 없음",
+  "6fc9534f1ab8a482": "모델 없음",
+  "6ecb5b6a78c071bd": ["확인할 실패 ", ["count"], "건"],
+  "ff30c9ef7be0e2b9": ["오늘의 API 환산 예상 비용: ", ["cost"]],
+  "66c471735d6e41da": ["제공업체가 보고한 비용: ", ["cost"], "(기간 알 수 없음)"],
+  "1515021403704ab8": ["예상 비용: ", ["cost"], "(기간 알 수 없음)"],
+  "c52aa71115f4b1e4": "오늘 요금 미산정 사용량",
+  "563850c207aad291": "비용 알 수 없음",
+  "65a43b1083f2df6a": "할당된 모델 없음",
+  "1fdcc4d16eb9218f": "추정 비용에는 요금이 산정되지 않은 사용량이 빠질 수 있습니다.",
+  "9039380d3bd68938": ["실행 중인 작업자: ", ["count"], "개"],
+  "91a27946f771eb2f": ["오늘 ", ["tokens"], "토큰"],
+  "6488dc82e1f4a6ee": ["상위 에이전트 시작 이후 ", ["count"], "건 실패"],
+  "893b823bdf5664bd": [["title"], " 상세 정보"],
+  "c24559d947dce49b": "Otis 작업 에이전트"
 }

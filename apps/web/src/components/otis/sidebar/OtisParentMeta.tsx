@@ -26,10 +26,9 @@ export function useParentCostLabel(node: OtisNode) {
   const gt = useGT();
   const locale = useLocale();
   const cost = fleetParentCost(node);
-  return;
-  cost.kind === "api-equivalent-t3"
+  return cost.kind === "api-equivalent-t3"
     ? gt`${{
-        cost: `≈${new Intl.NumberFormat(locale, {
+        cost: `â‰ˆ${new Intl.NumberFormat(locale, {
           style: "currency",
           currency: "USD",
           ...(cost.usd >= 1000 ? { notation: "compact", maximumFractionDigits: 1 } : {}),
@@ -132,7 +131,7 @@ export function OtisParentDetails({
   };
   const facts = {
     question,
-    modelAndState: `${hasParentModel(node) ? node.model : gt`No model assigned`} · ${labels.state || gt`Idle`}`,
+    modelAndState: `${hasParentModel(node) ? node.model : gt`No model assigned`} Â· ${labels.state || gt`Idle`}`,
     cost: costLabels[cost.kind](),
     estimateNote:
       cost.kind === "api-equivalent-t3" || cost.kind === "priced"
@@ -158,7 +157,7 @@ export function OtisParentDetails({
     <>
       {descriptionId && (
         <div hidden id={descriptionId}>
-          {Object.values(facts).filter(Boolean).join(" · ")}
+          {Object.values(facts).filter(Boolean).join(" Â· ")}
         </div>
       )}
       <Popover>

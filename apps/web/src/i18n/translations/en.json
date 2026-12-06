@@ -10323,7 +10323,6 @@
   "1c528b5b00db717f": [["available"], " available"],
   "2a38ecc77815d9a8": "Agents keep waiting while the system frees up memory.",
   "b4d3e3d43fd03323": "Disk",
-  "8ab1235557b08956": "Choose what to show",
   "f3e7ef7251a8e6f4": "Added to the composer",
   "14f9582ca9470f21": "The task is in the composer. Read it over, then send.",
   "3ea879ebf405b05e": [
@@ -22632,7 +22631,6 @@
   "33de21d04355f84f": "Message queued for the parent.",
   "aaaa697a984e8c21": "Message accepted.",
   "cf7e92bc9c4a636a": "Otis could not confirm delivery. You can retry this message.",
-  "3c1b66a2c683daa3": "Send",
   "f55ce9a278972257": "Otis did not return a transcript.",
   "d223be0e75a6b96b": "Otis did not return the earlier messages.",
   "7e74202c4b84a7a3": "Load earlier messages",
@@ -22793,11 +22791,22 @@
   "e435f135816dd37a": [["window"], " limit"],
   "54a8a70d7dd7fda1": "Learning",
   "31416dae1e6f48bd": "Limit details",
-  "9b39ff2cc57c11e0": ["No saved readings for the ", { "i": 1, "v": "v" }, " yet"],
+  "9b39ff2cc57c11e0": [
+    "No saved readings for the ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " yet"
+  ],
   "0b7cf36dc3abe68c": [
     "T3 reads Claude's session and weekly limits through the Claude CLI on this computer every few minutes, without sending a prompt. If the CLI is signed out, run",
     " ",
-    { "t": "code", "i": 1, "c": "claude auth login" },
+    {
+      "t": "code",
+      "i": 1,
+      "c": "claude auth login"
+    },
     " once in a terminal; readings appear within a few minutes."
   ],
   "9f131c94567c4032": "Codex readings come from the Codex Limits tracker running on this computer.",
@@ -22805,12 +22814,25 @@
   "57a7de0c46b5aeee": "Both",
   "2d4e263a245c06ab": "No saved limit readings yet. They appear once a connected computer records them.",
   "8830a32adf1d52f9": "Codex credits",
-  "9ebcf102fe0561d9": ["Last reading ", { "i": 1, "v": "v" }, "."],
+  "9ebcf102fe0561d9": [
+    "Last reading ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
   "9b27a5b32bc32fec": "API value",
   "fcb44924dde5e5fb": "API-equivalent value of the recorded transcript usage this cycle. An estimate, not a bill.",
   "767beab42c17b6eb": "Left at API prices",
   "9a3573314b8dd9c6": "What the remaining limit is worth at API prices, at this cycle's burn.",
-  "005483581355d9da": ["Transcript costs from ", { "i": 1, "v": "v" }],
+  "005483581355d9da": [
+    "Transcript costs from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "a84b32dd9d01820e": "120 days",
   "6ec4b1012d829a5a": "1 year",
   "90b6479297656d45": "Could not bind this parent.",
@@ -22851,32 +22873,29 @@
   "a38b969e28f58ca9": "Cost by account",
   "bde251dfc6333d7f": "Unlabeled",
   "1d020c7ea679f4b1": "Tokens by account",
-  "f408de0ac0219576": "Tokens by account",
-  "1e6f3af13bd9e9d4": "Cost by account",
-  "749ca7edb4f6539e": "Unlabeled",
-  "6fc06fe33fb219d5": "Parent turn running",
-  "1481014f3bb7ce84": "No usage today",
-  "49a5db026036f614": "Period unknown",
-  "e3b3ab50c23f7fcf": "No model",
-  "68ece0dc7d72ac90": "{cost} today",
-  "7604344bb748eecb": "{count} failures to dismiss",
-  "aa97721fc79678ce": "API-equivalent estimate today: {cost}",
-  "c00d2417f03b5ef2": "Provider-reported cost: {cost} (period unknown)",
-  "f2d68a973a45c6e1": "Estimated cost: {cost} (period unknown)",
-  "65bc2b34c947f70c": "Unpriced usage today",
-  "cbd347984e2e4ca1": "Cost unknown",
-  "e3ce159867fa8a98": "No model assigned",
-  "f93e7027e6d6d0f3": "The estimate may exclude unpriced usage.",
-  "8dcb9966faed20e9": "Running workers: {count}",
-  "f9542c595df3565f": "{tokens} tokens today",
-  "cf6adaf48988e348": "{count} failed since the parent started",
-  "f389254cdfc8c0e7": "Details for {title}",
-  "cf20f22bee135444": "Otis workers",
   "db60450b1e45f4ff": "Choose what to show",
   "3b275592b5f0300a": "No details available",
   "197b9350825945cc": [["count"], " tool calls"],
   "72a9a0a9a0fd6cba": "1 older failure",
   "8a99a41e6a357b5c": [["count"], " older failures"],
   "d374527ff2e7434d": "Dismiss older failures",
-  "7bb820f21aa868ab": "Otis could not dismiss every older failure. Try again."
+  "7bb820f21aa868ab": "Otis could not dismiss every older failure. Try again.",
+  "ac4bc9b9ce144c53": "Parent turn running",
+  "d57df75891df3244": [["cost"], " today"],
+  "24a96b0895e5e642": "No usage today",
+  "452b06a82a838cd5": "Period unknown",
+  "6fc9534f1ab8a482": "No model",
+  "6ecb5b6a78c071bd": [["count"], " failures to dismiss"],
+  "ff30c9ef7be0e2b9": ["API-equivalent estimate today: ", ["cost"]],
+  "66c471735d6e41da": ["Provider-reported cost: ", ["cost"], " (period unknown)"],
+  "1515021403704ab8": ["Estimated cost: ", ["cost"], " (period unknown)"],
+  "c52aa71115f4b1e4": "Unpriced usage today",
+  "563850c207aad291": "Cost unknown",
+  "65a43b1083f2df6a": "No model assigned",
+  "1fdcc4d16eb9218f": "The estimate may exclude unpriced usage.",
+  "9039380d3bd68938": ["Running workers: ", ["count"]],
+  "91a27946f771eb2f": [["tokens"], " tokens today"],
+  "6488dc82e1f4a6ee": [["count"], " failed since the parent started"],
+  "893b823bdf5664bd": ["Details for ", ["title"]],
+  "c24559d947dce49b": "Otis workers"
 }

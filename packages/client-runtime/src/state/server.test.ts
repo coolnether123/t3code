@@ -2005,6 +2005,7 @@ describe("usage summary revision deduplication", () => {
           });
           expect(requests[4]).toEqual({
             ...queryInput,
+            refresh: true,
             ifRevision: "rev-2",
           });
           expect(forced.revision).toBe("rev-2");

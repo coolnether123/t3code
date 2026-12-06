@@ -2958,7 +2958,7 @@ export const make = Effect.gen(function* () {
   const readSummary = Effect.fn("UsageService.readSummary")(function* (
     requested: UsageSummaryInput,
   ) {
-    const { modelFilter: requestedFilter, ifRevision, ...unfiltered } = requested;
+    const { modelFilter: requestedFilter, ifRevision: _ifRevision, ...unfiltered } = requested;
     const modelFilter = canonicalModelFilter(requestedFilter);
     const input = modelFilter === undefined ? unfiltered : { ...unfiltered, modelFilter };
     const startedAtMs = yield* Clock.currentTimeMillis;
@@ -3245,10 +3245,7 @@ export const make = Effect.gen(function* () {
         ),
       );
     });
-    const revision = computeUsageSummaryRevision(input, summary.buckets);
-    return ifRevision === revision
-      ? { ...summary, revision, buckets: [], notModified: true as const }
-      : { ...summary, revision };
+    return withUsageSummaryRevision(requested, summary);
   });
 
   const scanSummaryWithQuota = Effect.fn("UsageService.scanSummaryWithQuota")(function* ({
@@ -3671,7 +3668,7 @@ export const make = Effect.gen(function* () {
       includeRepeatedInput(input)
     )
       return yield* scanSummaryWithQuota({ ...input, includeAntigravityQuota });
-    const summary = yield* readHistoryIndex(input);
+    const summary = withUsageSummaryRevision(input, yield* readHistoryIndex(input));
     return includeAntigravityQuota
       ? { ...summary, antigravityQuota: yield* readAntigravityQuota(true) }
       : summary;
@@ -3689,8 +3686,8 @@ export const make = Effect.gen(function* () {
 
 const encodeRevisionPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-function computeUsageSummaryRevision(input: UsageSummaryInput, buckets: unknown): string {
-  return NodeCrypto.createHash("sha256")
+function withUsageSummaryRevision(input: UsageSummaryInput, summary: UsageSummary): UsageSummary {
+  const revision = NodeCrypto.createHash("sha256")
     .update(
       encodeRevisionPayload([
         USAGE_CONTRACT_VERSION,
@@ -3700,11 +3697,14 @@ function computeUsageSummaryRevision(input: UsageSummaryInput, buckets: unknown)
         input.resolution ?? "day",
         input.sinceTime ?? null,
         input.untilTime ?? null,
-        input.modelFilter ?? null,
-        buckets,
+        canonicalModelFilter(input.modelFilter) ?? null,
+        summary.buckets,
       ]),
     )
     .digest("base64url");
+  return input.ifRevision === revision
+    ? { ...summary, revision, buckets: [], notModified: true }
+    : { ...summary, revision };
 }
 
 export const layer = Layer.effect(
