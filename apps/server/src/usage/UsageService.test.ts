@@ -18,6 +18,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
+import * as NodeSqlite from "node:sqlite";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -56,6 +57,7 @@ import * as UsageProjection from "./UsageProjection.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { vi } from "vite-plus/test";
 import * as UsageService from "./UsageService.ts";
+import { UsageScanClient } from "./usageScanClient.ts";
 import { UsageScanStore } from "./usageScanStore.ts";
 import { initialCodexScanState } from "./usageTranscripts.ts";
 import { projectText } from "../../scripts/usage-export.mjs";
@@ -696,6 +698,8 @@ describe("UsageService", () => {
           store.close();
         }
       });
+      const prepare = vi.spyOn(NodeSqlite.DatabaseSync.prototype, "prepare");
+      yield* Effect.addFinalizer(() => Effect.sync(() => prepare.mockRestore()));
       const service = yield* UsageService.make.pipe(
         Effect.provide(
           serviceLayers({
@@ -716,6 +720,10 @@ describe("UsageService", () => {
       );
       yield* service.refreshRates;
       yield* service.refreshHistory();
+      assert.isFalse(
+        prepare.mock.calls.some(([sql]) => sql.includes("FROM store_meta")),
+        "a slow scan-cache query would block the server thread",
+      );
       const overview = yield* service.readReport({ ...WINDOW, mode: "overview" });
       const models = yield* service.readReport({ ...WINDOW, mode: "models" });
       const runs = yield* service.readReport({
@@ -2075,7 +2083,7 @@ describe("UsageService", () => {
 
       yield* service.refreshRates;
       const first = yield* service.scanSummary(WINDOW);
-      const loads = vi.spyOn(UsageScanStore.prototype, "load");
+      const loads = vi.spyOn(UsageScanClient.prototype, "load");
       try {
         const second = yield* service.scanSummary({ ...WINDOW, groupBy: "session" });
         assert.strictEqual(totalOutputTokens(second), totalOutputTokens(first));

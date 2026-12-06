@@ -1,6 +1,7 @@
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import { AntigravityDatabaseReader } from "../provider/Drivers/antigravityUsageReader.ts";
 import { makeProviderUsageReader } from "./usageProviderReaders.ts";
 import { BUILT_IN_USAGE_DRIVERS } from "../provider/builtInDrivers.ts";
 import * as ProviderScanCache from "./usageProviderScanCache.ts";
@@ -93,14 +94,11 @@ import {
 } from "./promptSubscriberState.ts";
 import {
   hashCacheDiscriminator,
-  listTranscriptFilesBounded,
   resolveClaudeDesktopLocalAgentDir,
   DESKTOP_HOST_SCOPE_ENV,
   readPhysicalSourceId,
   readDirectoryVolumeId,
-  readTranscriptRecords,
   readRepeatedInputRecords,
-  readTranscriptPrefixFingerprint,
   readTranscriptCursorGuard,
   transcriptAppendIsSafe,
   selectTranscriptFilesForScan,
@@ -127,8 +125,8 @@ import {
   type CachedFile,
   type CachedFileMeta,
 } from "./usageScanCache.ts";
-import { UsageScanStore } from "./usageScanStore.ts";
-import { UsageHistoryIndex, type IndexAppend, type IndexInput } from "./usageHistoryIndex.ts";
+import { UsageScanClient } from "./usageScanClient.ts";
+import type { HistoryFile } from "./usageScanHistory.ts";
 import {
   buildTranscriptUsageIndex,
   DedupeKeyRegistry,
@@ -675,15 +673,13 @@ export const make = Effect.gen(function* () {
 
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const httpClient = yield* HttpClient.HttpClient;
-  const { readProviderUsage, accessRequests } = yield* makeProviderUsageReader;
   const usageHistory = yield* Effect.serviceOption(CodexUsageHistory.CodexUsageHistory);
   const serviceScope = yield* Scope.make("sequential");
   const scanSemaphore = yield* Semaphore.make(1);
-  const historyIndex = new UsageHistoryIndex();
-  const historyAppends = new WeakMap<CachedFileMeta, IndexAppend>();
+  let nextHistoryId = 0;
   let historySnapshot:
     | {
-        readonly files: UsageHistoryIndex["snapshot"];
+        readonly id: number;
         readonly sources: readonly UsageSource[];
         readonly dirs: readonly UsageDir[];
         readonly defaultAccount: string | undefined;
@@ -762,7 +758,10 @@ export const make = Effect.gen(function* () {
     );
   // Parsed transcript records live in SQLite; only a small per-file index is
   // resident. See usageScanStore for why the whole-document cache was retired.
-  const scanStore = UsageScanStore.open(path.join(config.stateDir, "usage-scan-cache.sqlite"));
+  const scanStore = new UsageScanClient(path.join(config.stateDir, "usage-scan-cache.sqlite"));
+  const { readProviderUsage, accessRequests } = yield* makeProviderUsageReader.pipe(
+    Effect.provideService(AntigravityDatabaseReader, scanStore.readAntigravityDatabase),
+  );
   const usageImportsPath = path.join(config.stateDir, "usage-imports.json");
   const quotaCostLedgerPath = path.join(config.stateDir, "usage-quota-cost-ledger.json");
   let quotaCostLedger: readonly QuotaCostLedgerRow[] =
@@ -1089,7 +1088,7 @@ export const make = Effect.gen(function* () {
         cause: String(scanStore.openError),
       });
     }
-    if (scanStore.readFlag(LEGACY_SCAN_CACHE_IMPORT_FLAG) !== undefined) return;
+    if ((yield* scanStore.readFlag(LEGACY_SCAN_CACHE_IMPORT_FLAG)) !== undefined) return;
     const document = yield* fileSystem.readFileString(legacyScanCachePath).pipe(
       Effect.flatMap((raw) => decodeScanCacheFile(raw)),
       Effect.orElseSucceed(() => null),
@@ -1112,21 +1111,24 @@ export const make = Effect.gen(function* () {
         batch.push([filePath, entry]);
         rows += 1 + entry.records.length + (entry.repeatedInputObservations?.length ?? 0);
         if (rows >= LEGACY_SCAN_CACHE_IMPORT_BATCH_ROWS) {
-          scanStore.setMany(batch);
+          yield* scanStore.setMany(batch);
           batch = [];
           rows = 0;
           yield* yieldBeforeCacheImport;
         }
       }
-      scanStore.setMany(batch);
+      yield* scanStore.setMany(batch);
       for (const coverage of decodeScanCoverage(document)) {
         if (scanStore.coverage(coverage.provider, coverage.rootPath) === undefined) {
-          scanStore.setCoverage(coverage);
+          yield* scanStore.setCoverage(coverage);
         }
       }
     }
     if (!scanStore.persistent) return document;
-    scanStore.writeFlag(LEGACY_SCAN_CACHE_IMPORT_FLAG, DateTime.formatIso(yield* DateTime.now));
+    yield* scanStore.writeFlag(
+      LEGACY_SCAN_CACHE_IMPORT_FLAG,
+      DateTime.formatIso(yield* DateTime.now),
+    );
     if (document !== null && !providerDocument) {
       yield* fileSystem
         .rename(legacyScanCachePath, `${legacyScanCachePath}.imported`)
@@ -1137,7 +1139,7 @@ export const make = Effect.gen(function* () {
   const importLegacyScanCache = Effect.fn("UsageService.importLegacyScanCache")(function* () {
     const customDocument = yield* importCustomScanCache;
     const flag = "providerJsonImportedAt";
-    if (scanStore.readFlag(flag) !== undefined) return;
+    if ((yield* scanStore.readFlag(flag)) !== undefined) return;
     const formats = new Map(
       BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
         driver.usage?.kind === "transcripts"
@@ -1179,7 +1181,7 @@ export const make = Effect.gen(function* () {
           })),
         );
         // Keep deleted-file history. Existing files cold-read into the bounded scanner's cursor.
-        scanStore.set(filePath, {
+        yield* scanStore.set(filePath, {
           provider: entry.provider,
           size: Math.max(0, entry.size),
           mtimeMs: entry.mtimeMs,
@@ -1190,12 +1192,14 @@ export const make = Effect.gen(function* () {
         yield* yieldBeforeCacheImport;
       }
     }
-    if (scanStore.persistent) scanStore.writeFlag(flag, DateTime.formatIso(yield* DateTime.now));
+    if (scanStore.persistent)
+      yield* scanStore.writeFlag(flag, DateTime.formatIso(yield* DateTime.now));
   });
   // Detached from the request that starts it: a reader that reaches its
   // deadline must not interrupt, and later restart, a half-finished import.
   let legacyScanCacheImport: Fiber.Fiber<void> | undefined;
   const ensureLegacyScanCacheImported = Effect.gen(function* () {
+    yield* scanStore.initialize;
     legacyScanCacheImport ??= yield* Effect.forkIn(
       yieldBeforeCacheImport.pipe(Effect.andThen(importLegacyScanCache())),
       serviceScope,
@@ -1203,7 +1207,11 @@ export const make = Effect.gen(function* () {
         startImmediately: true,
       },
     );
-    yield* Fiber.await(legacyScanCacheImport);
+    const result = yield* Fiber.await(legacyScanCacheImport);
+    if (Exit.isFailure(result)) {
+      legacyScanCacheImport = undefined;
+      return yield* Effect.failCause(result.cause);
+    }
   });
 
   const ensureRepeatedInputCatalog = Effect.fn("UsageService.ensureRepeatedInputCatalog")(
@@ -1274,7 +1282,7 @@ export const make = Effect.gen(function* () {
         Effect.andThen(Fiber.await(persistWorker)),
         Effect.andThen(persistQuotaCostLedgerOnce()),
         Effect.ignore,
-        Effect.ensuring(Effect.sync(() => scanStore.close())),
+        Effect.ensuring(scanStore.close),
       ),
     ),
   );
@@ -1337,7 +1345,7 @@ export const make = Effect.gen(function* () {
     const archive = filePath.endsWith(".jsonl.zst");
     const archiveFingerprint =
       archive && knownArchiveFingerprint === null
-        ? yield* Effect.promise(() => readTranscriptPrefixFingerprint(filePath, size))
+        ? yield* Effect.promise(() => scanStore.readTranscriptPrefixFingerprint(filePath, size))
         : knownArchiveFingerprint;
     const meta = scanStore.meta(filePath);
     // Provider is part of the identity: if both providers were ever pointed
@@ -1355,21 +1363,21 @@ export const make = Effect.gen(function* () {
       (!filePath.endsWith(".jsonl.zst") ||
         (archiveFingerprint !== null && meta.prefixFingerprint === archiveFingerprint))
     ) {
-      const warm = scanStore.load(filePath);
+      const warm = yield* scanStore.load(filePath);
       if (
         warm !== undefined &&
         (provider !== "codex" || warm.codexState?.providerState !== undefined)
       ) {
         const records = yield* resolveHistoricalTiers(warm.records);
         if (records !== warm.records)
-          scanStore.set(filePath, { ...warm, records }, { replaceRecords: true });
+          yield* scanStore.set(filePath, { ...warm, records }, { replaceRecords: true });
         return { records, complete: true };
       }
     }
 
     // A resumable entry whose row can no longer be read is parsed again
     // from the start rather than appended to nothing.
-    const cached = requestedStartByte > 0 ? scanStore.load(filePath) : undefined;
+    const cached = requestedStartByte > 0 ? yield* scanStore.load(filePath) : undefined;
     const appendable =
       cached !== undefined &&
       (provider !== "codex" ||
@@ -1383,12 +1391,19 @@ export const make = Effect.gen(function* () {
             ))));
     const startByte = appendable ? requestedStartByte : 0;
     const parsed = yield* Effect.promise(() =>
-      readTranscriptRecords(filePath, provider, {
+      scanStore.readTranscriptRecords(filePath, provider, {
         startByte,
         ...(fileId === undefined ? {} : { fileId }),
         ...(!archive
           ? {
-              endByte: Math.min(size - 1, startByte + MAX_TRANSCRIPT_READ_BYTES_PER_FILE - 1),
+              endByte:
+                guardAppend &&
+                startByte === 0 &&
+                meta !== undefined &&
+                meta.scanCursor === undefined &&
+                meta.recordCount > 0
+                  ? size - 1
+                  : Math.min(size - 1, startByte + MAX_TRANSCRIPT_READ_BYTES_PER_FILE - 1),
             }
           : {}),
         sourceSize: size,
@@ -1401,14 +1416,14 @@ export const make = Effect.gen(function* () {
     // A read failure is not an empty transcript: caching it under this
     // (size, mtime) would silently drop the file's usage until it changes.
     if (parsed === null)
-      return { records: scanStore.load(filePath)?.records ?? [], complete: false };
+      return { records: (yield* scanStore.load(filePath))?.records ?? [], complete: false };
     if (
       filePath.endsWith(".jsonl.zst") &&
       (archiveFingerprint === null ||
         archiveFingerprint !==
-          (yield* Effect.promise(() => readTranscriptPrefixFingerprint(filePath, size))))
+          (yield* Effect.promise(() => scanStore.readTranscriptPrefixFingerprint(filePath, size))))
     )
-      return { records: scanStore.load(filePath)?.records ?? [], complete: false };
+      return { records: (yield* scanStore.load(filePath))?.records ?? [], complete: false };
     // Stored already de-duplicated within the file, which is 99% of all
     // duplicates. The aggregator still runs the cross-file dedupe pass.
     const parsedRecords = dedupeWithinFile([
@@ -1433,7 +1448,7 @@ export const make = Effect.gen(function* () {
     // and the next request, including after a restart, must resume from this
     // complete-line cursor instead of parsing the chunk again. A file that
     // only grew appends its new records rather than rewriting its history.
-    scanStore.set(
+    yield* scanStore.set(
       filePath,
       {
         size,
@@ -1448,17 +1463,8 @@ export const make = Effect.gen(function* () {
         ...(parsed.discardingLine ? { scanDiscardingLine: true } : {}),
         ...(parsed.codexState === undefined ? {} : { codexState: parsed.codexState }),
       },
-      { replaceRecords: !unchangedPrefix },
+      { replaceRecords: !unchangedPrefix, append: guardAppend && unchangedPrefix },
     );
-    if (guardAppend && unchangedPrefix && meta !== undefined) {
-      const revision = scanStore.meta(filePath);
-      if (revision !== undefined) {
-        historyAppends.set(revision, {
-          previousRevision: meta,
-          records: records.slice(cached.records.length),
-        });
-      }
-    }
     return { records, complete };
   });
 
@@ -1704,22 +1710,13 @@ export const make = Effect.gen(function* () {
       });
     }
     const background = mode === "background";
-    const historyInputs: IndexInput[] = [];
+    const historyInputs: HistoryFile[] = [];
     const includeIndexedFile = (
       filePath: string,
       source: UsageSource["fingerprint"],
     ): CachedFileMeta | undefined => {
       const meta = scanStore.meta(filePath);
-      if (meta !== undefined) {
-        const append = historyAppends.get(meta);
-        historyInputs.push({
-          path: filePath,
-          source,
-          revision: meta,
-          ...(append === undefined ? {} : { append }),
-          load: () => scanStore.load(filePath)?.records ?? [],
-        });
-      }
+      if (meta !== undefined) historyInputs.push({ path: filePath, source });
       return meta;
     };
     const windowStartMs = background
@@ -1841,11 +1838,11 @@ export const make = Effect.gen(function* () {
         const listing = !plan.shouldRefresh
           ? { files: [], complete: true }
           : yield* Effect.promise(() =>
-              listTranscriptFilesBounded(
+              scanStore.listTranscriptFilesBounded(
                 dir,
                 plan.scanStartMs,
                 provider,
-                MAX_TRANSCRIPT_INVENTORY_DURATION_MS,
+                background ? Number.POSITIVE_INFINITY : MAX_TRANSCRIPT_INVENTORY_DURATION_MS,
               ),
             );
         return {
@@ -1877,26 +1874,27 @@ export const make = Effect.gen(function* () {
       };
       if (!source.exists) {
         const coverage = scanStore.coverage(provider, dir);
-        const retainedFiles = [...scanStore.index()].flatMap(([filePath, meta]) => {
-          if (meta.provider !== provider || !cacheEntryTouchesWindow(meta)) return [];
+        const retainedFiles: Array<readonly [string, CachedFile]> = [];
+        for (const [filePath, meta] of scanStore.index()) {
+          if (meta.provider !== provider || !cacheEntryTouchesWindow(meta)) continue;
           const relative = path.relative(dir, filePath);
           if (
             relative === ".." ||
             relative.startsWith(`..${path.sep}`) ||
             path.isAbsolute(relative)
           ) {
-            return [];
+            continue;
           }
           if (background) {
             includeIndexedFile(filePath, {
               ...fingerprint,
               volumeId: coverage?.volumeId ?? volumeId,
             });
-            return [];
+            continue;
           }
-          const entry = scanStore.load(filePath);
-          return entry === undefined ? [] : [[filePath, entry] as const];
-        });
+          const entry = yield* scanStore.load(filePath);
+          if (entry !== undefined) retainedFiles.push([filePath, entry]);
+        }
         const sessionIds = new Set<string>();
         let scannedFiles = 0;
         const retainedVolumeId = coverage?.volumeId ?? volumeId;
@@ -1996,6 +1994,8 @@ export const make = Effect.gen(function* () {
       for (const file of discoveredFiles) filesByPath.set(file.path, file);
       const files = [...filesByPath.values()];
       const presentPaths = new Set(discoveredFiles.map((file) => file.path));
+      let archiveAuditBytes = 0;
+      let archiveAuditDeferred = false;
       const plannedFiles = yield* Effect.forEach(
         files,
         Effect.fnUntraced(function* (file) {
@@ -2017,11 +2017,27 @@ export const make = Effect.gen(function* () {
             else if (identity !== undefined && remembered?.identity === identity)
               archiveFingerprint = remembered.fingerprint;
             else {
-              archiveFingerprint = yield* Effect.promise(() =>
-                readTranscriptPrefixFingerprint(file.path, file.size),
-              );
-              if (identity !== undefined && archiveFingerprint !== null)
-                archiveFingerprints.set(file.path, { identity, fingerprint: archiveFingerprint });
+              // Keep serving the last verified row while the background audit works
+              // through unchanged archives. Foreground audits verify them immediately.
+              if (
+                background &&
+                identity !== undefined &&
+                remembered === undefined &&
+                (cached.fileId === undefined || cached.fileId === file.fileId) &&
+                cached.scanCursor === undefined &&
+                scanStore.meta(file.path.slice(0, -4)) === undefined &&
+                archiveAuditBytes >= MAX_COLD_SCAN_BYTES_PER_SOURCE
+              ) {
+                archiveFingerprint = cached.prefixFingerprint;
+                archiveAuditDeferred = true;
+              } else {
+                archiveAuditBytes += file.size;
+                archiveFingerprint = yield* Effect.promise(() =>
+                  scanStore.readTranscriptPrefixFingerprint(file.path, file.size),
+                );
+                if (identity !== undefined && archiveFingerprint !== null)
+                  archiveFingerprints.set(file.path, { identity, fingerprint: archiveFingerprint });
+              }
             }
           }
           const archiveMatches =
@@ -2056,23 +2072,22 @@ export const make = Effect.gen(function* () {
             ((cached.size === file.size && cached.mtimeMs === file.mtimeMs) ||
               (background && !archive && file.size > cached.size));
           const resumeByte = resumePartial ? cached!.scanCursor! : cached?.size;
-          const cursorIsUsable =
-            !warm &&
-            cached?.fileId === file.fileId &&
-            resumeByte !== undefined &&
-            resumeByte > 0 &&
-            ((archive && resumePartial) ||
-              cached?.scanDiscardingLine === true ||
-              (yield* Effect.promise(() => transcriptCursorIsLineBoundary(file.path, resumeByte))));
           const appendable =
             !warm &&
             cached !== undefined &&
-            cursorIsUsable &&
+            cached.fileId === file.fileId &&
+            resumeByte !== undefined &&
+            resumeByte > 0 &&
             (resumePartial ||
               (!archive && cached.scanCursor === undefined && file.size > cached.size)) &&
             (resumePartial || cached.provider === provider) &&
             (provider === "claude" ||
-              (provider === "codex" && cached.hasCodexState && cached.codexParserCurrent === true));
+              (provider === "codex" &&
+                cached.hasCodexState &&
+                cached.codexParserCurrent === true)) &&
+            ((archive && resumePartial) ||
+              cached.scanDiscardingLine === true ||
+              (yield* Effect.promise(() => transcriptCursorIsLineBoundary(file.path, resumeByte))));
           const startByte = warm ? file.size : appendable ? resumeByte : 0;
           const parserMatches = cached?.repeatedInputVersion === REPEATED_INPUT_CACHE_VERSION;
           const repeatedInputWarm =
@@ -2212,7 +2227,7 @@ export const make = Effect.gen(function* () {
         if (!read.complete) suppressedArchives.add(file.path);
         else {
           supersededOriginals.add(original);
-          scanStore.delete(original);
+          yield* scanStore.delete(original);
           transcriptIndexes.delete(original);
           staleTranscriptIndexes.delete(original);
           dedupeKeys.remove(original);
@@ -2259,7 +2274,7 @@ export const make = Effect.gen(function* () {
           continue;
         }
         if (file.unavailable) {
-          const cached = scanStore.load(file.path);
+          const cached = yield* scanStore.load(file.path);
           if (cached !== undefined) {
             unavailableFiles += 1;
             if (!repeatedInputEnabled && mode === "indexed") {
@@ -2340,7 +2355,7 @@ export const make = Effect.gen(function* () {
         }
         // Repeated-input attribution reads the prior entry's observations and
         // parser state; ordinary scans never decode it here.
-        const cachedBefore = repeatedInputEnabled ? scanStore.load(file.path) : undefined;
+        const cachedBefore = repeatedInputEnabled ? yield* scanStore.load(file.path) : undefined;
         const fileRead =
           readRecords.get(file.path) ??
           (yield* readFileRecords(file, provider, file.startByte, file.archiveFingerprint));
@@ -2391,12 +2406,12 @@ export const make = Effect.gen(function* () {
           nextObservations = attachRepeatedInputUsage(nextObservations ?? [], records);
           repeatedInputObservations.push(...(nextObservations ?? []));
           repeatedInputGaps.push(...(nextGaps ?? []));
-          const entry = repeatedWarm ? undefined : scanStore.load(file.path);
+          const entry = repeatedWarm ? undefined : yield* scanStore.load(file.path);
           if (entry !== undefined) {
             const prefixFingerprint = yield* Effect.promise(() =>
-              readTranscriptPrefixFingerprint(file.path, file.size),
+              scanStore.readTranscriptPrefixFingerprint(file.path, file.size),
             );
-            scanStore.set(file.path, {
+            yield* scanStore.set(file.path, {
               ...entry,
               ...(prefixFingerprint === null ? {} : { prefixFingerprint }),
               repeatedInputObservations: nextObservations ?? [],
@@ -2432,7 +2447,7 @@ export const make = Effect.gen(function* () {
       for (const entry of indexed) {
         if (!staleTranscriptIndexes.has(entry.file.path)) continue;
         const read = readRecords.get(entry.file.path) ?? {
-          records: scanStore.load(entry.file.path)?.records ?? [],
+          records: (yield* scanStore.load(entry.file.path))?.records ?? [],
           complete: true,
         };
         entry.index = indexRecords(
@@ -2468,18 +2483,16 @@ export const make = Effect.gen(function* () {
         }
       }
 
-      const malformedRecords =
-        provider === "codex"
-          ? selection.files.reduce(
-              (sum, file) =>
-                sum +
-                (scanStore.meta(file.path)?.malformedRecords
-                  ? countMalformed(scanStore.load(file.path))
-                  : 0),
-              0,
-            )
-          : 0;
+      let malformedRecords = 0;
+      if (provider === "codex") {
+        for (const file of selection.files) {
+          if (scanStore.meta(file.path)?.malformedRecords) {
+            malformedRecords += countMalformed(yield* scanStore.load(file.path));
+          }
+        }
+      }
       const scanCompleted =
+        !archiveAuditDeferred &&
         listingComplete &&
         unavailableFiles === 0 &&
         selection.deferredFiles === 0 &&
@@ -2506,7 +2519,7 @@ export const make = Effect.gen(function* () {
           !hasCurrentCoverage &&
           (existingCoverage === undefined || scanStartMs <= existingCoverage.sinceMs)
         ) {
-          scanStore.setCoverage({
+          yield* scanStore.setCoverage({
             provider,
             rootPath: dir,
             sinceMs: scanStartMs,
@@ -2514,7 +2527,7 @@ export const make = Effect.gen(function* () {
             volumeId,
           });
         } else if (existingCoverage !== undefined && existingCoverage.volumeId !== volumeId) {
-          scanStore.setCoverage({ ...existingCoverage, volumeId });
+          yield* scanStore.setCoverage({ ...existingCoverage, volumeId });
         }
       }
 
@@ -2540,32 +2553,34 @@ export const make = Effect.gen(function* () {
         message:
           malformedRecords > 0
             ? `${malformedRecords} malformed or inconsistent usage records were skipped.`
-            : !listingComplete
-              ? "Usage is partial because the transcript inventory exceeded its response budget."
-              : incompleteFiles > 0
-                ? `Usage is partial while ${incompleteFiles} transcript ${incompleteFiles === 1 ? "is" : "files are"} indexed in complete-line chunks.`
-                : selection.deferredFiles > 0
-                  ? `Usage is partial while the transcript cache warms; ${selection.deferredFiles} older or oversized transcript files were deferred.`
-                  : unavailableFiles > 0
-                    ? `Usage is partial because ${unavailableFiles} cached transcripts need rescanning but no longer have source files. Retained usage is included; missing usage cannot be recovered.`
-                    : provider === "aistudio"
-                      ? "AI Studio exports use exact chunk counts and source message dates when present. Older exports without createTime remain on their downloaded-file date; per-turn input context is reconstructed and copied branch prefixes are counted once."
-                      : provider === "chatgpt"
-                        ? scannedFiles === 0
-                          ? "ChatGPT import is ready; no conversations.json export has been downloaded yet."
-                          : "ChatGPT exports contain message dates but no token ledger; token counts and API-equivalent cost are estimated from chat text."
-                        : null,
+            : archiveAuditDeferred
+              ? "Stored usage is included while previously indexed archives are verified."
+              : !listingComplete
+                ? "Usage is partial because the transcript inventory exceeded its response budget."
+                : incompleteFiles > 0
+                  ? `Usage is partial while ${incompleteFiles} transcript ${incompleteFiles === 1 ? "is" : "files are"} indexed in complete-line chunks.`
+                  : selection.deferredFiles > 0
+                    ? `Usage is partial while the transcript cache warms; ${selection.deferredFiles} older or oversized transcript files were deferred.`
+                    : unavailableFiles > 0
+                      ? `Usage is partial because ${unavailableFiles} cached transcripts need rescanning but no longer have source files. Retained usage is included; missing usage cannot be recovered.`
+                      : provider === "aistudio"
+                        ? "AI Studio exports use exact chunk counts and source message dates when present. Older exports without createTime remain on their downloaded-file date; per-turn input context is reconstructed and copied branch prefixes are counted once."
+                        : provider === "chatgpt"
+                          ? scannedFiles === 0
+                            ? "ChatGPT import is ready; no conversations.json export has been downloaded yet."
+                            : "ChatGPT exports contain message dates but no token ledger; token counts and API-equivalent cost are estimated from chat text."
+                          : null,
       });
     }
 
     yield* settingsService
       .withSettingsSnapshot((current) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           if (
             current.usageHistoryRetentionDays === settings.usageHistoryRetentionDays &&
             retentionCutoffMs > 0
           ) {
-            scanStore.prune(retentionCutoffMs);
+            yield* scanStore.prune(retentionCutoffMs);
           }
         }),
       )
@@ -2664,9 +2679,7 @@ export const make = Effect.gen(function* () {
           historyInputs.push({
             path: file.path,
             source: fingerprint,
-            revision: file.records,
-            load: () =>
-              file.records.map((record) => ({ ...record, nativeSessionId: record.sessionId })),
+            records: file.records,
           });
           continue;
         }
@@ -2695,20 +2708,25 @@ export const make = Effect.gen(function* () {
     }
     const requests = yield* accessRequests(settings);
     if (background) {
-      yield* historyIndex.update(
-        historyInputs.filter(
-          (input) =>
-            !dirs.some(
-              (dir) =>
-                dir.dir === input.source.resolvedHomePath && dir.provider === input.source.provider,
-            ) || scanStore.meta(input.path) !== undefined,
-        ),
+      const id = ++nextHistoryId;
+      yield* scanStore.updateHistory(
+        id,
+        historyInputs,
         indexRevision,
-        (record) => aggregator.price(applyCodexServiceTier(record, tiers, fastWindows)),
+        {
+          sinceDay: input.sinceDay,
+          untilDay: input.untilDay,
+          timeZone: input.timeZone,
+          rates: scanRates,
+          priceOverrides: settings.usagePriceOverrides,
+          modelAliases: settings.usageModelAliases,
+          tiers,
+          fastWindows,
+        },
         input.providers,
       );
       historySnapshot = {
-        files: historyIndex.snapshot,
+        id,
         sources:
           input.providers === undefined
             ? sources
@@ -3181,7 +3199,7 @@ export const make = Effect.gen(function* () {
                       context,
                       batch.progress,
                       true,
-                    ).pipe(Effect.ensuring(Effect.sync(() => scanStore.release())));
+                    ).pipe(Effect.ensuring(scanStore.release));
                   }),
                 ),
               ),
@@ -3297,76 +3315,16 @@ export const make = Effect.gen(function* () {
       (contractVersion >= 8 || !["cursor", "antigravity", "pi"].includes(provider)) &&
       (contractVersion >= 7 || (provider !== "chatgpt" && provider !== "aistudio")) &&
       (contractVersion >= 6 || provider !== "opencode");
-    const aggregator = new UsageAggregator({
-      sinceDay: input.sinceDay,
-      untilDay: input.untilDay,
-      timeZone: input.timeZone,
-      resolution: input.resolution ?? "day",
-      ...(input.resolution === "hour" ? { sinceTimeMs, untilTimeMs } : {}),
-      ...(input.groupBy === undefined ? {} : { groupBy: input.groupBy }),
-      ...(input.providers === undefined ? {} : { providers: input.providers }),
-      ...(input.runIds === undefined ? {} : { runIds: input.runIds }),
-      ...(input.sessionIds === undefined ? {} : { sessionIds: input.sessionIds }),
-      ...(input.turnIds === undefined ? {} : { turnIds: input.turnIds }),
-      ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
-      rates: snapshot.rates,
-      modelAliases: resolveModelAliases(snapshot.modelAliases),
-      rateModel: (provider, model) => providerRateModels.get(provider)?.(model),
-      priceOverrides: createOverrideRateTable(snapshot.priceOverrides),
-    });
-    const window = aggregator.window();
-    const aliases = resolveModelAliases(snapshot.modelAliases);
-    const overrides = createOverrideRateTable(snapshot.priceOverrides);
-    const bySource = new Map<
-      string,
-      {
-        files: number;
-        sessions: Set<string>;
-        quota: QuotaCostAccumulator;
-      }
-    >();
     const keyOf = (source: UsageSource["fingerprint"]) =>
-      `${source.provider}\0${source.resolvedHomePath}`;
+      source.provider + "\u0000" + source.resolvedHomePath;
     const intervalProvider = input.quotaProvider ?? "codex";
-    let processed = 0;
-    for (const { index, source } of snapshot.files) {
-      if (index.latestMs < window.sinceTimeMs || !wants(source.provider)) continue;
-      const key = keyOf(source);
-      let rollup = bySource.get(key);
-      if (rollup === undefined) {
-        rollup = {
-          files: 0,
-          sessions: new Set(),
-          quota: new QuotaCostAccumulator(
-            source.provider === intervalProvider ? (input.quotaIntervals ?? []) : [],
-            snapshot.rates,
-            overrides,
-            intervalProvider,
-            aliases,
-          ),
-        };
-        bySource.set(key, rollup);
-      }
-      let contributed = false;
-      for (const group of index.groups) {
-        if (aggregator.addGroup(group)) {
-          contributed = true;
-          if (group.sessionId.length > 0) rollup.sessions.add(group.sessionId);
-          if (input.quotaIntervals !== undefined)
-            rollup.quota.addGroup(group, window.sinceTimeMs, window.untilTimeMs);
-        }
-        if (++processed % 512 === 0) yield* yieldBeforeCacheImport;
-      }
-      for (const priced of index.shared) {
-        if (aggregator.addPriced(priced)) {
-          contributed = true;
-          if (priced.record.sessionId.length > 0) rollup.sessions.add(priced.record.sessionId);
-          if (input.quotaIntervals !== undefined) rollup.quota.addPriced(priced);
-        }
-        if (++processed % 512 === 0) yield* yieldBeforeCacheImport;
-      }
-      if (contributed) rollup.files += 1;
-    }
+    const result = yield* scanStore.queryHistory(
+      snapshot.id,
+      input,
+      snapshot.sources.map((source) => source.fingerprint.provider).filter(wants),
+    );
+    if (!result) return { ...empty, ...quota };
+    const { bySource } = result;
     const quotaCosts: UsageQuotaCost[] = [];
     const sources = snapshot.sources.flatMap((source): UsageSource[] => {
       const provider = source.fingerprint.provider;
@@ -3388,7 +3346,7 @@ export const make = Effect.gen(function* () {
             });
           }
         }
-        for (const { start: _start, end: _end, ...cost } of usage?.quota.rows ?? []) {
+        for (const { start: _start, end: _end, ...cost } of usage?.quota ?? []) {
           if (saved.has(cost.intervalId)) continue;
           quotaCosts.push({
             ...cost,
@@ -3401,7 +3359,7 @@ export const make = Effect.gen(function* () {
         {
           ...source,
           scannedFiles,
-          distinctSessions: usage?.sessions.size ?? 0,
+          distinctSessions: usage?.sessions ?? 0,
           status:
             source.status === "ok" &&
             scannedFiles === 0 &&
@@ -3414,11 +3372,7 @@ export const make = Effect.gen(function* () {
     const machines = new Map(
       sources.map(({ fingerprint }) => [keyOf(fingerprint), fingerprint.machine]),
     );
-    const buckets = labelBucketAccounts(
-      aggregator.finish().buckets,
-      snapshot.dirs,
-      snapshot.defaultAccount,
-    );
+    const buckets = labelBucketAccounts(result.buckets, snapshot.dirs, snapshot.defaultAccount);
     return {
       ...empty,
       ...quota,
@@ -3697,7 +3651,7 @@ export const make = Effect.gen(function* () {
         "background",
         false,
         settleMs,
-      ).pipe(Effect.ensuring(Effect.sync(() => scanStore.release()))),
+      ).pipe(Effect.ensuring(scanStore.release)),
     );
   });
 
@@ -3717,6 +3671,7 @@ export const make = Effect.gen(function* () {
       : summary;
   });
 
+  yield* scanStore.warm.pipe(Effect.ignoreCause({ log: true }));
   return {
     refreshHistory,
     scanSummary: scanSummaryWithQuota,
@@ -3728,14 +3683,31 @@ export const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(
   UsageService,
-  Effect.tap(make, ({ refreshHistory }) =>
-    forkParked(
-      Effect.forever(
-        refreshHistory(undefined, 2000).pipe(
-          Effect.catchCause(() => Effect.logWarning("Usage history refresh failed")),
-          Effect.andThen(Effect.sleep(Duration.millis(SUMMARY_CACHE_TTL_MS))),
+  Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+    const startup = yield* Effect.forkScoped(make.pipe(Effect.provideService(Scope.Scope, scope)));
+    const ready = Fiber.join(startup);
+    yield* forkParked(
+      ready.pipe(
+        Effect.flatMap(({ refreshHistory }) =>
+          Effect.forever(
+            refreshHistory(undefined, 2000).pipe(
+              Effect.catchCause(() => Effect.logWarning("Usage history refresh failed")),
+              Effect.andThen(Effect.sleep(Duration.millis(SUMMARY_CACHE_TTL_MS))),
+            ),
+          ),
         ),
       ),
-    ),
-  ),
+    );
+    return UsageService.of({
+      readSummary: Effect.fn("UsageService.readSummary")((input: UsageSummaryInput) =>
+        Effect.flatMap(ready, (service) => service.readSummary(input)),
+      ),
+      readReport: Effect.fn("UsageService.readReport")(
+        <Input extends UsageReportInput>(input: Input) =>
+          Effect.flatMap(ready, (service) => service.readReport(input)),
+      ),
+      refreshRates: Effect.flatMap(ready, (service) => service.refreshRates),
+    });
+  }),
 );
