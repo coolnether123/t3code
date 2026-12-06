@@ -566,6 +566,7 @@ function createPromptHistoryReader(input: {
 
 export default function ChatView(props: ChatViewProps) {
   const [otisHost, setOtisHost] = useState<HTMLDivElement | null>(null);
+  const [otisNoticeHost, setOtisNoticeHost] = useState<HTMLDivElement | null>(null);
   const gt = useGT();
   const messages = useMessages();
   const {
@@ -3928,6 +3929,9 @@ export default function ChatView(props: ChatViewProps) {
               setThreadError={setThreadError}
               setThreadErrorBannerDismissTick={setThreadErrorBannerDismissTick}
             />
+            {activeThread.id === OTIS_THREAD_ID ? (
+              <div ref={setOtisNoticeHost} className="shrink-0 empty:hidden" />
+            ) : null}
             <div
               {...conversationArea}
               className="relative flex min-h-0 flex-1 flex-col bg-background"
@@ -4623,7 +4627,9 @@ export default function ChatView(props: ChatViewProps) {
       checkpoints={serverProjection?.checkpoints}
       checkpointScopes={serverProjection?.checkpointScopes}
     >
-      <OtisChromeHost value={otisHost}>{content}</OtisChromeHost>
+      <OtisChromeHost value={otisHost ? { chrome: otisHost, notice: otisNoticeHost } : null}>
+        {content}
+      </OtisChromeHost>
     </FileMetadataThreadProvider>
   );
 }
