@@ -13,11 +13,12 @@ import {
 import { dismissThreadErrorBannerForSession, ThreadErrorBanner } from "./ThreadErrorBanner";
 
 /**
- * The banners pinned above the timeline. The dismiss handlers are built here from plain
+ * The banners above the timeline. The dismiss handlers are built here from plain
  * values, so a ChatView render that changes neither banner leaves both cached.
  */
 export function ChatBannerLane(props: {
   environmentId: EnvironmentId;
+  topInset: number;
   providerStatus: ServerProvider | null;
   providerStatusDismissalKey: string | null;
   onOpenProviderSetup: (instanceId: ProviderInstanceId) => void;
@@ -42,7 +43,10 @@ export function ChatBannerLane(props: {
     setThreadErrorBannerDismissTick,
   } = props;
   return (
-    <div className="chat-banner-lane pointer-events-none absolute top-0 z-30 flex flex-col">
+    <div
+      className="chat-banner-lane pointer-events-none flex shrink-0 flex-col pb-3 empty:hidden"
+      style={{ marginBlockStart: props.topInset }}
+    >
       <ProviderStatusBanner
         environmentId={props.environmentId}
         status={providerStatus}
