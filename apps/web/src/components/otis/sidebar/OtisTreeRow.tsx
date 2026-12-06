@@ -2,13 +2,13 @@ import { FleetTitle } from "./FleetTitle";
 import { useGT } from "gt-react";
 import { randomUUID } from "~/lib/utils";
 import type { OtisNode } from "@t3tools/contracts";
-import { ChevronDown, ChevronRight, Check, X, Square } from "lucide-react";
+import { ChevronDown, ChevronRight, Check, Clock3, Play, X, Square } from "lucide-react";
 import type { fleetRowLabels } from "@t3tools/client-runtime/otis/tree";
 import { useRelativeTimeState } from "~/hooks/useRelativeTimeState";
 import { useOtisRowMenu } from "./useOtisRowMenu";
 import { runFleetAction } from "./fleetData";
 import { usePrimaryEnvironmentId } from "~/state/environments";
-import { memo, useRef, useState } from "react";
+import { memo, useRef, useState, type ReactNode } from "react";
 
 interface Props extends ReturnType<typeof fleetRowLabels> {
   node: OtisNode;
@@ -64,6 +64,78 @@ export function NeedsYouPill({ node }: { node: OtisNode }) {
   ) : null;
 }
 
+function useOtisRowDetail(node: OtisNode, labels: ReturnType<typeof fleetRowLabels>) {
+  const gt = useGT();
+  const lane = node.kind === "lane";
+  const counts = [
+    { Icon: Play, count: node.sub.running, label: gt`${{ count: node.sub.running }} running` },
+    { Icon: Clock3, count: node.sub.queued, label: gt`${{ count: node.sub.queued }} queued` },
+    {
+      Icon: X,
+      count: node.sub.failedUnseen,
+      label: gt`${{ count: node.sub.failedUnseen }} failed`,
+    },
+    { Icon: Check, count: node.sub.done, label: gt`${{ count: node.sub.done }} done` },
+  ].filter(({ count }) => lane && (count ?? 0) > 0);
+  const age = useRelativeTimeState(lane ? null : (node.endedAt ?? node.startedAt));
+  const elapsed = age.status === "relative" ? (node.endedAt ? age.label : age.value) : null;
+  const state = [
+    labels.model,
+    counts.length ? null : node.waiting ? gt`Needs you` : labels.state || gt`Idle`,
+    elapsed,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const full = [state, ...counts.map(({ label }) => label)].filter(Boolean).join(" · ");
+  return { counts, state, full };
+}
+
+function RowMeta({
+  node,
+  labels,
+  detail,
+}: {
+  node: OtisNode;
+  labels: ReturnType<typeof fleetRowLabels>;
+  detail: ReturnType<typeof useOtisRowDetail>;
+}) {
+  const gt = useGT();
+  const cost =
+    node.costSource !== "api-equivalent-t3" || node.costUsd == null
+      ? // oxlint-disable-next-line t3code/no-em-dash-copy -- Specified missing-value glyph in the cost column.
+        "—"
+      : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(node.costUsd);
+  const tokens = node.tokens && labels.tokens;
+  const metrics = [cost, tokens].filter(Boolean).join(" · ");
+  const full = [cost, tokens && (node.kind === "lane" ? gt`${{ tokens }} today` : tokens)]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+      <span className="flex min-w-0 flex-1 items-center gap-1" title={detail.full}>
+        {detail.counts.map(({ Icon, count, label }) => (
+          <span
+            key={label}
+            className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
+            aria-label={label}
+          >
+            <Icon aria-hidden="true" className="size-2.5" />
+            <span aria-hidden="true">{count}</span>
+          </span>
+        ))}
+        <span className="truncate">{detail.state}</span>
+      </span>
+      <span
+        className="shrink-0 whitespace-nowrap text-right tabular-nums"
+        aria-label={gt`API-equivalent cost and tokens: ${{ metrics: full }}`}
+        title={full}
+      >
+        {metrics}
+      </span>
+    </span>
+  );
+}
+
 export function OtisRowMeta({
   node,
   labels,
@@ -71,51 +143,7 @@ export function OtisRowMeta({
   node: OtisNode;
   labels: ReturnType<typeof fleetRowLabels>;
 }) {
-  const gt = useGT();
-  const lane = node.kind === "lane";
-  const counts = [
-    node.sub.running && gt`${{ count: node.sub.running }} running`,
-    node.sub.queued && gt`${{ count: node.sub.queued }} queued`,
-    node.sub.failedUnseen && gt`${{ count: node.sub.failedUnseen }} failed`,
-    node.sub.done && gt`${{ count: node.sub.done }} done`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const age = useRelativeTimeState(lane ? null : (node.endedAt ?? node.startedAt));
-  const elapsed = age.status === "relative" ? (node.endedAt ? age.label : age.value) : null;
-  const detail = [
-    labels.model,
-    lane
-      ? counts || labels.state || gt`Idle`
-      : node.waiting
-        ? gt`Needs you`
-        : labels.state || gt`Idle`,
-    elapsed,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const cost =
-    node.costSource !== "api-equivalent-t3" || node.costUsd == null
-      ? // oxlint-disable-next-line t3code/no-em-dash-copy -- Specified missing-value glyph in the cost column.
-        "—"
-      : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(node.costUsd);
-  const metrics = [
-    cost,
-    node.tokens && (lane ? gt`${{ tokens: labels.tokens }} today` : labels.tokens),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return (
-    <span className="flex items-baseline justify-between gap-1 text-xs text-muted-foreground">
-      <span className="min-w-0 flex-1">{detail}</span>
-      <span
-        className="shrink-0 whitespace-nowrap text-right tabular-nums"
-        aria-label={gt`API-equivalent cost and tokens: ${{ metrics }}`}
-      >
-        {metrics}
-      </span>
-    </span>
-  );
+  return <RowMeta node={node} labels={labels} detail={useOtisRowDetail(node, labels)} />;
 }
 
 export const OtisTreeRow = memo(function OtisTreeRow({
@@ -165,19 +193,37 @@ export const OtisTreeRow = memo(function OtisTreeRow({
   }
   const menu = useOtisRowMenu({ node, environmentId, onOpen, canRetry, onWorkerAction: runAction });
   const action = node.chat ? () => onOpen(node) : branch ? () => onExpand(node.id) : undefined;
+  const detail = useOtisRowDetail(node, labels);
+  const dismissible = node.state === "failed" && !node.seenAt;
   const name = (
-    <>
-      <span className="flex min-w-0 items-center gap-1.5">
-        {!lane && <StateMark node={node} label={labels.state} />}
-        <FleetTitle
-          title={title}
-          detail={[labels.model, labels.state].filter(Boolean).join(" \u00b7 ")}
-        />
-        {lane && <NeedsYouPill node={node} />}
-      </span>
-      <OtisRowMeta node={node} labels={labels} />
-    </>
+    <span className="flex min-w-0 items-center gap-1.5">
+      {!lane && <StateMark node={node} label={labels.state} />}
+      <FleetTitle title={title} detail={detail.full} />
+      {lane && <NeedsYouPill node={node} />}
+      {branch && !expanded && !lane && childCount > 0 && (
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{childCount}</span>
+      )}
+    </span>
   );
+  const meta = <RowMeta node={node} labels={labels} detail={detail} />;
+  const open = (content: ReactNode) =>
+    action ? (
+      <button
+        data-fleet-action=""
+        className="min-w-0 flex-1 text-left"
+        aria-haspopup="menu"
+        onClick={action}
+      >
+        {content}
+      </button>
+    ) : (
+      <div
+        tabIndex={0}
+        className="min-w-0 flex-1 focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        {content}
+      </div>
+    );
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return (
     <>
@@ -202,39 +248,42 @@ export const OtisTreeRow = memo(function OtisTreeRow({
         ) : (
           <span className="w-6 shrink-0" aria-hidden="true" />
         )}
-        {action ? (
-          <button
-            data-fleet-action=""
-            className="flex min-w-0 flex-1 self-stretch items-center gap-1 text-left"
-            aria-haspopup="menu"
-            onClick={action}
-          >
-            <span className="min-w-0 flex-1">{name}</span>
-          </button>
-        ) : (
-          <div
-            tabIndex={0}
-            className="min-w-0 flex-1 focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            {name}
+        {dismissible ? (
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-baseline gap-2">
+              {open(name)}
+              <div className="flex shrink-0 gap-2 text-xs">
+                {canRetry && (
+                  <button
+                    data-fleet-action=""
+                    className="min-h-0!"
+                    disabled={sending}
+                    onClick={() => void runAction("retry")}
+                  >
+                    {gt`Retry`}
+                  </button>
+                )}
+                <button
+                  data-fleet-action=""
+                  className="min-h-0!"
+                  disabled={sending}
+                  onClick={() => void runAction("seen")}
+                >
+                  {gt`Dismiss`}
+                </button>
+              </div>
+            </div>
+            {meta}
           </div>
-        )}
-        {branch && !expanded && !lane && childCount > 0 && (
-          <span className="text-xs text-muted-foreground">{childCount}</span>
+        ) : (
+          open(
+            <>
+              {name}
+              {meta}
+            </>,
+          )
         )}
       </div>
-      {node.state === "failed" && !node.seenAt && (
-        <div className="flex justify-end gap-3 px-2 text-xs">
-          {canRetry && (
-            <button data-fleet-action="" disabled={sending} onClick={() => void runAction("retry")}>
-              {gt`Retry`}
-            </button>
-          )}
-          <button data-fleet-action="" disabled={sending} onClick={() => void runAction("seen")}>
-            {gt`Dismiss`}
-          </button>
-        </div>
-      )}
       {error && (
         <p role="alert" className="px-2 text-xs text-destructive">
           {error}
