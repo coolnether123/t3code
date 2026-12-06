@@ -1,6 +1,5 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
-  AuthSourceControlWriteScope,
   EnvironmentId,
   ProjectId,
   ThreadId,
@@ -9,6 +8,8 @@ import {
   type ThreadPullRequestLink,
   type VcsRef,
 } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -113,6 +114,8 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
 });
 vi.mock(import("~/state/session"), async (importOriginal) => {
   const actual = await importOriginal();
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const { AuthSourceControlWriteScope } = await import("@t3tools/contracts");
   const session = Atom.make(
     AsyncResult.success({
       authenticated: true,
@@ -136,6 +139,7 @@ vi.mock(import("~/state/session"), async (importOriginal) => {
 // Neither folder is a repository by default, which is what the server reports for both.
 vi.mock(import("~/state/vcs"), async (importOriginal) => {
   const actual = await importOriginal();
+  const { AsyncResult, Atom } = await import("effect/reactivity");
   const notARepo = Atom.make(
     AsyncResult.success({
       isRepo: false,
@@ -194,6 +198,7 @@ function setup(input: {
   repo?: { currentBranch: string; refs: readonly VcsRef[] };
   draftId?: DraftId;
 }) {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, agentInterface: false });
   state.configLoaded = input.configLoaded ?? true;
   state.workspaceRoot = input.workspaceRoot;
   state.folder = input.folder;

@@ -93,3 +93,15 @@ Open **Issues** from the sidebar utility row or **Open issues** in the command p
 - **GitHub verification fails**: Upgrade `gh` to 2.81.0+ or save a token in Settings.
 - **Push fails**: Check Git SSH/HTTPS credentials separately from API auth.
 - **Fork PR badge missing**: Set upstream with `git branch --set-upstream-to=<remote>/<branch>`.
+
+## Worker checkouts
+
+An agent can start a T3 Worker in its own Git worktree with `worker_start` and
+`createWorktree: true`. The Worker uses that checkout for later assignments.
+Open its detail view to see the checkout path and setup status. Interrupt the
+Worker to cancel checkout creation.
+
+Closing a Worker removes its checkout only when Git confirms it is clean, on
+that Worker's generated branch, and has no commits missing from the project's
+current `HEAD`. Otherwise T3 Code preserves the checkout. Check the path in
+the Worker detail view before cleaning up preserved work yourself.

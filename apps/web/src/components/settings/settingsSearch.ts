@@ -273,6 +273,21 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
 
 const SETTINGS_SEARCH_ITEMS = [
   {
+    id: "agent-interface",
+    title: msg("Agent interface"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg("coding tools"),
+      msg("git"),
+      msg("GitHub"),
+      msg("pull requests"),
+      msg("branch"),
+      msg("repository"),
+      msg("project scripts"),
+      msg("simple"),
+    ],
+  },
+  {
     id: "storage-worktree-keep-when",
     targetId: "storage-worktrees",
     title: msg("Keep worktrees with local changes"),
@@ -368,6 +383,13 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/appearance",
     searchTerms: [msg("appearance light dark system mode")],
     targetId: "appearance",
+  },
+  {
+    id: "birthday-celebration",
+    title: msg("Birthday celebration"),
+    to: "/settings/appearance",
+    searchTerms: [msg("birthday celebration party confetti notes")],
+    targetId: "birthday-celebration",
   },
   {
     id: "theme",

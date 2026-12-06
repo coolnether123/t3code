@@ -7,10 +7,32 @@ import { describe, it } from "vite-plus/test";
 import {
   codexAppServerArgs,
   codexExecLaunchArgs,
+  codexMcpListLaunchArgs,
+  parseCodexConfigOverrides,
   resolveCodexLaunchArgs,
 } from "./codexLaunchArgs.ts";
 
 const decodeCodexSettings = Schema.decodeUnknownSync(CodexSettings);
+
+describe("resolveCodexLaunchArgs", () => {
+  it("uses T3CODE_CODEX_LAUNCH_ARGS before configured settings", () => {
+    NodeAssert.equal(
+      resolveCodexLaunchArgs(" --strict-config ", { T3CODE_CODEX_LAUNCH_ARGS: "--enable foo" }),
+      "--enable foo",
+    );
+  });
+
+  it("uses configured settings when T3CODE_CODEX_LAUNCH_ARGS is empty", () => {
+    NodeAssert.equal(
+      resolveCodexLaunchArgs(" --strict-config ", { T3CODE_CODEX_LAUNCH_ARGS: "   " }),
+      " --strict-config ",
+    );
+  });
+
+  it("ignores whitespace-only environment values", () => {
+    NodeAssert.equal(resolveCodexLaunchArgs("", { T3CODE_CODEX_LAUNCH_ARGS: "   " }), "");
+  });
+});
 
 describe("codexAppServerArgs", () => {
   it.each([
@@ -67,5 +89,112 @@ describe("codexExecLaunchArgs", () => {
       codexExecLaunchArgs('--strict-config --enable foo --listen off --config model="gpt 5"'),
       ["--strict-config", "--enable", "foo", "--config", "model=gpt 5"],
     );
+  });
+
+  it("keeps user hooks, apps, and plugins off during text generation", () => {
+    const launchArgs =
+      "--enable hooks --enable=hooks --enable codex_hooks --enable=codex_hooks --enable apps --enable=apps --enable connectors --enable=connectors --enable plugins --enable=plugins --enable foo --disable hooks";
+    NodeAssert.deepStrictEqual(codexExecLaunchArgs(launchArgs), [
+      "--enable",
+      "foo",
+      "--disable",
+      "hooks",
+    ]);
+    NodeAssert.deepStrictEqual(codexMcpListLaunchArgs(launchArgs), [
+      "--enable",
+      "hooks",
+      "--enable=hooks",
+      "--enable",
+      "codex_hooks",
+      "--enable=codex_hooks",
+      "--enable",
+      "foo",
+      "--disable",
+      "hooks",
+    ]);
+  });
+
+  it("does not pair value-taking flags with adjacent flags", () => {
+    NodeAssert.deepStrictEqual(codexExecLaunchArgs("--config --strict-config --enable --disable"), [
+      "--strict-config",
+    ]);
+  });
+});
+
+describe("parseCodexConfigOverrides", () => {
+  it("converts supported config and feature flags into a thread config map", () => {
+    NodeAssert.deepStrictEqual(
+      parseCodexConfigOverrides([
+        "-c",
+        "model=gpt-5.3-codex",
+        "--config=temperature=0.2",
+        "--enable",
+        "web_search",
+        "--disable=multi_agent",
+        "-c",
+        'servers=["one", "two"]',
+        "-c",
+        "use_legacy_landlock=true",
+      ]),
+      {
+        _tag: "success",
+        config: {
+          model: "gpt-5.3-codex",
+          temperature: 0.2,
+          "features.web_search": true,
+          "features.multi_agent": false,
+          servers: ["one", "two"],
+          "features.use_legacy_landlock": true,
+        },
+      },
+    );
+  });
+
+  it("reports unsupported proxy flags and malformed overrides", () => {
+    NodeAssert.deepStrictEqual(parseCodexConfigOverrides(["--strict-config"]), {
+      _tag: "failure",
+      argument: "--strict-config",
+      reason: "the daemon proxy has no per-thread equivalent for this flag",
+    });
+    NodeAssert.deepStrictEqual(parseCodexConfigOverrides(["-c", "missing-value"]), {
+      _tag: "failure",
+      argument: "missing-value",
+      reason: "it must use key=value syntax",
+    });
+    NodeAssert.deepStrictEqual(parseCodexConfigOverrides(["--config", "-c"]), {
+      _tag: "failure",
+      argument: "--config",
+      reason: "it requires a following key=value argument",
+    });
+  });
+});
+
+describe.each(["", "="])("codex exec and mcp list launch args with -p%swork", (separator) => {
+  const launchArgs = `--strict-config --oss --local-provider ollama --profile local -p${separator}work -c${separator}model_provider=ollama --listen off --enable foo`;
+
+  it("keeps the local model provider flags for codex exec", () => {
+    NodeAssert.deepStrictEqual(codexExecLaunchArgs(launchArgs), [
+      "--strict-config",
+      "--oss",
+      "--local-provider",
+      "ollama",
+      "--profile",
+      "local",
+      "-p=work",
+      "-c=model_provider=ollama",
+      "--enable",
+      "foo",
+    ]);
+  });
+
+  it("keeps the selected profile and drops exec-only flags for codex mcp list", () => {
+    NodeAssert.deepStrictEqual(codexMcpListLaunchArgs(launchArgs), [
+      "--profile",
+      "local",
+      "-p=work",
+      "-c=model_provider=ollama",
+      "--enable",
+      "foo",
+    ]);
   });
 });

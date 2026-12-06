@@ -14,7 +14,8 @@ import {
   makeTerminationError,
   stderrExcerpt,
   makeInMemoryStdio,
-  makeStderrTail,
+  captureChildStderr,
+  readFinalChildStderr,
   makeChildStdio,
 } from "./stdio.ts";
 
@@ -27,17 +28,22 @@ describe("Codex App Server child process termination", () => {
         Stream.concat(Stream.fromEffect(Deferred.succeed(captured, undefined)).pipe(Stream.drain)),
         Stream.concat(Stream.never),
       );
-      const tail = yield* makeStderrTail(stderr);
+      const tail = yield* captureChildStderr(stderr);
       const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
       const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
-        stdio: makeChildStdio({ stdout: stdio.stdin, stdin: stdio.stdout() }, tail.awaitDrained),
-        terminationError: makeTerminationError(
-          {
-            pid: ChildProcessSpawner.ProcessId(55),
-            exitCode: Deferred.await(exited),
-          },
-          tail.read,
+        stdio: makeChildStdio(
+          { stdout: stdio.stdin, stdin: stdio.stdout() },
+          readFinalChildStderr(tail).pipe(Effect.asVoid),
         ),
+        terminationError: (context) =>
+          makeTerminationError(
+            {
+              pid: ChildProcessSpawner.ProcessId(55),
+              exitCode: Deferred.await(exited),
+            },
+            context,
+            tail.snapshot,
+          ),
       });
       const pending = yield* transport.request("thread/read", {}).pipe(
         Effect.match({
@@ -51,7 +57,7 @@ describe("Codex App Server child process termination", () => {
       yield* Queue.end(input);
       yield* TestClock.adjust("100 millis");
       yield* Deferred.succeed(exited, ChildProcessSpawner.ExitCode(1));
-      yield* TestClock.adjust("250 millis");
+      yield* TestClock.adjust("500 millis");
       const error = yield* Fiber.join(pending);
       assert.instanceOf(error, CodexError.CodexAppServerProcessExitedError);
       assert.equal(
@@ -68,7 +74,7 @@ describe("Codex App Server child process termination", () => {
           pid: ChildProcessSpawner.ProcessId(54),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
         },
-        Effect.succeed(" \n\n"),
+        {},
       );
 
       assert.instanceOf(error, CodexError.CodexAppServerProcessExitedError);

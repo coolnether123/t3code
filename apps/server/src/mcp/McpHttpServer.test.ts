@@ -1905,6 +1905,56 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("rejects non-boolean snapshot image options before selecting a browser host", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    for (const includeImage of ["false", 0]) {
+      const result = yield* server
+        .callTool({
+          name: "preview_snapshot",
+          arguments: { includeImage },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringMatching(
+            /Preview snapshot failed: Invalid parameters for tool 'preview_snapshot': Expected boolean \| null\s+at \["includeImage"\]/,
+          ),
+        },
+      ]);
+      expect(result.structuredContent).toEqual({
+        error: {
+          _tag: "AiError",
+          operation: "snapshot",
+          failureCount: 1,
+          message: expect.stringMatching(
+            /Invalid parameters for tool 'preview_snapshot': Expected boolean \| null\s+at \["includeImage"\]/,
+          ),
+        },
+      });
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("treats null snapshot options like omitted ones", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const inputs = yield* serveSnapshots("mcp-null-options-client", snapshotResult);
+
+      const omitted = yield* callSnapshot({});
+      const nulls = yield* callSnapshot({ tabId: null, includeImage: null, save: null });
+
+      expect(nulls).toEqual(omitted);
+      expect(inputs).toEqual([{ pixelsRequired: false }, { pixelsRequired: false }]);
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("lists optional tools to a deferring client only after tool_search loads them", () =>
   Effect.scoped(
     Effect.gen(function* () {

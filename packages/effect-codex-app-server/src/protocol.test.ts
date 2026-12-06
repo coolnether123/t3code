@@ -16,6 +16,8 @@ import { assert, it } from "@effect/vitest";
 
 import * as CodexError from "./errors.ts";
 import * as CodexProtocol from "./protocol.ts";
+import * as CodexRpc from "./rpc.ts";
+import * as CodexSchema from "./schema.ts";
 import { makeInMemoryStdio } from "./_internal/stdio.ts";
 const encodeUnknownJsonString = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -25,7 +27,158 @@ const encodeJsonl = (value: unknown) => encoder.encode(`${encodeUnknownJsonStrin
 
 const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
+const decodeAccountTokenUsageResponse = Schema.decodeUnknownEffect(
+  CodexRpc.CLIENT_REQUEST_RESPONSES["account/usage/read"],
+);
+const decodeAccountRateLimitsResponse = Schema.decodeUnknownEffect(
+  CodexRpc.CLIENT_REQUEST_RESPONSES["account/rateLimits/read"],
+);
+const decodeConsumeRateLimitResetCreditParams = Schema.decodeUnknownEffect(
+  CodexRpc.CLIENT_REQUEST_PARAMS["account/rateLimitResetCredit/consume"],
+);
+const decodeConsumeRateLimitResetCreditResponse = Schema.decodeUnknownEffect(
+  CodexRpc.CLIENT_REQUEST_RESPONSES["account/rateLimitResetCredit/consume"],
+);
+
 it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
+  it.effect("keeps reading sibling events and RPC responses while approvals are pending", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const approval = yield* Deferred.make<{ decision: string }>();
+      const entered = yield* Deferred.make<void>();
+      const sibling = yield* Deferred.make<CodexProtocol.CodexAppServerIncomingNotification>();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        onRequest: () =>
+          Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(approval))),
+        onNotification: (event) => Deferred.succeed(sibling, event).pipe(Effect.asVoid),
+      });
+      yield* Queue.offer(
+        input,
+        encodeJsonl({
+          id: "approval-1",
+          method: "item/commandExecution/requestApproval",
+          params: {},
+        }),
+      );
+      yield* Deferred.await(entered);
+      const pending = yield* transport
+        .request("turn/interrupt", { threadId: "parent", turnId: "turn-1" })
+        .pipe(Effect.forkScoped);
+      const request = yield* decodeJson(yield* Queue.take(output));
+      assert.deepInclude(request, { id: 1, method: "turn/interrupt" });
+      yield* Queue.offer(
+        input,
+        encodeJsonl({
+          method: "item/agentMessage/delta",
+          params: { threadId: "sibling", delta: "still streaming" },
+        }),
+      );
+      yield* Queue.offer(input, encodeJsonl({ id: 1, result: {} }));
+      assert.equal((yield* Deferred.await(sibling)).method, "item/agentMessage/delta");
+      assert.deepEqual(yield* Fiber.join(pending), {});
+      yield* Deferred.succeed(approval, { decision: "decline" });
+      assert.deepEqual(yield* decodeJson(yield* Queue.take(output)), {
+        id: "approval-1",
+        result: { decision: "decline" },
+      });
+    }),
+  );
+
+  it.effect("maps account usage responses to the upstream token usage schema", () =>
+    Effect.gen(function* () {
+      assert.strictEqual(
+        CodexRpc.CLIENT_REQUEST_RESPONSES["account/usage/read"],
+        CodexSchema.V2GetAccountTokenUsageResponse,
+      );
+      const decoded = yield* decodeAccountTokenUsageResponse({
+        dailyUsageBuckets: [{ startDate: "2026-06-10", tokens: 42 }],
+        summary: { lifetimeTokens: 42 },
+      });
+      assert.deepEqual(decoded, {
+        dailyUsageBuckets: [{ startDate: "2026-06-10", tokens: 42 }],
+        summary: { lifetimeTokens: 42 },
+      });
+    }),
+  );
+
+  it.effect("maps earned rate-limit reset credits from account rate-limit snapshots", () =>
+    Effect.gen(function* () {
+      assert.strictEqual(
+        CodexRpc.CLIENT_REQUEST_RESPONSES["account/rateLimits/read"],
+        CodexSchema.V2GetAccountRateLimitsResponse,
+      );
+
+      const response = {
+        rateLimits: {},
+        rateLimitResetCredits: {
+          availableCount: 2,
+          credits: [
+            {
+              id: "RateLimitResetCredit_1",
+              resetType: "codexRateLimits",
+              status: "available",
+              grantedAt: 1_781_654_400,
+              expiresAt: 1_784_246_400,
+              title: "Full reset",
+              description: "Ready to redeem",
+            },
+            {
+              id: "RateLimitResetCredit_2",
+              resetType: "unknown",
+              status: "unknown",
+              grantedAt: 1_781_654_401,
+              expiresAt: null,
+            },
+          ],
+        },
+      } as const;
+
+      assert.deepEqual(yield* decodeAccountRateLimitsResponse(response), response);
+      assert.deepEqual(
+        yield* decodeAccountRateLimitsResponse({
+          rateLimits: {},
+          rateLimitResetCredits: { availableCount: 2, credits: null },
+        }),
+        {
+          rateLimits: {},
+          rateLimitResetCredits: { availableCount: 2, credits: null },
+        },
+      );
+    }),
+  );
+
+  it.effect("maps the earned rate-limit reset consume request and response", () =>
+    Effect.gen(function* () {
+      assert.equal(
+        CodexRpc.CLIENT_REQUEST_METHODS["account/rateLimitResetCredit/consume"],
+        "account/rateLimitResetCredit/consume",
+      );
+      assert.strictEqual(
+        CodexRpc.CLIENT_REQUEST_PARAMS["account/rateLimitResetCredit/consume"],
+        CodexSchema.V2ConsumeAccountRateLimitResetCreditParams,
+      );
+      assert.strictEqual(
+        CodexRpc.CLIENT_REQUEST_RESPONSES["account/rateLimitResetCredit/consume"],
+        CodexSchema.V2ConsumeAccountRateLimitResetCreditResponse,
+      );
+
+      assert.deepEqual(
+        yield* decodeConsumeRateLimitResetCreditParams({
+          idempotencyKey: "8ae96ff3-3425-4f4c-8772-b6fd61502868",
+          creditId: "RateLimitResetCredit_1",
+        }),
+        {
+          idempotencyKey: "8ae96ff3-3425-4f4c-8772-b6fd61502868",
+          creditId: "RateLimitResetCredit_1",
+        },
+      );
+      assert.deepEqual(yield* decodeConsumeRateLimitResetCreditResponse({ outcome: "reset" }), {
+        outcome: "reset",
+      });
+    }),
+  );
+
   it.effect(
     "encodes requests without a jsonrpc field and routes inbound requests and notifications",
     () =>
@@ -509,12 +662,126 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
     }),
   );
 
+  it.effect("logs decode failures without copying the cause or wire payload", () =>
+    Effect.gen(function* () {
+      const secret = "codex-wire-secret-sentinel";
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const events: Array<CodexProtocol.CodexAppServerProtocolLogEvent> = [];
+      const termination = yield* Deferred.make<CodexError.CodexAppServerError>();
+      yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        logIncoming: true,
+        logger: (event) =>
+          Effect.sync(() => {
+            events.push(event);
+          }),
+        onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
+      });
+
+      yield* Queue.offer(input, encoder.encode(`{"secret":"${secret}"\n`));
+      yield* Deferred.await(termination);
+
+      const event = events.find(({ stage }) => stage === "decode_failed");
+      assert.exists(event);
+      assert.equal(event.direction, "incoming");
+      const payload = event.payload as Record<string, unknown>;
+      assert.equal(payload.operation, "decode-wire-message");
+      assert.isNumber(payload.issueCount);
+      assert.isArray(payload.issueKinds);
+      assert.isNumber(payload.maximumPathDepth);
+      assert.equal("cause" in payload, false);
+      assert.equal("detail" in payload, false);
+      assert.notInclude(encodeUnknownJsonString(event), secret);
+    }),
+  );
+
+  it.effect("describes unroutable messages with safe structural diagnostics", () =>
+    Effect.gen(function* () {
+      const secret = "codex-unroutable-secret-sentinel";
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const termination = yield* Deferred.make<CodexError.CodexAppServerError>();
+      yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
+      });
+
+      yield* Queue.offer(
+        input,
+        encodeJsonl({ id: true, method: "thread/start", params: { token: secret } }),
+      );
+
+      const error = yield* Deferred.await(termination);
+      assert.instanceOf(error, CodexError.CodexAppServerProtocolParseError);
+      assert.deepInclude(error, {
+        operation: "route-wire-message",
+        method: "thread/start",
+        payloadKind: "object",
+        presentFields: ["id", "method", "params"],
+      });
+      assert.isUndefined(error.requestId);
+      assert.notProperty(error, "detail");
+      assert.notProperty(error, "cause");
+      assert.notInclude(error.message, secret);
+    }),
+  );
+
+  it.effect("classifies an input stream ending without inventing a cause", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const termination = yield* Deferred.make<CodexError.CodexAppServerError>();
+      yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
+      });
+
+      yield* Queue.end(input);
+
+      const error = yield* Deferred.await(termination);
+      assert.instanceOf(error, CodexError.CodexAppServerInputStreamEndedError);
+      assert.equal(error.message, "Codex App Server input stream ended.");
+      assert.equal("cause" in error, false);
+    }),
+  );
+
+  it.effect("reports the active RPC method and request id when the process ends", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const termination = yield* Deferred.make<CodexError.CodexAppServerError>();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        terminationError: (context) =>
+          Effect.sync(
+            () =>
+              new CodexError.CodexAppServerProcessExitedError({
+                code: 1,
+                ...context,
+              }),
+          ),
+        onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
+      });
+
+      yield* transport.request("config/read", { includeLayers: false }).pipe(Effect.forkScoped);
+      const outbound = yield* decodeJson(yield* Queue.take(output));
+      assert.deepEqual(outbound, {
+        id: 1,
+        method: "config/read",
+        params: { includeLayers: false },
+      });
+      yield* Queue.end(input);
+
+      const error = yield* Deferred.await(termination);
+      assert.instanceOf(error, CodexError.CodexAppServerProcessExitedError);
+      assert.equal(error.method, "config/read");
+      assert.equal(error.requestId, "1");
+    }),
+  );
+
   it.effect("fails pending requests when input ends while the process is still running", () =>
     Effect.gen(function* () {
       const { stdio, input, output } = yield* makeInMemoryStdio();
       const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
         stdio,
-        terminationError: Effect.never,
+        terminationError: () => Effect.never,
       });
       const pending = yield* transport.request("thread/read", {}).pipe(Effect.forkScoped);
       yield* Queue.take(output);
@@ -609,7 +876,7 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
               ),
             ),
         }),
-        terminationError: Effect.succeed(exitError),
+        terminationError: () => Effect.succeed(exitError),
       });
 
       const failure = yield* transport.request("initialize", {}).pipe(

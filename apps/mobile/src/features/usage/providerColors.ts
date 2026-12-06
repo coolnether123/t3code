@@ -2,6 +2,9 @@ import type { UsageProviderKind } from "@t3tools/contracts";
 
 export function providerColors(scheme: "light" | "dark"): Record<UsageProviderKind, string> {
   return {
+    gemini: "#4e8cff",
+    chatgpt: "#10a37f",
+    aistudio: "#f9ab00",
     claude: "#d97757",
     codex: scheme === "dark" ? "#e6e6e6" : "#3c3c43",
     grok: scheme === "dark" ? "#a1a1aa" : "#52525b",

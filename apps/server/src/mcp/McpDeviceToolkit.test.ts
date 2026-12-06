@@ -150,13 +150,71 @@ const layerDeviceServiceMock = Layer.mock(DeviceService.DeviceService)({
     Effect.succeedSome(`/state/device/targets/thread-device/${targetArgs.join("_")}/agent-device`),
 });
 
-const layerTest = McpHttpServer.layerDeviceToolkit.pipe(
-  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-  Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
-  Layer.provideMerge(layerDeviceServiceMock),
-  Layer.provide(layerProjectsMock),
-  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-device-toolkit-test-" })),
-  Layer.provide(NodeServices.layer),
+const layerTestWithThreads = (
+  threads: Layer.Layer<ThreadManagementService.ThreadManagementService> = McpToolAccessTestkit.liveThreadsLayer,
+  devices: Layer.Layer<DeviceService.DeviceService> = layerDeviceServiceMock,
+) =>
+  McpHttpServer.layerDeviceToolkit.pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provideMerge(threads),
+    Layer.provideMerge(devices),
+    Layer.provide(layerProjectsMock),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-device-toolkit-test-" })),
+    Layer.provide(NodeServices.layer),
+  );
+const layerTest = layerTestWithThreads();
+
+it.effect("opens and reads the visible owner's device for a live operator", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const scope = invocation(["device"]);
+    for (const name of ["device_open", "device_screenshot"]) {
+      const result = yield* server
+        .callTool({
+          name,
+          arguments: name === "device_open" ? { platform: "ios" } : { deviceId: "UDID-1" },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            thread: { ...scope.thread, threadId: ThreadId.make("t3-call-operator-device") },
+          }),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(result.isError).toBe(false);
+    }
+  }).pipe(
+    Effect.provide(
+      layerTestWithThreads(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getAuxiliaryOwner: () => Effect.succeed(threadId),
+          getThreadShell: (id) =>
+            Effect.succeed(
+              id === threadId
+                ? McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: null })
+                : null,
+            ),
+        }),
+        Layer.effect(
+          DeviceService.DeviceService,
+          Effect.gen(function* () {
+            const devices = yield* DeviceService.DeviceService;
+            return DeviceService.DeviceService.of({
+              ...devices,
+              open: (input) => {
+                expect(input.threadId).toBe(threadId);
+                return devices.open(input);
+              },
+              agentTarget: (input) => {
+                expect(input.threadId).toBe(threadId);
+                return devices.agentTarget(input);
+              },
+            });
+          }),
+        ).pipe(Layer.provide(layerDeviceServiceMock)),
+      ),
+    ),
+  ),
 );
 
 it.effect("registers the device tools and returns the screenshot as image content", () =>

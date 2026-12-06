@@ -181,3 +181,11 @@ Following an agent's file link to a file outside the workspace opens it read-onl
 ## HTML and PDF files in the file viewer
 
 On web and desktop, HTML and PDF files open rendered (HTML previews are sandboxed from your T3 Code session; line-specific HTML links open source view). On mobile, PDFs open in the native iOS viewer or an installed Android viewer.
+
+## Messages during compaction
+
+Messages submitted while compaction runs wait on the server and are sent in order
+after compaction finishes. If compaction fails or the session stops, messages
+still waiting remain visible but are not sent. After a server restart, T3 Code marks
+unconfirmed delivery as uncertain instead of sending the messages again. Check
+the provider conversation before retrying.

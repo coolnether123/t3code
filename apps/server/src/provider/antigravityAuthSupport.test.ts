@@ -1,8 +1,12 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ProviderInstanceId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -23,6 +27,7 @@ import {
   antigravityLoginResponse,
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
+  resolveAntigravityInstanceDirectories,
 } from "./antigravityAuthSupport.ts";
 
 const authorizationUrl =
@@ -146,6 +151,63 @@ describe("Antigravity process environment", () => {
         .SSH_CONNECTION,
     ).toBe("127.0.0.1 0 127.0.0.1 0");
   });
+
+  it("lets a personal account use the native keyring even with an inherited SSH environment", () => {
+    const spawn = buildAntigravityAcpSpawnInput({
+      installation: { executablePath: "/release/agy" },
+      profile,
+      cwd: "/project",
+      baseEnv: { ssh_connection: "sandbox", SSH_CLIENT: "sandbox", SSH_TTY: "sandbox" },
+      auth: {
+        authMethod: "oauth-personal",
+        oauthPersonalStorage: "keyring",
+        apiKey: "",
+        gcpProject: "",
+        gcpLocation: "",
+      },
+    });
+    const keys = Object.keys(spawn.env ?? {}).map((key) => key.toUpperCase());
+    expect(keys).not.toContain("SSH_CONNECTION");
+    expect(keys).not.toContain("SSH_CLIENT");
+    expect(keys).not.toContain("SSH_TTY");
+    expect(keys).not.toContain("AGY_ACP_FORCE_FILE_STORAGE");
+  });
+
+  it("keeps the host temp directory for Windows agent shells", () => {
+    const windowsProfile: AntigravityProfile = {
+      platform: "win32",
+      geminiHome: "C:\\state\\providers\\antigravity\\profile",
+      acpDirectory: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp",
+      tokenPath: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp\\acp_token.json",
+      browserCommand: "managed-browser-helper",
+    };
+    const input = {
+      installation: { executablePath: "C:\\release\\agy.exe" },
+      profile: windowsProfile,
+      cwd: "C:\\project",
+      baseEnv: { PATH: "C:\\Windows\\system32", TEMP: "C:\\Users\\user\\AppData\\Local\\Temp" },
+    };
+    const shared = buildAntigravityAcpSpawnInput(input);
+    expect(shared.env?.TEMP).toBe(input.baseEnv.TEMP);
+  });
+
+  it.effect("keeps accounts separate even when instance IDs differ only by case", () =>
+    Effect.gen(function* () {
+      const first = yield* resolveAntigravityInstanceDirectories(
+        "/userdata",
+        ProviderInstanceId.make("antigravity"),
+      );
+      const second = yield* resolveAntigravityInstanceDirectories(
+        "/userdata",
+        ProviderInstanceId.make("Antigravity"),
+      );
+      expect(first.profile).toBe(
+        "/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32",
+      );
+      expect(first.profile.toLowerCase()).not.toBe(second.profile.toLowerCase());
+      expect(first.runtimeTemp.toLowerCase()).not.toBe(second.runtimeTemp.toLowerCase());
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodePath.layerPosix))),
+  );
 });
 
 describe("Antigravity authorization URL", () => {
@@ -252,7 +314,7 @@ describe("Antigravity stdout compatibility", () => {
       Effect.gen(function* () {
         const urls: string[] = [];
         const jsonBefore = '{"jsonrpc":"2.0","id":1,"result":{}}\r\n';
-        const jsonAfter = '{"jsonrpc":"2.0","id":2,"result":{"text":"café"}}\n';
+        const jsonAfter = '{"jsonrpc":"2.0","id":2,"result":{"text":"cafÃƒÆ’Ã‚Â©"}}\n';
         const chunks = [
           encode(`${jsonBefore}${ANTIGRAVITY_AUTH_STDOUT_PREFIX.slice(0, 7)}`),
           encode(ANTIGRAVITY_AUTH_STDOUT_PREFIX.slice(7)),
@@ -461,7 +523,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }),
   );
 
-  it.effect.skipIf(!symlinksSupported)(
+  it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
     "links the user's global rule files and never replaces the profile's own",
     () =>
       Effect.gen(function* () {

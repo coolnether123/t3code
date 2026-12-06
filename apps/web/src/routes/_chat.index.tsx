@@ -14,6 +14,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/
 import { SidebarInset } from "../components/ui/sidebar";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
+import { useSidebarEnvironmentScope } from "../hooks/useSidebarEnvironmentScope";
 import {
   readProject,
   useAllEnvironmentShellsBootstrapped,
@@ -45,12 +46,21 @@ function IndexDraftLanding() {
   const startedAttemptRef = useRef<number | null>(null);
   const [startState, setStartState] = useState({ failed: false, retryRequest: 0 });
 
-  const mostRecentProject =
-    sortScopedProjectsForSidebar(
-      projects.filter((project) => project.archivedAt == null),
-      threads,
-      "updated_at",
-    )[0] ?? null;
+  const { selectedEnvironmentId } = useSidebarEnvironmentScope();
+  const mostRecentProject = bootstrapped
+    ? (sortScopedProjectsForSidebar(
+        selectedEnvironmentId === null
+          ? projects.filter((project) => project.archivedAt == null)
+          : projects.filter(
+              (project) =>
+                project.environmentId === selectedEnvironmentId && project.archivedAt == null,
+            ),
+        selectedEnvironmentId === null
+          ? threads
+          : threads.filter((thread) => thread.environmentId === selectedEnvironmentId),
+        "updated_at",
+      )[0] ?? null)
+    : null;
   const attempt = startState.retryRequest;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts a draft thread in the most recent project and navigates to it while still on the index
