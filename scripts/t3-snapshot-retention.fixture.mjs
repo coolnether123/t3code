@@ -29,25 +29,30 @@ function fixture(t) {
   };
   NodeFS.writeFileSync(
     NodePath.join(root, "last-deploy.json"),
-    JSON.stringify({ result: "healthy", finishedAt: "2026-10-26T00:00:00Z", candidate: "new" }),
+    JSON.stringify({
+      id: "latest",
+      result: "healthy",
+      finishedAt: "2026-10-26T00:00:00Z",
+      candidate: "new",
+    }),
   );
   return { root, config, state, save, add };
 }
 NodeTest.test(
-  "snapshot retention keeps three good releases, failed attempts and unknown snapshots",
+  "snapshot retention keeps the two newest healthy restore points, failed attempts and unknown snapshots",
   (t) => {
     const f = fixture(t);
     const kept = [
-      f.add("latest", "new"),
+      f.add("latest", "new", "healthy", "2026-10-26T00:00:00Z"),
       f.add("middle", "middle"),
-      f.add("older", "older"),
       f.add("failed", "ancient", "rollback-failed"),
       f.add("unknown", "ancient", "unknown"),
       f.add("future", "ancient", "healthy", "2026-10-27T00:00:00Z"),
     ];
-    const removed = f.add("obsolete", "ancient");
-    NodeAssert.deepEqual(retainSnapshots(f.config), ["obsolete"]);
-    NodeAssert.equal(NodeFS.existsSync(removed), false);
+    const older = f.add("older", "older", "healthy", "2026-10-24T00:00:00Z");
+    const obsolete = f.add("obsolete", "ancient", "healthy", "2026-10-23T00:00:00Z");
+    NodeAssert.deepEqual(retainSnapshots(f.config), ["older", "obsolete"]);
+    NodeAssert.ok([older, obsolete].every((p) => !NodeFS.existsSync(p)));
     NodeAssert.ok(kept.every((p) => NodeFS.existsSync(p)));
   },
 );

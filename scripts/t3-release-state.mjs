@@ -104,7 +104,7 @@ export class ReleaseTransaction {
         receipt.result = "healthy";
         receipt.finishedAt = new Date().toISOString();
         this.receipt(receipt);
-        state.good = [candidate, ...state.good.filter((value) => value !== candidate)].slice(0, 3);
+        state.good = [candidate, ...state.good.filter((value) => value !== candidate)].slice(0, 2);
         state.pending = null;
         this.save(state);
       } catch (error) {

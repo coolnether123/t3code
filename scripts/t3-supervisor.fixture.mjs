@@ -54,7 +54,7 @@ NodeTest.test(
   },
 );
 NodeTest.test(
-  "retention deletes only receipted SHA folders outside the three good versions",
+  "retention keeps the current and previous releases from a three-version journal",
   (t) => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-retention-synthetic-"));
     t.after(() => NodeFS.rmSync(root, { recursive: true }));
@@ -69,8 +69,8 @@ NodeTest.test(
     initializeReleaseState(root, releases[0]);
     const state = { version: 1, current: releases[0], good: releases.slice(0, 3), pending: null };
     NodeFS.writeFileSync(NodePath.join(root, "state.json"), JSON.stringify(state));
-    NodeAssert.deepEqual(retainReleases(root), ["d".repeat(40)]);
-    NodeAssert.ok(releases.slice(0, 3).every((r) => NodeFS.existsSync(r)));
+    NodeAssert.deepEqual(retainReleases(root).sort(), ["c".repeat(40), "d".repeat(40)]);
+    NodeAssert.ok(releases.slice(0, 2).every((r) => NodeFS.existsSync(r)));
   },
 );
 

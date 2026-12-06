@@ -40,9 +40,11 @@ const writeJson = (file, value) => {
 export function retainReleases(root) {
   const state = readReleaseState(root);
   if (state.pending) throw new Error("Retention requires a completed transaction");
-  const keep = new Set(
-    [state.current, ...state.good].map((p) => NodePath.resolve(p).toLowerCase()),
-  );
+  const current = NodePath.resolve(state.current).toLowerCase();
+  const previous = state.good
+    .map((p) => NodePath.resolve(p).toLowerCase())
+    .find((p) => p !== current);
+  const keep = new Set([current, previous]);
   const deleted = [];
   for (const entry of NodeFS.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory() || !/^[a-f0-9]{40}$/.test(entry.name)) continue;
@@ -82,10 +84,7 @@ export function retainSnapshots(config) {
     NodeFS.realpathSync(root).toLowerCase() !== root.toLowerCase()
   )
     throw new Error("Snapshot retention root escapes configured path");
-  const keep = new Set(
-    [state.current, ...state.good.slice(0, 3)].map((p) => NodePath.resolve(p).toLowerCase()),
-  );
-  const targets = [];
+  const snapshots = [];
   for (const entry of NodeFS.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const target = NodePath.join(root, entry.name);
@@ -96,11 +95,11 @@ export function retainSnapshots(config) {
     if (
       receipt.result !== "healthy" ||
       !Number.isFinite(finishedAt) ||
-      finishedAt >= verifiedAt ||
+      finishedAt > verifiedAt ||
       typeof receipt.previous !== "string"
     )
       continue;
-    if (keep.has(NodePath.resolve(receipt.previous).toLowerCase())) continue;
+    if (finishedAt === verifiedAt && receipt.id !== latest.id) continue;
     const manifest = readJson(NodePath.join(target, "snapshot.json"));
     if (
       receipt.id !== entry.name ||
@@ -114,8 +113,12 @@ export function retainSnapshots(config) {
       NodePath.dirname(NodeFS.realpathSync(target)).toLowerCase() !== root.toLowerCase()
     )
       throw new Error("Snapshot retention target escapes backup root");
-    targets.push(target);
+    snapshots.push({ target, finishedAt });
   }
+  const targets = snapshots
+    .toSorted((a, b) => b.finishedAt - a.finishedAt)
+    .slice(2)
+    .map(({ target }) => target);
   // Validate the complete deletion set before removing any private snapshot.
   for (const target of targets) NodeFS.rmSync(target, { recursive: true });
   return targets.map((target) => NodePath.basename(target));
