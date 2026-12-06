@@ -6,6 +6,7 @@ import { useGT } from "gt-react";
 import type { EnvironmentId, OtisNode, OtisTailInput, OtisTailPage } from "@t3tools/contracts";
 import { createOtisTreeAtoms } from "@t3tools/client-runtime/state/otis-tree";
 import * as Effect from "effect/Effect";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { connectionAtomRuntime } from "~/connection/runtime";
 import { isElectron } from "~/env";
@@ -13,6 +14,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import ChatMarkdown from "../ChatMarkdown";
 import { MESSAGE_HEADING_LEVEL } from "../chat/TimelineRowParts";
+import { WorkLogButton, WorkLogList, WorkLogRow } from "../chat/WorkLog";
 import { Button } from "../ui/button";
 import * as Schema from "effect/Schema";
 import { writeLocalStorageValue } from "~/hooks/useLocalStorage";
@@ -180,6 +182,45 @@ function taskNotificationSummary(text: string): string | undefined {
     .trim();
 }
 
+type TranscriptItem = OtisTailPage["items"][number];
+
+function groupToolCalls(items: readonly TranscriptItem[]) {
+  const result: (TranscriptItem | TranscriptItem[])[] = [];
+  for (const item of items) {
+    const previous = result.at(-1);
+    if (!item.tool) result.push(item);
+    else if (Array.isArray(previous)) previous.push(item);
+    else result.push([item]);
+  }
+  return result;
+}
+
+function TranscriptToolCalls({ items }: { items: readonly TranscriptItem[] }) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const first = items[0]?.tool;
+  if (items.length === 1 && first) {
+    return <WorkLogRow label={gt`Called ${{ name: first.name }}`} />;
+  }
+  const Chevron = expanded ? ChevronDown : ChevronRight;
+  return (
+    <WorkLogList>
+      <WorkLogButton
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+        icon={<Chevron aria-hidden className="size-3.5" />}
+        label={gt`${{ count: items.length }} tool calls`}
+      />
+      {expanded &&
+        items.map((item) =>
+          item.tool ? (
+            <WorkLogRow key={item.seq} label={gt`Called ${{ name: item.tool.name }}`} />
+          ) : null,
+        )}
+    </WorkLogList>
+  );
+}
+
 function Transcript({
   environmentId,
   nodeId,
@@ -295,49 +336,51 @@ function Transcript({
         )}
         {items === null && !error && <p role="status">{gt`Loading transcript…`}</p>}
         {items?.length === 0 && !error && <p role="status">{gt`No messages yet.`}</p>}
-        {items?.map((item) => {
-          const summary = item.role === "user" ? taskNotificationSummary(item.text) : undefined;
-          if (summary) {
-            return (
-              <p key={item.seq} className="truncate text-xs text-muted-foreground" title={summary}>
-                {summary}
-              </p>
-            );
-          }
-          return item.tool ? (
-            <p key={item.seq} className="text-xs text-muted-foreground">
-              {gt`Called ${{ name: item.tool.name }}`}
-            </p>
-          ) : (
-            <article key={item.seq} className="rounded-lg border px-4 py-3">
-              <h2 className="mb-1 text-xs font-medium text-muted-foreground">
-                {item.from === "parent"
-                  ? gt`Parent`
-                  : item.role === "user"
-                    ? gt`You`
-                    : item.role === "assistant"
-                      ? gt`Assistant`
-                      : gt`System`}
-              </h2>
-              {item.role === "user" || item.role === "assistant" ? (
-                <ChatMarkdown
-                  text={item.cut ? item.text + "…" : item.text}
-                  cwd={undefined}
-                  className={item.role === "user" ? "user-message-markdown" : undefined}
-                  lineBreaks={item.role === "user"}
-                  parseRawHtml={false}
-                  extensions={item.role === "user" ? transcriptUserMarkdown : undefined}
-                  headingLevelOffset={MESSAGE_HEADING_LEVEL}
-                />
-              ) : (
-                <p className="text-sm wrap-anywhere whitespace-pre-wrap">
-                  {item.text}
-                  {item.cut && "…"}
+        {items &&
+          groupToolCalls(items).map((item) => {
+            if (Array.isArray(item)) return <TranscriptToolCalls key={item[0]!.seq} items={item} />;
+            const summary = item.role === "user" ? taskNotificationSummary(item.text) : undefined;
+            if (summary) {
+              return (
+                <p
+                  key={item.seq}
+                  className="truncate text-xs text-muted-foreground"
+                  title={summary}
+                >
+                  {summary}
                 </p>
-              )}
-            </article>
-          );
-        })}
+              );
+            }
+            return (
+              <article key={item.seq} className="rounded-lg border px-4 py-3">
+                <h2 className="mb-1 text-xs font-medium text-muted-foreground">
+                  {item.from === "parent"
+                    ? gt`Parent`
+                    : item.role === "user"
+                      ? gt`You`
+                      : item.role === "assistant"
+                        ? gt`Assistant`
+                        : gt`System`}
+                </h2>
+                {item.role === "user" || item.role === "assistant" ? (
+                  <ChatMarkdown
+                    text={item.cut ? item.text + "…" : item.text}
+                    cwd={undefined}
+                    className={item.role === "user" ? "user-message-markdown" : undefined}
+                    lineBreaks={item.role === "user"}
+                    parseRawHtml={false}
+                    extensions={item.role === "user" ? transcriptUserMarkdown : undefined}
+                    headingLevelOffset={MESSAGE_HEADING_LEVEL}
+                  />
+                ) : (
+                  <p className="text-sm wrap-anywhere whitespace-pre-wrap">
+                    {item.text}
+                    {item.cut && "…"}
+                  </p>
+                )}
+              </article>
+            );
+          })}
         {error && (
           <div className="flex items-center gap-2">
             <p role="status">
