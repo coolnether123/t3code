@@ -631,8 +631,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const steps: Array<Step<never>> = [
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
     ...(preResults.length === 0 && present.length > 0
-      ? batches(present).map((batch, index) =>
-          command(`format ${index + 1}`, [
+      ? batches(present).map((batch, index, all) =>
+          command(all.length === 1 ? "format" : `format ${index + 1}`, [
             "fmt",
             "--check",
             "--no-error-on-unmatched-pattern",
@@ -641,8 +641,12 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         )
       : []),
     ...(code.length > 0
-      ? batches(code).map((batch, index) =>
-          command(`lint ${index + 1}`, ["lint", "--no-error-on-unmatched-pattern", ...batch]),
+      ? batches(code).map((batch, index, all) =>
+          command(all.length === 1 ? "lint" : `lint ${index + 1}`, [
+            "lint",
+            "--no-error-on-unmatched-pattern",
+            ...batch,
+          ]),
         )
       : []),
     ...(runKnip ? [command("knip", ["run", "knip:check"])] : []),
