@@ -19,6 +19,7 @@ import {
 } from "@t3tools/client-runtime/otis/tree";
 import { isElectron } from "~/env";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
 import { useThreadRefs } from "~/state/entities";
@@ -30,6 +31,7 @@ import { OtisButton } from "../OtisButton";
 import { useFleetTitle } from "./FleetTitle";
 import { OtisPlanStrip } from "./OtisPlanStrip";
 import { OtisDoneFold } from "./OtisDoneFold";
+import { OtisOlderFailures } from "./OtisOlderFailures";
 import { OtisTreeRow, NeedsYouPill, OtisRowMeta } from "./OtisTreeRow";
 import { useOtisRowMenu } from "./useOtisRowMenu";
 import { readWorkerNodes, useFleet } from "./fleetData";
@@ -82,11 +84,30 @@ function FleetList({
   const parent = isMobile ? nodes.get(path.at(-1) ?? "") : undefined;
   const parentTitle = useFleetTitle(parent);
   const expanded = new Set(isMobile ? path : expandedIds);
-  const rows = flattenFleet(nodes, expanded);
+  const [openFailureGroups, setOpenFailureGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const failureCutoff = Date.parse(useNowMinute() + ":00Z") - 24 * 60 * 60 * 1000;
+  const olderFailures = new Map<string, string[]>();
+  const olderFailureParents = new Map<string, string>();
   const children = new Map<string, { count: number; represented: number }>();
   const bound = new Set<string>();
   for (const node of nodes.values()) {
     if (node.parent !== null) {
+      if (
+        node.kind !== "lane" &&
+        node.state === "failed" &&
+        !node.seenAt &&
+        !node.waiting &&
+        !node.sub.waiting &&
+        !node.sub.running &&
+        !node.sub.queued &&
+        Date.parse(node.endedAt ?? node.observedAt) < failureCutoff
+      ) {
+        const failures = olderFailures.get(node.parent);
+        if (failures) failures.push(node.id);
+        else olderFailures.set(node.parent, [node.id]);
+        olderFailureParents.set(node.id, node.parent);
+        if (!openFailureGroups.has(node.parent)) expanded.delete(node.id);
+      }
       const group = children.get(node.parent) ?? { count: 0, represented: 0 };
       children.set(node.parent, {
         count: group.count + 1,
@@ -179,9 +200,35 @@ function FleetList({
       items.push(done(row.node, row.depth + 1));
     }
   };
-  for (const { node, depth } of rows) {
+  const emittedFailureGroups = new Set<string>();
+  for (const { node, depth } of flattenFleet(nodes, expanded)) {
     if (isMobile && node.parent !== (parent?.id ?? null)) continue;
     closeGroups(depth);
+    const failureParent = olderFailureParents.get(node.id);
+    if (failureParent !== undefined) {
+      const openGroup = openFailureGroups.has(failureParent);
+      if (!emittedFailureGroups.has(failureParent)) {
+        emittedFailureGroups.add(failureParent);
+        items.push(
+          <OtisOlderFailures
+            key={`older-failures:${failureParent}`}
+            environmentId={environmentId}
+            nodeIds={olderFailures.get(failureParent)!}
+            depth={depth}
+            open={openGroup}
+            onToggle={() =>
+              setOpenFailureGroups((previous) => {
+                const next = new Set(previous);
+                if (next.has(failureParent)) next.delete(failureParent);
+                else next.add(failureParent);
+                return next;
+              })
+            }
+          />,
+        );
+      }
+      if (!openGroup) continue;
+    }
     items.push(
       <OtisTreeRow
         key={node.id}
@@ -189,6 +236,7 @@ function FleetList({
         {...fleetRowLabels(node, nodes, !expanded.has(node.id))}
         depth={depth}
         narrow={isMobile}
+        bulkDismiss={failureParent !== undefined}
         expanded={expanded.has(node.id)}
         childCount={children.get(node.id)?.count ?? 0}
         question={questions.get(node.id)}
@@ -216,7 +264,11 @@ function FleetList({
             aria-label={gt`Back from ${{ title: parentTitle ?? parent.title }}`}
           >
             <ChevronLeft size={16} />
-            <span className="truncate">{path.map((id) => (id === parent.id ? parentTitle : nodes.get(id)?.title)).join(" / ")}</span>
+            <span className="truncate">
+              {path
+                .map((id) => (id === parent.id ? parentTitle : nodes.get(id)?.title))
+                .join(" / ")}
+            </span>
             {parent.kind === "lane" && <NeedsYouPill node={parent} />}
           </button>
           <div className="px-3">

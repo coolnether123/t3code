@@ -14,6 +14,7 @@ interface Props extends ReturnType<typeof fleetRowLabels> {
   node: OtisNode;
   depth: number;
   narrow: boolean;
+  bulkDismiss: boolean;
   expanded: boolean;
   childCount: number;
   question?: string | undefined;
@@ -150,6 +151,7 @@ export const OtisTreeRow = memo(function OtisTreeRow({
   node,
   depth,
   narrow,
+  bulkDismiss,
   expanded,
   childCount,
   question,
@@ -195,7 +197,7 @@ export const OtisTreeRow = memo(function OtisTreeRow({
   const menu = useOtisRowMenu({ node, environmentId, onOpen, canRetry, onWorkerAction: runAction });
   const action = node.chat ? () => onOpen(node) : branch ? () => onExpand(node.id) : undefined;
   const detail = useOtisRowDetail(node, labels);
-  const dismissible = node.state === "failed" && !node.seenAt;
+  const dismissible = !bulkDismiss && node.state === "failed" && !node.seenAt;
   const name = (
     <span className="flex min-w-0 items-center gap-1.5">
       {!lane && <StateMark node={node} label={labels.state} />}
