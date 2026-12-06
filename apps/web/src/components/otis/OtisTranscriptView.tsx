@@ -11,6 +11,8 @@ import { connectionAtomRuntime } from "~/connection/runtime";
 import { isElectron } from "~/env";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { usePrimaryEnvironmentId } from "~/state/environments";
+import ChatMarkdown from "../ChatMarkdown";
+import { MESSAGE_HEADING_LEVEL } from "../chat/TimelineRowParts";
 import { Button } from "../ui/button";
 import * as Schema from "effect/Schema";
 import { writeLocalStorageValue } from "~/hooks/useLocalStorage";
@@ -168,6 +170,16 @@ function TranscriptReply({
   );
 }
 
+const transcriptUserMarkdown = { userMessage: true, leadingWhitespace: true };
+
+function taskNotificationSummary(text: string): string | undefined {
+  const block = /^<task-notification>\s*([\s\S]*?)\s*<\/task-notification>$/.exec(text.trim());
+  return block?.[1]
+    ?.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]
+    ?.replace(/\s+/g, " ")
+    .trim();
+}
+
 function Transcript({
   environmentId,
   nodeId,
@@ -283,8 +295,16 @@ function Transcript({
         )}
         {items === null && !error && <p role="status">{gt`Loading transcript…`}</p>}
         {items?.length === 0 && !error && <p role="status">{gt`No messages yet.`}</p>}
-        {items?.map((item) =>
-          item.tool ? (
+        {items?.map((item) => {
+          const summary = item.role === "user" ? taskNotificationSummary(item.text) : undefined;
+          if (summary) {
+            return (
+              <p key={item.seq} className="truncate text-xs text-muted-foreground" title={summary}>
+                {summary}
+              </p>
+            );
+          }
+          return item.tool ? (
             <p key={item.seq} className="text-xs text-muted-foreground">
               {gt`Called ${{ name: item.tool.name }}`}
             </p>
@@ -299,13 +319,25 @@ function Transcript({
                       ? gt`Assistant`
                       : gt`System`}
               </h2>
-              <p className="text-sm wrap-anywhere whitespace-pre-wrap">
-                {item.text}
-                {item.cut && "…"}
-              </p>
+              {item.role === "user" || item.role === "assistant" ? (
+                <ChatMarkdown
+                  text={item.cut ? item.text + "…" : item.text}
+                  cwd={undefined}
+                  className={item.role === "user" ? "user-message-markdown" : undefined}
+                  lineBreaks={item.role === "user"}
+                  parseRawHtml={false}
+                  extensions={item.role === "user" ? transcriptUserMarkdown : undefined}
+                  headingLevelOffset={MESSAGE_HEADING_LEVEL}
+                />
+              ) : (
+                <p className="text-sm wrap-anywhere whitespace-pre-wrap">
+                  {item.text}
+                  {item.cut && "…"}
+                </p>
+              )}
             </article>
-          ),
-        )}
+          );
+        })}
         {error && (
           <div className="flex items-center gap-2">
             <p role="status">
