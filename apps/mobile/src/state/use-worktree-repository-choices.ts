@@ -14,12 +14,14 @@ interface WorktreeRepositoryChoices {
   readonly tracksGitRepositories: boolean;
   /** Reads the folders again; a repository gets its first commit outside the app. */
   readonly refresh: () => void;
+  readonly ready: boolean;
 }
 
 const NO_TRACKED_FOLDERS: WorktreeRepositoryChoices = Object.freeze({
   choices: Object.freeze([]),
   tracksGitRepositories: false,
   refresh: () => {},
+  ready: false,
 });
 
 /**
@@ -37,7 +39,7 @@ export function useWorktreeRepositoryChoices(
     project !== null && tracksFolders
       ? filesystemEnvironment.listFolders({
           environmentId: project.environmentId,
-          input: { projectId: project.id },
+          input: { projectId: project.id, discovery: "scan" },
         })
       : null,
   );
@@ -45,7 +47,7 @@ export function useWorktreeRepositoryChoices(
   if (folders.data === null) {
     // Unknown, whether loading or unreadable: the server decides, so a worktree send it cannot
     // serve fails there and never runs in the original checkouts.
-    return { choices: null, tracksGitRepositories: true, refresh: folders.refresh };
+    return { choices: null, tracksGitRepositories: true, refresh: folders.refresh, ready: false };
   }
   const choices = worktreeRepositoryChoices({
     folders: folders.data.folders,
@@ -56,5 +58,6 @@ export function useWorktreeRepositoryChoices(
     // A repository with no commit yet is no choice, but the worktree is still the server's to plan.
     tracksGitRepositories: folders.data.folders.some((folder) => folder.state === "git"),
     refresh: folders.refresh,
+    ready: !folders.isPending && folders.error === null,
   };
 }

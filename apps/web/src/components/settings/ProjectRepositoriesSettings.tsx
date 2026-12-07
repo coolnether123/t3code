@@ -83,7 +83,10 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
   // Read from disk: the project's own copy of the list can be a moment behind a clone.
   const listQuery = useEnvironmentQuery(
     access.canReadFiles
-      ? filesystemEnvironment.listFolders({ environmentId, input: { projectId: member.id } })
+      ? filesystemEnvironment.listFolders({
+          environmentId,
+          input: { projectId: member.id, discovery: "scan" },
+        })
       : null,
   );
   const waitList = useAtomQueryRunner(filesystemEnvironment.listFolders, { reportFailure: false });
@@ -138,7 +141,8 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
   const addFolder = async (folder: ProjectTrackedFolder) => {
     if (!(await save({ track: folder }, gt`Failed to add folder`))) return;
     // Wait for save's refresh so Add folder is enabled when the dialog returns focus.
-    if (access.canReadFiles) await waitList({ environmentId, input: { projectId: member.id } });
+    if (access.canReadFiles)
+      await waitList({ environmentId, input: { projectId: member.id, discovery: "scan" } });
     setIsAddingFolder(false);
   };
 

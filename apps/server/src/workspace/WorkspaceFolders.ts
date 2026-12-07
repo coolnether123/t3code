@@ -514,6 +514,33 @@ const make = Effect.gen(function* () {
       : mergeProjectFolders(snapshot.value.folders, project.trackedFolders);
   });
 
+  const listCachedFolders = Effect.fnUntraced(function* (project: {
+    readonly workspaceRoot: string;
+    readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
+  }) {
+    const snapshot = yield* Cache.getSuccess(discovery, project.workspaceRoot);
+    const folders =
+      Option.isNone(snapshot) || (yield* discoveryIsDue(snapshot))
+        ? project.trackedFolders
+        : mergeProjectFolders(snapshot.value.folders, project.trackedFolders);
+    const realRoot = yield* fileSystem.realPath(project.workspaceRoot).pipe(Effect.option);
+    return yield* Effect.forEach(
+      folders,
+      Effect.fnUntraced(function* (folder): Effect.fn.Return<ReadonlyArray<WorkspaceFolder>> {
+        if (folder.discovered !== true) return [yield* classify(folder)];
+        if (Option.isNone(realRoot) || !(yield* ownsHistory(folder.path))) return [];
+        const resolved = yield* fileSystem.realPath(folder.path).pipe(Effect.option);
+        // A saved path can now be a link to a different checkout outside the project.
+        return Option.isSome(resolved) &&
+          resolved.value !== realRoot.value &&
+          isWithinRoot(path, resolved.value, realRoot.value)
+          ? [{ ...folder, state: "git" }]
+          : [];
+      }),
+      { concurrency: DETECTION_CONCURRENCY },
+    ).pipe(Effect.map((classified) => classified.flat()));
+  });
+
   // `identity` is `root` in the checkout the thread's was made from: it names the same submodule
   // in every worktree. `budget` is shared by one listing: a `.gitmodules` file is untrusted, and
   // one that repeats a path or links back to its parent would otherwise be walked without end.
@@ -717,7 +744,10 @@ const make = Effect.gen(function* () {
   const list: WorkspaceFolders["Service"]["list"] = Effect.fn("WorkspaceFolders.list")(
     function* (input) {
       const project = yield* readProject(input.projectId);
-      const folders = yield* classifyAll(yield* liveFoldersOf(project));
+      const folders = yield* input.discovery === "scan"
+        ? classifyAll(yield* liveFoldersOf(project))
+        : listCachedFolders(project);
+      if (input.discovery === "snapshot") return { folders };
       return {
         folders: yield* Effect.forEach(
           folders,

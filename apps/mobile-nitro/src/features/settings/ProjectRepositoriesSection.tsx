@@ -57,7 +57,7 @@ export function ProjectRepositoriesSection(props: {
   const listAtom = canReadFiles
     ? filesystemEnvironment.listFolders({
         environmentId: member.environmentId,
-        input: { projectId: member.id },
+        input: { projectId: member.id, discovery: "scan" },
       })
     : NO_RESULT;
   const listResult = useAtomValue(listAtom);

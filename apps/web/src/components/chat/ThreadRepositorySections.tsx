@@ -183,11 +183,11 @@ function OtherRepositoryItems(props: {
   const folders = useEnvironmentQuery(
     filesystemEnvironment.listFolders({
       environmentId: props.environmentId,
-      input: { projectId: props.projectId },
+      input: { projectId: props.projectId, discovery: "scan" },
     }),
   );
   const gt = useGT();
-  if (folders.data === null) {
+  if (folders.isPending || folders.error !== null || folders.data === null) {
     return (
       <MenuItem disabled>
         <MenuItemLabel>{folders.error ?? gt`Loading repositories...`}</MenuItemLabel>

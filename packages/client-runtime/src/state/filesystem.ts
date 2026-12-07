@@ -259,10 +259,11 @@ export function createFilesystemEnvironmentAtoms<R, E>(
       tag: WS_METHODS.workspaceScanFolders,
       staleTimeMs: 0,
     }),
-    /** A project's tracked folders with what is on disk now: a repository, plain files, or gone. */
+    /** Classifies known folders. Pickers and editors can request discovery from disk. */
     listFolders: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:workspace:list-folders",
       tag: WS_METHODS.workspaceListFolders,
+      idleTtlMs: 0,
       staleTimeMs: 0,
     }),
     /** The task folder a thread's `worktreePath` belongs to, with each repository's worktree. */

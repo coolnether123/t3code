@@ -2578,6 +2578,7 @@ export default function ChatView(props: ChatViewProps) {
       : false;
   const worktreeRepositoryChoices = useWorktreeRepositoryChoices(activeProject, {
     revalidateOnReturn: isLocalDraftThread || canOverrideServerThreadEnvMode,
+    discoverFromDisk: isLocalDraftThread,
   });
   const workspaceModesOffered = offersWorkspaceModes({
     isScratchProject: activeProjectIsScratch,

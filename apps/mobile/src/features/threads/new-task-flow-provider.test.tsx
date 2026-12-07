@@ -151,6 +151,7 @@ function setup() {
     choices: [],
     tracksGitRepositories: false,
     refresh: mocks.refreshRepositoryChoices,
+    ready: true,
   });
   const registry = AtomRegistry.make();
   mocks.registry.mockReturnValue(registry);

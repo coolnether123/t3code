@@ -262,7 +262,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
     }).pipe(Effect.provide(layerFor())),
   );
 
-  it.effect("finds the repositories inside a project folder from disk each time", () =>
+  it.effect("validates saved repositories and discovers new ones for a picker on demand", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -289,29 +289,28 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
         path.join(workspaceRoot, "t3.json"),
         JSON.stringify({ ignoreRepositories: ["vendor/big"] }),
       );
-      // The stored list is only trusted for what someone added.
       const trackedFolders = [
+        { path: path.join(workspaceRoot, "docs"), name: "docs", discovered: true },
+        { path: repository("api"), name: "api", discovered: true },
         { path: path.join(workspaceRoot, "gone"), name: "gone", discovered: true },
         { path: outside, name: "Outside" },
       ];
 
       yield* Effect.gen(function* () {
         const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
-        const listed = Effect.map(workspaceFolders.list({ projectId }), ({ folders }) =>
-          folders.map((folder) => [folder.name, folder.path]),
-        );
-        assert.deepEqual(yield* listed, [
-          ["docs", path.join(workspaceRoot, "docs")],
-          ["api", repository("api")],
-          ["Outside", outside],
-        ]);
-        yield* fileSystem.makeDirectory(path.join(repository("web"), ".git"), { recursive: true });
-        yield* fileSystem.remove(repository("api"), { recursive: true });
-        assert.deepEqual(yield* listed, [
-          ["docs", path.join(workspaceRoot, "docs")],
-          ["web", repository("web")],
-          ["Outside", outside],
-        ]);
+        const names = (discovery: "scan" | "snapshot" = "snapshot") =>
+          workspaceFolders
+            .list({ projectId, discovery })
+            .pipe(Effect.map(({ folders }) => folders.map((folder) => folder.name)));
+        assert.deepEqual(yield* names(), ["docs", "api", "Outside"]);
+        assert.deepEqual(yield* names("scan"), ["docs", "api", "Outside"]);
+
+        yield* fileSystem.rename(repository("api"), repository("renamed"));
+        yield* fileSystem.symlink(outside, repository("api"));
+        yield* fileSystem.remove(path.join(workspaceRoot, "docs"), { recursive: true });
+        yield* gitRepository(repository("web"));
+        assert.deepEqual(yield* names(), ["Outside"]);
+        assert.deepEqual(yield* names("scan"), ["renamed", "web", "Outside"]);
       }).pipe(Effect.provide(layerFor({ workspaceRoot, trackedFolders })));
     }),
   );

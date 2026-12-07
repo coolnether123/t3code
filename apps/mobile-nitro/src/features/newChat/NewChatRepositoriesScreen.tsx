@@ -16,9 +16,9 @@ import { useNewChatContext } from "./newChatContext.ts";
 function RepositoriesChecklist(props: { readonly draft: NewChatDraft }) {
   const theme = useTheme();
   const m = useMessages();
-  const { repositoryChoices: choices, repositorySelection: selection } = useNewChatContext(
-    props.draft,
-  );
+  const context = useNewChatContext(props.draft);
+  const choices = context.repositoryChoicesReady ? context.repositoryChoices : null;
+  const selection = context.repositorySelection;
   const selected = new Set(selection.selected);
   const toggle = (path: string) => {
     if (choices === null) return;
