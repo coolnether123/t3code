@@ -1295,12 +1295,12 @@ export function acpMcpContext(
     server.transport.type === "http" && server.transport.url.startsWith(gatewayPrefix);
   const sourcesByName = new Map(sourceServers.map((server) => [server.name, server]));
   const withOtisCaller = (server: EffectAcpSchema.McpServer): EffectAcpSchema.McpServer => {
+    if ("type" in server || typeof server.name !== "string") return server;
     const source = sourcesByName.get(server.name);
     // Flavor entries are supplied by the environment's provider settings.
     if (
-      "type" in server ||
-      (source !== undefined &&
-        (source.definedBy !== "settings" || source.transport.type !== "stdio"))
+      source !== undefined &&
+      (source.definedBy !== "settings" || source.transport.type !== "stdio")
     )
       return server;
     const env = McpProviderSession.otisCallerEnvironment(session, server.name);
