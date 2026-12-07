@@ -122,8 +122,7 @@ export const layer: Layer.Layer<
           capturedAt: run.requestedAt,
           forceMissing: sideChat,
         });
-      // The tracked Git folders the thread reaches now. One added since the turn began has no
-      // baseline, so its first checkpoint lists no files; one removed is simply not captured.
+      // Rediscover at capture so repositories initialized by the turn get their own checkpoint.
       const repositoryScopes =
         sideChat || context.thread === undefined
           ? []
@@ -409,6 +408,7 @@ export const layer: Layer.Layer<
           });
         }),
       );
+      checkpoints.releaseStartListing(scope.id, baselineOrdinalWithinScope);
     });
 
     return CheckpointCaptureServiceV2.of({

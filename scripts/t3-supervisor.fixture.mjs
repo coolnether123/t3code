@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeNet from "node:net";
 import * as NodeEvents from "node:events";
-import { supervisorCommand } from "./t3-supervisor.mjs";
+import { prepareChildReplacement, supervisorCommand } from "./t3-supervisor.mjs";
 import { initializeReleaseState } from "./t3-release-state.mjs";
 import { retainReleases } from "./t3-deploy.mjs";
 NodeTest.test(
@@ -149,3 +149,43 @@ NodeTest.test(
     NodeAssert.ok(JSON.parse(NodeFS.readFileSync(stateFile)).pending);
   },
 );
+
+NodeTest.test("keeps the child running during a slow priority change", async () => {
+  const started = Promise.withResolvers();
+  const priority = Promise.withResolvers();
+  let stops = 0;
+  const prepare = prepareChildReplacement(
+    async () => {
+      stops++;
+    },
+    () => {
+      started.resolve();
+      return priority.promise;
+    },
+  );
+  const preparing = prepare();
+  await started.promise;
+  try {
+    NodeAssert.equal(stops, 0);
+  } finally {
+    priority.resolve(true);
+    await preparing;
+  }
+  NodeAssert.equal(stops, 1);
+});
+
+NodeTest.test("continues after one logged priority failure across restarts", async () => {
+  const events = [];
+  const prepare = prepareChildReplacement(
+    async () => {
+      events.push("stop");
+    },
+    async () => {
+      events.push("priority-raise-failed");
+      return false;
+    },
+  );
+  await prepare();
+  await prepare();
+  NodeAssert.deepEqual(events, ["priority-raise-failed", "stop", "stop"]);
+});

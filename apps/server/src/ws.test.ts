@@ -2610,6 +2610,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
         snapshotFor("/b", "2026-10-25T00:00:00.000Z"),
       ],
     };
+    const usageFreshness: boolean[] = [];
     let scansCwd = true;
     let registryProviders: ReadonlyArray<ServerProvider> = [provider];
     const providerChanges = yield* Queue.unbounded<ReadonlyArray<ServerProvider>>();
@@ -2630,6 +2631,10 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
         ),
         refresh: () => Effect.sync(() => registryProviders),
         refreshWorkspaceSnapshot: () => Effect.sync(() => registryProviders),
+        refreshUsageLimits: (_instanceId, options) =>
+          Effect.sync(() => {
+            usageFreshness.push(options?.fresh === true);
+          }),
       }),
       Layer.mock(ProjectService.ProjectService)({
         workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
@@ -2781,6 +2786,18 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       refreshed.providers.map((entry) => [entry.workspaceSnapshots, entry.slashCommands]),
       [[[snapshotFor("/b", "2026-10-25T00:00:00.000Z")], []]],
     );
+    // Signed clients omit fresh on a manual tap. New clients identify background reads explicitly.
+    for (const payload of [{ limitsOnly: true }, { limitsOnly: true, fresh: false }]) {
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("limits-" + usageFreshness.length),
+        tag: WS_METHODS.serverRefreshProviders,
+        payload,
+        headers: Headers.empty,
+      });
+      assert.deepEqual(yield* Queue.take(responses), { providers: [] });
+    }
+    assert.deepEqual(usageFreshness, [true, false]);
     // A failed scan still gives a client without the machine catalog its commands.
     scansCwd = true;
     yield* server.write(0, {

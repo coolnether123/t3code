@@ -47,7 +47,7 @@ export function installSubscriptionUsageRefresh(): () => void {
       runAtomCommand(
         appAtomRegistry,
         serverEnvironment.refreshProviders,
-        { environmentId, input: { limitsOnly: true } },
+        { environmentId, input: { limitsOnly: true, fresh: false } },
         { label: serverEnvironment.refreshProviders.label, reportFailure: false },
       ),
     subscribeCatalog: (onChange) =>

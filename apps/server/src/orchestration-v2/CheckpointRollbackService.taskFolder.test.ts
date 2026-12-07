@@ -477,6 +477,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
     read,
     folders,
     taskFolder,
+    repository,
     turn,
     rewind,
     recorded,
@@ -498,6 +499,66 @@ const withThread = <A, E>(
     Effect.scoped,
   );
 };
+
+it.live("reports the missing baseline when a turn initializes a populated plain directory", () =>
+  withThread({ projectIsRepository: false }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, read } = thread;
+      const dir = path.join(folders.shop, "populated");
+      const prior = path.join(dir, "prior.txt");
+      yield* thread.turn(
+        1,
+        Effect.all([write(prior, "keep this"), write(path.join(folders.api, "a.txt"), "1")]),
+      );
+      yield* thread.turn(2, thread.repository(dir));
+      assert.equal((yield* thread.recorded).checkpoints.populated?.[1], "missing");
+      const requestId = CommandId.make("command:rewind:populated");
+      yield* thread.rewind(1, requestId);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      assert.deepEqual((yield* store.getThread(threadId)).rollbackUnrestored, {
+        requestId,
+        repositories: ["populated"],
+      });
+      assert.equal(yield* read(prior), "keep this");
+    }),
+  ),
+);
+
+it.live("rewinds edits to a new clone and preserves its imported files", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, run, write, read } = thread;
+      yield* thread.turn(1, write(path.join(folders.shop, "keep.txt"), "earlier"));
+      const clone = path.join(folders.shop, "clone");
+      const file = path.join(clone, "README.md");
+      const files = yield* thread.turn(
+        2,
+        Effect.gen(function* () {
+          yield* run(folders.shop, "clone", "--local", folders.api, clone);
+          yield* write(file, "edited in turn");
+        }),
+      );
+      assert.deepEqual(files.clone, ["README.md"]);
+      yield* thread.rewind(1);
+      assert.equal(yield* read(file), "start\n");
+    }),
+  ),
+);
+
+it.live("lists and rewinds the first committed file in a repository created during the turn", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, read } = thread;
+      yield* thread.turn(1, write(path.join(folders.shop, "keep.txt"), "earlier"));
+      const nested = path.join(folders.shop, "new-repo");
+      const files = yield* thread.turn(2, thread.repository(nested));
+      assert.deepEqual(files["new-repo"], ["README.md"]);
+      yield* thread.rewind(1);
+      assert.isNull(yield* read(path.join(nested, "README.md")));
+      assert.equal(yield* read(path.join(folders.shop, "keep.txt")), "earlier");
+    }),
+  ),
+);
 
 it.live.each([{ symlinkedWorktrees: false }])(
   "rewinds the project folder and every repository a discarded turn changed, symlinked worktrees directory=$symlinkedWorktrees",

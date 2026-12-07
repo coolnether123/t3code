@@ -68,6 +68,15 @@ export class CheckpointBaselineCaptureError extends Schema.TaggedError<Checkpoin
   }
 }
 
+export class DiscoveredRepositoryBaselineError extends Schema.TaggedError<DiscoveredRepositoryBaselineError>()(
+  "DiscoveredRepositoryBaselineError",
+  { cwd: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Could not checkpoint discovered repository ${this.cwd} before the turn.`;
+  }
+}
+
 export class CheckpointCaptureError extends Schema.TaggedError<CheckpointCaptureError>()(
   "CheckpointCaptureError",
   {
@@ -110,6 +119,7 @@ export class CheckpointDeleteStaleRefsError extends Schema.TaggedError<Checkpoin
 export const CheckpointServiceV2Error = Schema.Union([
   CheckpointRootScopePrepareError,
   CheckpointBaselineCaptureError,
+  DiscoveredRepositoryBaselineError,
   CheckpointCaptureError,
   CheckpointRestoreError,
   CheckpointDeleteStaleRefsError,
@@ -187,6 +197,8 @@ export interface CheckpointServiceV2Shape {
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2CheckpointScope>>;
   /** As `repositoryScopes`, but null when the folders cannot be read: a rewind must not guess. */
   readonly repositoryScopesIfReadable: (input: {
+    readonly onDirectory?: WorkspaceFolders.DirectoryListing;
+    readonly onDiscovered?: (folder: string) => void;
     readonly rootScope: OrchestrationV2CheckpointScope;
     readonly projectId: ProjectId;
     readonly worktreePath: string | null;
@@ -200,12 +212,12 @@ export interface CheckpointServiceV2Shape {
     /** An earlier checkpoint that still holds this baseline: no run since it has run. */
     readonly sourceOrdinalWithinScope?: number | undefined;
     /**
-     * Also baselines the tracked repositories this thread reaches, a few at a time and all within
-     * one budget, so many repositories delay a turn no longer than one. A repository that misses
-     * the budget has no baseline this turn.
+     * A provider waits for discovered repositories. Explicitly tracked folders share the
+     * existing best-effort budget.
      */
     readonly thread?: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
+  readonly releaseStartListing: (root: CheckpointScopeId, ordinal: number) => void;
   readonly materializeBaselineCheckpoint: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
     readonly ordinalWithinScope: number;
@@ -1035,14 +1047,56 @@ export const layer: Layer.Layer<
     const repositoryScopes: CheckpointServiceV2Shape["repositoryScopes"] = (input) =>
       repositoryScopesIfReadable(input).pipe(Effect.map((scopes) => scopes ?? []));
 
+    // A later scan can find a repository created by the turn. An empty starting tree is safe
+    // only for a path actually observed absent or empty before the provider ran.
+    const startListings = new Map<string, Map<string, ReadonlySet<string>>>();
+    const listingKey = (root: CheckpointScopeId, ordinal: number) => `${root}/${ordinal}`;
+    const pathKey = (value: string) => (path.sep === "\\" ? value.toLowerCase() : value);
+    const directoryAtStart = Effect.fnUntraced(function* (
+      scope: OrchestrationV2CheckpointScope,
+      ordinal: number,
+    ) {
+      if (scope.parentScopeId === null) return "unknown";
+      const start = startListings.get(listingKey(scope.parentScopeId, ordinal));
+      if (!start) return "unknown";
+      const resolved = yield* fileSystem.realPath(scope.cwd).pipe(Effect.option);
+      if (Option.isNone(resolved)) return "unknown";
+      let current = path.normalize(resolved.value);
+      const ownEntries = start.get(current);
+      if (ownEntries) return ownEntries.size === 0 ? "empty" : "populated";
+      while (path.dirname(current) !== current) {
+        const parent = path.dirname(current);
+        const entries = start.get(parent);
+        if (entries) return entries.has(pathKey(path.basename(current))) ? "unknown" : "empty";
+        current = parent;
+      }
+      return "unknown";
+    });
+
     const captureRepositoryBaselines = Effect.fn("CheckpointService.captureRepositoryBaselines")(
       function* (input: {
         readonly scopes: ReadonlyArray<OrchestrationV2CheckpointScope>;
+        readonly discovered: ReadonlySet<string>;
         readonly ordinalWithinScope: number;
         readonly nested: NestedScopePaths;
       }) {
+        const required = input.scopes.filter((scope) => input.discovered.has(scope.cwd));
+        yield* Effect.forEach(
+          required,
+          (scope) =>
+            noteRepositoryBaseline({
+              scope,
+              ordinalWithinScope: input.ordinalWithinScope,
+              excludePaths: input.nested.get(scope.id),
+            }).pipe(
+              Effect.mapError(
+                (cause) => new DiscoveredRepositoryBaselineError({ cwd: scope.cwd, cause }),
+              ),
+            ),
+          { concurrency: REPOSITORY_SCOPE_CONCURRENCY, discard: true },
+        );
         const captured = yield* Effect.forEach(
-          input.scopes,
+          input.scopes.filter((scope) => !input.discovered.has(scope.cwd)),
           (scope) =>
             noteRepositoryBaseline({
               scope,
@@ -1121,9 +1175,31 @@ export const layer: Layer.Layer<
                   seenAt: known.seenAt,
                 })
                 .pipe(Effect.ignore);
-            } else if (cleanHead !== null) {
-              // How the turn started is unknown and nothing is uncommitted: nothing to show.
-              return unchanged;
+            } else {
+              const directory = yield* directoryAtStart(input.scope, baselineOrdinal);
+              if (directory === "empty") {
+                yield* checkpointStore
+                  .captureHeadCheckpoint({
+                    cwd,
+                    checkpointRef: baselineRef,
+                    head: null,
+                    seenAt: Math.floor(DateTime.toEpochMillis(input.baselineCapturedAt) / 1000),
+                  })
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new CheckpointBaselineCaptureError({
+                          scopeId: id,
+                          ordinalWithinScope: baselineOrdinal,
+                          cause,
+                        }),
+                    ),
+                  );
+              } else if (directory === "unknown" && cleanHead !== null) {
+                return unchanged;
+              }
+              // A populated directory newly under Git has no safe synthetic base. Record the
+              // missing baseline so a rewind identifies the folder it could not restore.
             }
           }
           return { changed: true as const, cleanHead };
@@ -1202,10 +1278,28 @@ export const layer: Layer.Layer<
     const captureBaseline: CheckpointServiceV2Shape["captureBaseline"] = Effect.fn(
       "CheckpointService.captureBaseline",
     )(function* (input) {
+      const directories = new Map<string, ReadonlySet<string>>();
+      const discovered = new Set<string>();
       const repositories =
         input.thread === undefined
           ? []
-          : yield* repositoryScopes({ rootScope: input.scope, ...input.thread });
+          : yield* repositoryScopesIfReadable({
+              rootScope: input.scope,
+              ...input.thread,
+              onDiscovered: (folder) => {
+                discovered.add(folder);
+              },
+              onDirectory: (directory, entries) => {
+                directories.set(path.normalize(directory), new Set(entries.map(pathKey)));
+              },
+            });
+      if (repositories === null)
+        return yield* new DiscoveredRepositoryBaselineError({
+          cwd: input.scope.cwd,
+          cause: new Error("Workspace discovery failed."),
+        });
+      if (directories.size > 0)
+        startListings.set(listingKey(input.scope.id, input.ordinalWithinScope), directories);
       if (repositories.length === 0) {
         return yield* captureScopeBaseline({ ...input, excludePaths: undefined });
       }
@@ -1217,6 +1311,7 @@ export const layer: Layer.Layer<
           Effect.exit(captureScopeBaseline({ ...input, excludePaths: nested.get(input.scope.id) })),
           captureRepositoryBaselines({
             scopes: repositories,
+            discovered,
             ordinalWithinScope: input.ordinalWithinScope,
             nested,
           }),
@@ -1260,6 +1355,9 @@ export const layer: Layer.Layer<
       repositoryScopesIfReadable,
       nestedScopePaths: resolveNestedScopePaths,
       captureBaseline,
+      releaseStartListing: (root, ordinal) => {
+        startListings.delete(listingKey(root, ordinal));
+      },
       materializeBaselineCheckpoint,
       capture,
       capturesSoFar: (cwd: string) => Effect.sync(() => capturesSoFar(cwd)),

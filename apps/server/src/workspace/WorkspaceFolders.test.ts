@@ -4,13 +4,25 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ProjectId, type ProjectTrackedFolder } from "@t3tools/contracts";
+import {
+  NodeId,
+  ProjectId,
+  ProviderThreadId,
+  RunId,
+  ThreadId,
+  type ProjectTrackedFolder,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
+import * as DateTime from "effect/DateTime";
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -22,12 +34,13 @@ const projectId = ProjectId.make("project:workspace-folders");
 
 const layerFor = (project?: {
   readonly workspaceRoot: string;
+  readonly otherRoot?: string;
   readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
 }) =>
   WorkspaceFolders.layer.pipe(
     Layer.provide(
       Layer.mock(ProjectStore.ProjectStoreV2)({
-        get: () =>
+        get: (id) =>
           project === undefined
             ? Effect.succeedNone
             : Effect.succeedSome({
@@ -46,6 +59,10 @@ const layerFor = (project?: {
                 updatedAt: "2026-06-21T00:00:00.000Z",
                 deletedAt: null,
                 ...project,
+                workspaceRoot:
+                  id === projectId
+                    ? project.workspaceRoot
+                    : (project.otherRoot ?? project.workspaceRoot),
               }),
       }),
     ),
@@ -437,6 +454,108 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
       }).pipe(
         Effect.provide(
           layerFor({ workspaceRoot, trackedFolders: [inside, repository, missing, linked] }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("lists a discovered repository for a phone that omits discovery", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* makeTempDir;
+      const repo = path.join(workspaceRoot, "phone");
+      yield* fileSystem.makeDirectory(path.join(repo, ".git"), { recursive: true });
+      yield* Effect.gen(function* () {
+        const service = yield* WorkspaceFolders.WorkspaceFolders;
+        assert.deepEqual(
+          (yield* service.list({ projectId })).folders.map((f) => f.path),
+          [repo],
+        );
+      }).pipe(Effect.provide(layerFor({ workspaceRoot, trackedFolders: [] })));
+    }),
+  );
+
+  it.effect.each([
+    "cold cache",
+    "another root holds the permit",
+    "repository created during the turn",
+  ] as const)("finds checkpoint repositories with %s", (scenario) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* makeTempDir;
+      const otherRoot = yield* makeTempDir;
+      const blocked = yield* Deferred.make<void>();
+      const repo = path.join(workspaceRoot, "api");
+      const create = fs.makeDirectory(path.join(repo, ".git"), { recursive: true });
+      if (scenario !== "repository created during the turn") yield* create;
+      const baselined: string[] = [];
+      const checkpointLayer = CheckpointService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            NodeCrypto.layer,
+            Layer.mock(CheckpointStore.CheckpointStore)({
+              isGitRepository: () => Effect.succeed(false),
+              resolveCleanHead: (cwd) =>
+                Effect.sync(() => {
+                  baselined.push(cwd);
+                  return "a".repeat(40);
+                }),
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* WorkspaceFolders.WorkspaceFolders;
+        const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+        const input = { projectId, worktreePath: null };
+        if (scenario === "another root holds the permit") {
+          yield* service.forThread({
+            ...input,
+            projectId: ProjectId.make("other"),
+            discovery: "describe",
+          });
+          yield* Deferred.await(blocked);
+        }
+        if (scenario === "repository created during the turn") {
+          assert.deepEqual((yield* service.forThread(input)).folders, []);
+          yield* create;
+        }
+        if (scenario !== "repository created during the turn") {
+          const scope = yield* checkpoints.prepareRootRunScope({
+            threadId: ThreadId.make("thread:discovery"),
+            runId: RunId.make("run:discovery"),
+            rootNodeId: NodeId.make("node:discovery"),
+            providerThreadId: ProviderThreadId.make("provider:discovery"),
+            cwd: workspaceRoot,
+            createdAt: yield* DateTime.now,
+          });
+          yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0, thread: input });
+          assert.deepEqual(baselined, [repo]);
+        }
+        assert.deepEqual(
+          (yield* service.forThread(input)).folders.map((f) => f.path),
+          [repo],
+        );
+      }).pipe(
+        Effect.provide(
+          checkpointLayer.pipe(
+            Layer.provideMerge(
+              layerFor({ workspaceRoot, otherRoot, trackedFolders: [] }).pipe(
+                Layer.provide(
+                  Layer.succeed(FileSystem.FileSystem, {
+                    ...fs,
+                    readDirectory: (dir) =>
+                      dir === otherRoot
+                        ? Deferred.succeed(blocked, undefined).pipe(Effect.andThen(Effect.never))
+                        : fs.readDirectory(dir),
+                  }),
+                ),
+              ),
+            ),
+          ),
         ),
       );
     }),

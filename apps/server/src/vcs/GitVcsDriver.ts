@@ -1215,11 +1215,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   // Set fsync first: Git 2.36 ignores unknown batch without resetting the method.
   // Batch fully flushes refs and equals fsync on macOS HFS+/APFS and Windows NTFS/ReFS.
   // Keep per-object fsync elsewhere; VcsProcess retries unsupported macOS full flushes with plain fsync.
-  const durableWrite = [
+  const flushObjectsAndRefs = [
     "-c",
     "core.fsync=objects,reference",
     "-c",
     "core.fsyncMethod=fsync",
+  ] as const;
+  const durableWrite = [
+    ...flushObjectsAndRefs,
     ...(hostPlatform === "darwin" || hostPlatform === "win32"
       ? ["-c", "core.fsyncMethod=batch"]
       : []),
@@ -1346,6 +1349,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
   // Scratch split-index writes can expire sharedindex files still used by the real index.
   const indexConfig = [
+    ...longPaths,
     "-c",
     "core.fsmonitor=false",
     "-c",
@@ -1452,6 +1456,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       // git-lfs's clean filter copies each file into <lfs.storage>/tmp while hashing it and strands
       // that copy when killed. Give it storage that is removed with the capture's private objects.
       const privateLfs = path.join(privateObjects, "lfs");
+      // Git for Windows can crash during batch fsync in a nested quarantine directory.
+      // Flush its objects individually. Ordinary writes outside quarantine can still batch.
+      const privateWrite = hostPlatform === "win32" ? flushObjectsAndRefs : durableWrite;
       const publishLfsObjects = Effect.gen(function* () {
         const source = path.join(privateLfs, "objects");
         const objects = (yield* fileSystem.readDirectory(source, { recursive: true }).pipe(
@@ -1799,8 +1806,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             cwd: input.cwd,
             args: [
               ...indexConfig,
-              ...durableWrite,
-              ...longPaths,
+              ...privateWrite,
               // safecrlf=true refuses LF files under CRLF conversion; capture them as Git's default does.
               "-c",
               "core.safecrlf=false",
@@ -1888,7 +1894,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const writeTreeResult = yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...indexConfig, ...durableWrite, "write-tree"],
+          args: [...indexConfig, ...privateWrite, "write-tree"],
           env: commitEnv,
         });
         const treeOid = writeTreeResult.stdout.trim();
@@ -2037,7 +2043,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 const startTree = (yield* execute({
                   operation,
                   cwd: input.cwd,
-                  args: [...indexConfig, ...durableWrite, "write-tree"],
+                  args: [...indexConfig, ...privateWrite, "write-tree"],
                   env: commitEnv,
                 })).stdout.trim();
                 if (startTree === "" || startTree === tree) return null;
@@ -2045,7 +2051,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   operation,
                   cwd: input.cwd,
                   args: [
-                    ...durableWrite,
+                    ...privateWrite,
                     "commit-tree",
                     startTree,
                     "-p",
@@ -2085,7 +2091,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           operation,
           cwd: input.cwd,
           args: [
-            ...durableWrite,
+            ...privateWrite,
             "commit-tree",
             treeOid,
             ...(headExists ? ["-p", parentHead || "HEAD"] : []),
@@ -2299,23 +2305,41 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         // Where HEAD's reflog stood when the folder was seen: the next capture needs the mark to
         // tell a branch switch. Later moves in that same second count only if they end on `head`.
         const seenAt = input.seenAt;
-        const headMoves = (yield* readHeadMoves(input.cwd)).filter(
-          (move) => seenAt === undefined || Number(move.at) <= seenAt,
-        );
+        const moves = yield* readHeadMoves(input.cwd);
+        // A clone brings in somebody else's history. Keep its checkout as the starting tree,
+        // including when the turn committed edits on top of the clone. Likewise for a moved repo.
+        const head =
+          input.head ??
+          moves.find(
+            (move) =>
+              (seenAt !== undefined && Number(move.at) < seenAt) ||
+              move.reason.startsWith("clone:"),
+          )?.to ??
+          null;
+        const headMoves = moves.filter((move) => seenAt === undefined || Number(move.at) <= seenAt);
         const lastMove = headMoves.at(0);
         const headMark =
-          lastMove !== undefined && lastMove.to === input.head
+          lastMove !== undefined && lastMove.to === head
             ? `${lastMove.at} ${headMoves.filter((move) => move.at === lastMove.at).length}`
             : undefined;
+        const treeAndParents =
+          head === null
+            ? [
+                (yield* execute({
+                  operation,
+                  cwd: input.cwd,
+                  args: ["mktree"],
+                  stdin: "",
+                })).stdout.trim(),
+              ]
+            : [`${head}^{tree}`, "-p", head];
         const commit = yield* execute({
           operation,
           cwd: input.cwd,
           args: [
             ...durableWrite,
             "commit-tree",
-            `${input.head}^{tree}`,
-            "-p",
-            input.head,
+            ...treeAndParents,
             "-m",
             `t3 checkpoint ref=${input.checkpointRef}${
               headMark === undefined ? "" : `\n\n${HEAD_MARK_TRAILER}: ${headMark}`

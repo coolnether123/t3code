@@ -138,6 +138,15 @@ export async function recoverStartup(config, recover, start, waitForLock = true)
   }
 }
 
+export function prepareChildReplacement(stop, raisePriority) {
+  let priorityAttempt;
+  return async () => {
+    priorityAttempt ??= raisePriority();
+    await priorityAttempt;
+    await stop();
+  };
+}
+
 async function supervise(configFile, mode) {
   if (!["server", "web"].includes(mode)) throw new Error("Invalid supervisor mode");
   const config = JSON.parse(NodeFS.readFileSync(configFile, "utf8"));
@@ -149,7 +158,6 @@ async function supervise(configFile, mode) {
   let startupDeadline = 0;
   let lastProbe = 0;
   let failedChecks = 0;
-  let normalPriority = false;
   let serial = Promise.resolve();
   const logs = NodePath.join(config.releaseRoot, "supervisor-logs");
   const logSupervisor = (event, details) => {
@@ -192,9 +200,11 @@ async function supervise(configFile, mode) {
     }
     child = undefined;
   };
+  const prepare = prepareChildReplacement(stop, () =>
+    config.fixtureLaunch ? Promise.resolve(true) : raiseOwnPriority(logSupervisor),
+  );
   const launch = async (selected) => {
-    await stop();
-    if (!config.fixtureLaunch) normalPriority ||= await raiseOwnPriority(logSupervisor);
+    await prepare();
     release = selected;
     const root = NodePath.resolve(release);
     const args =

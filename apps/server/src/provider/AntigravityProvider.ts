@@ -762,8 +762,18 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         usageAccess.pipe(
           Effect.flatMap((allowed) => {
             if (!allowed && options.probeUsage && settings.enabled) return denyUsage;
-            if (fresh) lastUsageReadAt = undefined;
-            return managed.refreshUsage?.() ?? Effect.void;
+            if (!fresh) return managed.refreshUsage?.() ?? Effect.void;
+            return Effect.gen(function* () {
+              const current = yield* getSnapshot;
+              if (
+                !current.enabled ||
+                !current.installed ||
+                current.auth.status === "unauthenticated"
+              )
+                return;
+              yield* refreshUsage();
+              yield* FiberHandle.awaitEmpty(usageRead);
+            });
           }),
         ),
     } satisfies ManagedServerProvider,

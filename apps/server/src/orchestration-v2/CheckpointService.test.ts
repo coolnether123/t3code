@@ -322,7 +322,7 @@ it.effect(
               hasCheckpointRef: ({ checkpointRef }) =>
                 Ref.get(refs).pipe(Effect.map((current) => current.has(checkpointRef))),
               captureHeadCheckpoint: ({ cwd, head, checkpointRef }) =>
-                record(`snapshot ${cwd} at ${head[0]}`).pipe(
+                record(`snapshot ${cwd} at ${head?.[0] ?? "empty"}`).pipe(
                   Effect.andThen(
                     Ref.update(refs, (current) => new Set([...current, checkpointRef])),
                   ),

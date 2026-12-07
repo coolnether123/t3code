@@ -43,8 +43,8 @@ export interface VcsCheckpointRange {
 export interface VcsCaptureHeadCheckpointInput {
   readonly cwd: string;
   readonly checkpointRef: CheckpointRef;
-  /** A commit `resolveCleanHead` returned for this folder. */
-  readonly head: string;
+  /** Null uses the initial checkout for a new clone, or an empty tree for a new repository. */
+  readonly head: string | null;
   /**
    * When the folder was seen clean, in epoch seconds, if that was earlier than now. Commits made
    * after a checkpoint count as the turn's own work, so a late snapshot must not postdate them.

@@ -54,3 +54,6 @@ node_modules/
 .pnpm-store/
 
 /packages/ssh/.ssh-launcher-test-*/
+
+# The simulated POSIX PATH must stay on the checkout's drive on Windows.
+t3-codex-install-test-*/

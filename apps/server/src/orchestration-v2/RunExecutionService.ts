@@ -643,7 +643,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly attempt: OrchestrationV2RunAttempt;
   readonly attemptId: RunAttemptId;
   /** Waits for a baseline started with `forkBaseline`; without it the run captures one itself. */
-  readonly baseline?: Effect.Effect<void>;
+  readonly baseline?: Effect.Effect<void, CheckpointService.DiscoveredRepositoryBaselineError>;
   readonly providerTurnOrdinal: number;
   readonly nativeThreadHasTurns?: boolean;
   readonly resume?: boolean;
@@ -700,7 +700,9 @@ export interface RunExecutionServiceV2Shape {
    * Starts the run's baseline capture on a child fiber so it overlaps provider session startup.
    * Pass the returned effect to `startRootRun`, which awaits it before prompting the provider.
    */
-  readonly forkBaseline: (input: RunBaselineInput) => Effect.Effect<Effect.Effect<void>>;
+  readonly forkBaseline: (
+    input: RunBaselineInput,
+  ) => Effect.Effect<Effect.Effect<void, CheckpointService.DiscoveredRepositoryBaselineError>>;
 }
 
 export class RunExecutionServiceV2 extends Context.Service<
@@ -1107,14 +1109,19 @@ export const layer: Layer.Layer<
           thread: input.appThread,
         })
         .pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.interrupt
-              : Effect.logWarning(
-                  "orchestration V2 checkpoint baseline capture failed; starting provider without a baseline",
-                  { runId: input.run.id, cause },
-                ),
-          ),
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+            const error = Cause.squash(cause);
+            if (error instanceof CheckpointService.DiscoveredRepositoryBaselineError)
+              return Effect.fail(error);
+            return Effect.logWarning(
+              "orchestration V2 checkpoint baseline capture failed; starting provider without a baseline",
+              {
+                runId: input.run.id,
+                cause,
+              },
+            );
+          }),
         );
     });
 

@@ -19,7 +19,7 @@ export type WorkspaceFolder = typeof WorkspaceFolder.Type;
 
 export const WorkspaceListFoldersInput = Schema.Struct({
   projectId: ProjectId,
-  /** `snapshot` verifies known paths for display. `scan` discovers current choices for actions. */
+  /** `snapshot` verifies known paths for display. Omitting the field or passing `scan` discovers current choices. */
   discovery: Schema.optional(Schema.Literals(["snapshot", "scan"])),
 });
 export type WorkspaceListFoldersInput = typeof WorkspaceListFoldersInput.Type;

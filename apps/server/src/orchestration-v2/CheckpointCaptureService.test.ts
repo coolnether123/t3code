@@ -345,6 +345,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
                     ),
                   )
                 : Layer.mock(CheckpointService.CheckpointServiceV2)({
+                    releaseStartListing: () => {},
                     capturesSoFar: () => Effect.succeed(0),
                     repositoryScopes: () => Effect.succeed([]),
                     materializeBaselineCheckpoint: () =>
@@ -634,6 +635,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           Layer.mergeAll(
             IdAllocator.layer,
             Layer.mock(CheckpointService.CheckpointServiceV2)({
+              releaseStartListing: () => {},
               capturesSoFar: () => Effect.succeed(0),
               repositoryScopes: () => Effect.succeed([]),
               materializeBaselineCheckpoint: () => Effect.die("the baseline is already ready"),
@@ -1077,6 +1079,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             Layer.mergeAll(
               IdAllocator.layer,
               Layer.mock(CheckpointService.CheckpointServiceV2)({
+                releaseStartListing: () => {},
                 capturesSoFar: () => Effect.succeed(0),
                 repositoryScopes: () => Effect.succeed([]),
                 materializeBaselineCheckpoint: () =>

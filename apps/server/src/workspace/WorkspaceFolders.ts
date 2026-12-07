@@ -33,6 +33,9 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 
+/** Records only successful directory listings at turn start, including empty directories. */
+export type DirectoryListing = (directory: string, entries: ReadonlyArray<string>) => void;
+
 /** A tracked folder a thread works in, besides its own cwd. */
 export interface ThreadFolder {
   readonly name: string;
@@ -62,7 +65,9 @@ export class WorkspaceFolders extends Context.Service<
     readonly forThread: (input: {
       readonly projectId: ProjectId;
       readonly worktreePath: string | null;
-      /** Dispatch describes the snapshot. Checkpoints verify it, and PR creation scans live. */
+      readonly onDirectory?: DirectoryListing | undefined;
+      readonly onDiscovered?: ((folder: string) => void) | undefined;
+      /** Dispatch describes the snapshot. Checkpoints and PR creation read current repositories. */
       readonly discovery?: "describe" | "verify" | "scan";
     }) => Effect.Effect<ThreadWorkspace, WorkspaceFoldersError>;
     /**
@@ -201,8 +206,9 @@ const folderProbes = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     );
 
-  const childFolders = (folder: string) =>
+  const childFolders = (folder: string, onDirectory?: DirectoryListing) =>
     fileSystem.readDirectory(folder).pipe(
+      Effect.tap((names) => Effect.sync(() => onDirectory?.(folder, names))),
       Effect.orElseSucceed((): ReadonlyArray<string> => []),
       Effect.map((names) =>
         names
@@ -246,6 +252,7 @@ const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFo
 const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   input: WorkspaceScanFoldersInput,
   limit: number = PROJECT_TRACKED_FOLDERS_MAX,
+  onDirectory?: DirectoryListing,
 ): Effect.fn.Return<
   WorkspaceScanFoldersResult,
   WorkspaceFoldersError,
@@ -264,6 +271,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
         () => new WorkspaceFoldersError({ operation: "scan", detail: `Could not read ${root}.` }),
       ),
     )).toSorted();
+  onDirectory?.(root, names);
   // The first workspace file that reads is used: a broken one must not hide a valid one after it.
   let codeWorkspaceFile: string | null = null;
   let listed: ReadonlyArray<{ readonly path: string; readonly name: string }> | null = null;
@@ -284,9 +292,13 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
       return Effect.gen(function* () {
         if (yield* ownsHistory(folderPath)) return [{ path: folderPath, name: boundedName(name) }];
         if (yield* exists(path.join(folderPath, ".git"))) return [];
-        const nested = yield* Effect.filter(yield* childFolders(folderPath), ownsHistory, {
-          concurrency: DETECTION_CONCURRENCY,
-        });
+        const nested = yield* Effect.filter(
+          yield* childFolders(folderPath, onDirectory),
+          ownsHistory,
+          {
+            concurrency: DETECTION_CONCURRENCY,
+          },
+        );
         return nested.map((nestedPath) => ({
           path: nestedPath,
           name: boundedName(path.basename(nestedPath)),
@@ -345,9 +357,14 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
  * those the project's `t3.json` leaves out. A folder outside it is never found this way, since
  * tracking one grants agents a place they could not reach before.
  */
-export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* (
+const discoverFoldersFromDisk = Effect.fn("WorkspaceFolders.discover")(function* (
   workspaceRoot: string,
-): Effect.fn.Return<ReadonlyArray<ProjectTrackedFolder>, never, FileSystem.FileSystem | Path.Path> {
+  onDirectory?: DirectoryListing,
+): Effect.fn.Return<
+  ReadonlyArray<ProjectTrackedFolder>,
+  WorkspaceFoldersError,
+  FileSystem.FileSystem | Path.Path
+> {
   const path = yield* Path.Path;
   const { realPath, ownsHistory } = yield* folderProbes;
   const root = path.resolve(expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory));
@@ -361,11 +378,10 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
   // Everything the scan could find would be dropped, so skip the walk.
   if (ignored.some((entry) => isWithinRoot(path, root, entry))) return [];
   // Uncapped: the folders outside the project are dropped below, and must not use up the room.
-  const scan = yield* scanFolders({ workspaceRoot }, Number.POSITIVE_INFINITY).pipe(Effect.option);
-  if (Option.isNone(scan)) return [];
+  const scan = yield* scanFolders({ workspaceRoot }, Number.POSITIVE_INFINITY, onDirectory);
   const realRoot = yield* realPath(root);
   const inside = yield* Effect.filter(
-    scan.value.folders.filter(
+    scan.folders.filter(
       (folder) =>
         folder.isGitRepository &&
         !ignored.some((entry) => folder.path === entry || isWithinRoot(path, folder.path, entry)),
@@ -382,6 +398,9 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
   );
   return inside.map((folder) => ({ path: folder.path, name: folder.name, discovered: true }));
 });
+
+export const discoverFolders = (workspaceRoot: string) =>
+  discoverFoldersFromDisk(workspaceRoot).pipe(Effect.orElseSucceed(() => []));
 
 /**
  * The found repositories, then the folders someone added. Someone chose the added ones, so the
@@ -485,11 +504,19 @@ const make = Effect.gen(function* () {
 
   const classifyAll = (folders: ReadonlyArray<ProjectTrackedFolder>) =>
     Effect.forEach(folders, classify, { concurrency: DETECTION_CONCURRENCY });
-  const liveFoldersOf = (project: {
-    readonly workspaceRoot: string;
-    readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
-  }) =>
-    projectFolders(project).pipe(
+  const liveFoldersOf = (
+    project: {
+      readonly workspaceRoot: string;
+      readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
+    },
+    onDirectory?: DirectoryListing,
+  ) =>
+    (onDirectory
+      ? discoverFoldersFromDisk(project.workspaceRoot, onDirectory).pipe(
+          Effect.map((found) => mergeProjectFolders(found, project.trackedFolders)),
+        )
+      : projectFolders(project)
+    ).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );
@@ -638,6 +665,8 @@ const make = Effect.gen(function* () {
     worktreePath: string,
     taskFolder: TaskFolder,
     scan: boolean,
+    onDirectory?: DirectoryListing,
+    onDiscovered?: (folder: string) => void,
   ) {
     const cwd = yield* realPath(worktreePath);
     const recorded = taskFolder.repositories.map((repository) => ({
@@ -646,7 +675,27 @@ const make = Effect.gen(function* () {
       isGitRepository: true,
       repositoryPath: repository.repositoryPath,
     }));
-    const folders = [...recorded, ...(yield* checkedOutSince(cwd, taskFolder, scan))];
+    const added = yield* checkedOutSince(cwd, taskFolder, scan);
+    for (const folder of added) onDiscovered?.(folder.path);
+    const folders = [...recorded, ...added];
+    if (scan && isWithinRoot(path, cwd, yield* realPath(taskFolder.root))) {
+      const inside = yield* discoverFoldersFromDisk(cwd, onDirectory).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+      const occupied = new Set(folders.map((folder) => path.resolve(folder.path)));
+      for (const folder of inside) {
+        if (!occupied.has(path.resolve(folder.path))) {
+          onDiscovered?.(folder.path);
+          folders.push({
+            path: folder.path,
+            name: folder.name,
+            isGitRepository: true,
+            repositoryPath: folder.path,
+          });
+        }
+      }
+    }
     const outside = yield* Effect.forEach(
       folders,
       (folder) =>
@@ -671,12 +720,18 @@ const make = Effect.gen(function* () {
         );
       return taskFolder === null
         ? EMPTY_WORKSPACE
-        : yield* forTaskFolder(input.worktreePath, taskFolder, input.discovery === "scan");
+        : yield* forTaskFolder(
+            input.worktreePath,
+            taskFolder,
+            input.discovery !== "describe",
+            input.onDirectory,
+            input.onDiscovered,
+          );
     }
     const project = yield* readProject(input.projectId);
-    const tracked = yield* input.discovery === "scan"
-      ? liveFoldersOf(project)
-      : threadFoldersOf(project);
+    const tracked = yield* input.discovery === "describe"
+      ? threadFoldersOf(project)
+      : liveFoldersOf(project, input.onDirectory);
     if (tracked.length === 0) return EMPTY_WORKSPACE;
     const projectRoot =
       input.discovery === "describe" && tracked.every((folder) => folder.discovered === true)
@@ -697,6 +752,7 @@ const make = Effect.gen(function* () {
             )
               return [];
           }
+          input.onDiscovered?.(folderPath);
           return [{ folder: { name, path: folderPath, isGitRepository: true }, roots: [] }];
         }
         const { state } = yield* classify(folder);
@@ -744,9 +800,9 @@ const make = Effect.gen(function* () {
   const list: WorkspaceFolders["Service"]["list"] = Effect.fn("WorkspaceFolders.list")(
     function* (input) {
       const project = yield* readProject(input.projectId);
-      const folders = yield* input.discovery === "scan"
-        ? classifyAll(yield* liveFoldersOf(project))
-        : listCachedFolders(project);
+      const folders = yield* input.discovery === "snapshot"
+        ? listCachedFolders(project)
+        : classifyAll(yield* liveFoldersOf(project));
       if (input.discovery === "snapshot") return { folders };
       return {
         folders: yield* Effect.forEach(

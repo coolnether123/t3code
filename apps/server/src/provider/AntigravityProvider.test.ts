@@ -775,7 +775,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
             {
               id: "3p-weekly",
               kind: "weekly",
-              label: "Claude & GPT (shared) · Weekly",
+              label: "Claude & GPT (shared) Â· Weekly",
               usedPercent: 75,
             },
           ],
@@ -893,7 +893,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       yield* harness.provider.onSignedOut;
       yield* Deferred.succeed(readResult, {
         checkedAt: "2026-10-09T12:01:00.000Z",
-        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 10 }],
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini Â· 5-hour", usedPercent: 10 }],
       });
       yield* Fiber.join(refresh);
       expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
@@ -905,7 +905,9 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       const limits = (usedPercent: number) =>
         ({
           checkedAt: "2026-10-09T12:00:00.000Z",
-          windows: [{ id: "gemini-weekly", kind: "weekly", label: "Gemini · Weekly", usedPercent }],
+          windows: [
+            { id: "gemini-weekly", kind: "weekly", label: "Gemini Â· Weekly", usedPercent },
+          ],
         }) satisfies ServerProviderUsageLimits;
       const reads = yield* Ref.make(0);
       const usage = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
@@ -945,18 +947,61 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         (snapshot) => snapshot.usageLimits?.windows[0]?.usedPercent === 100,
       );
       // Concurrent user refreshes share one read, and a later one joins it while it runs.
-      yield* Effect.all([refreshUsage({ fresh: true }), refreshUsage({ fresh: true })], {
-        concurrency: "unbounded",
-      });
+      const tap = refreshUsage({ fresh: true }).pipe(
+        Effect.andThen(harness.provider.snapshot.getSnapshot),
+        Effect.map((snapshot) => expect(snapshot.usageLimits).toEqual(limits(100))),
+      );
+      const taps = yield* Effect.all([tap, tap], { concurrency: "unbounded" }).pipe(
+        Effect.forkChild,
+      );
       yield* Deferred.await(readStarted);
-      yield* refreshUsage({ fresh: true });
+      const later = yield* tap.pipe(Effect.forkChild);
       yield* expectReads(2);
       yield* Deferred.succeed(readResult, limits(100));
+      yield* Fiber.join(taps);
+      yield* Fiber.join(later);
       expect((yield* refreshed)?.usageLimits).toEqual(limits(100));
       // Failed turns and health checks keep the interval after the user's read.
       yield* refreshUsage();
       yield* harness.provider.snapshot.refresh;
       yield* expectReads(2);
+    }),
+  );
+
+  it.effect("a manual refresh waits for a sampling read and returns its published quota", () =>
+    Effect.gen(function* () {
+      const samplingStarted = yield* Deferred.make<void>();
+      const result = yield* Deferred.make<ServerProviderUsageLimits>();
+      const returned = yield* Deferred.make<void>();
+      const reads = yield* Ref.make(0);
+      const limits = { checkedAt: "2026-10-09T12:00:00.000Z", windows: [] };
+      const harness = yield* makeHarness({
+        samplingAllowed: Effect.succeed(true),
+        probeUsage: Ref.updateAndGet(reads, (count) => count + 1).pipe(
+          Effect.flatMap((count) =>
+            count === 1
+              ? Effect.succeed({ ...limits, checkedAt: "2026-10-08T12:00:00.000Z" })
+              : Deferred.succeed(samplingStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(result)),
+                ),
+          ),
+        ),
+      });
+      const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* initial;
+      yield* TestClock.adjust("5 minutes");
+      yield* Deferred.await(samplingStarted);
+      const tap = yield* harness.provider.snapshot.refreshUsage!({ fresh: true }).pipe(
+        Effect.andThen(Deferred.succeed(returned, undefined)),
+        Effect.andThen(harness.provider.snapshot.getSnapshot),
+        Effect.forkChild,
+      );
+      yield* Effect.yieldNow;
+      expect(yield* Deferred.isDone(returned)).toBe(false);
+      yield* Deferred.succeed(result, limits);
+      expect((yield* Fiber.join(tap)).usageLimits).toEqual(limits);
+      expect(yield* Ref.get(reads)).toBe(2);
     }),
   );
 
@@ -982,7 +1027,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       expect(yield* Ref.get(reads)).toBe(1);
       const limits = {
         checkedAt: "2026-10-09T12:00:00.000Z",
-        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 10 }],
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini Â· 5-hour", usedPercent: 10 }],
       } satisfies ServerProviderUsageLimits;
       const refresh = yield* harness.provider.snapshot.refreshUsage!().pipe(Effect.forkChild);
       yield* Deferred.succeed(readResult, limits);
@@ -1000,7 +1045,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           ({
             checkedAt: "2026-10-09T12:00:00.000Z",
             windows: [
-              { id: "gemini-weekly", kind: "weekly", label: "Gemini · Weekly", usedPercent },
+              { id: "gemini-weekly", kind: "weekly", label: "Gemini Â· Weekly", usedPercent },
             ],
           }) satisfies ServerProviderUsageLimits;
         let allowed = true;

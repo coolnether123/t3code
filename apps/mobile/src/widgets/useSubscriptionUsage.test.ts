@@ -74,7 +74,7 @@ vi.mock("@t3tools/client-runtime/state/runtime", () => ({
     _command: unknown,
     input: { readonly environmentId: string; readonly input?: { readonly limitsOnly?: boolean } },
   ) => {
-    expect(input.input).toEqual({ limitsOnly: true });
+    expect(input.input).toEqual({ limitsOnly: true, fresh: false });
     fixture.refreshed.push(input.environmentId);
     return Promise.resolve();
   },

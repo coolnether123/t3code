@@ -3337,7 +3337,8 @@ export const layerWsRpc = (
                 [
                   input.instanceId === undefined ? usageLimitSources.refresh : Effect.void,
                   providerRegistry.refreshUsageLimits(input.instanceId, {
-                    fresh: input.fresh === true,
+                    // Older phones send only limitsOnly when the user taps Refresh.
+                    fresh: input.fresh ?? true,
                   }),
                 ],
                 { concurrency: "unbounded", discard: true },
