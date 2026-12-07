@@ -75,11 +75,13 @@ const encodeBoundedThreadSnapshotJson = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadBoundedSnapshot)),
 );
 
-function isThreadNotFound(error: unknown): boolean {
+function isThreadNotFound(error: unknown, threadId?: string): boolean {
   return (
     Predicate.hasProperty(error, "cause") &&
     Predicate.hasProperty(error.cause, "_tag") &&
-    error.cause._tag === "ProjectionStoreThreadNotFoundError"
+    error.cause._tag === "ProjectionStoreThreadNotFoundError" &&
+    (threadId === undefined ||
+      (Predicate.hasProperty(error.cause, "threadId") && error.cause.threadId === threadId))
   );
 }
 
@@ -229,12 +231,14 @@ export const layer = HttpApiBuilder.group(
         >[1]["anchorThreadId"],
         deferWork: boolean | DeferredWorkMode = false,
         pruneOffWindowMessages = false,
+        includeDeleted = false,
       ) {
         return yield* threadManagement
           .getThreadSnapshotWindow(threadId, {
             rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
             deferWork,
             pruneOffWindowMessages,
+            includeDeleted,
             userTurnLimit:
               anchorItemId === undefined
                 ? THREAD_HISTORY_PAGE_POLICY.maxUserTurns
@@ -249,7 +253,7 @@ export const layer = HttpApiBuilder.group(
             })),
             Effect.catch(
               Effect.fnUntraced(function* (error) {
-                if (isThreadNotFound(error)) {
+                if (isThreadNotFound(error, includeDeleted ? threadId : undefined)) {
                   return yield* failEnvironmentNotFound("thread_not_found");
                 }
                 return yield* failEnvironmentInternal("orchestration_thread_history_failed", error);
@@ -459,6 +463,57 @@ export const layer = HttpApiBuilder.group(
               "cache-control": "private, no-cache",
             },
           });
+        }),
+      )
+      .handle(
+        "agentThreadSnapshot",
+        Effect.fn("environment.orchestration.agentThreadSnapshot")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          if (!isDirectLoopbackRequest(args.request))
+            return yield* failEnvironmentNotFound("thread_not_found");
+          const { threadId } = args.query;
+          const snapshot = yield* loadThreadSnapshotWindow(
+            threadId,
+            undefined,
+            undefined,
+            false,
+            false,
+            true,
+          ).pipe(
+            traceLocalHandlerWork,
+            Effect.catchTags({
+              EnvironmentResourceNotFoundError: Effect.fnUntraced(function* (error) {
+                const config = Context.get(dispatchContext, ServerConfig.ServerConfig);
+                const runtime = yield* readPersistedServerRuntimeState(
+                  config.serverRuntimeStatePath,
+                ).pipe(
+                  Effect.provide(dispatchContext),
+                  Effect.orElseSucceed(() => Option.none()),
+                );
+                if (Option.isNone(runtime) || runtime.value.pid !== process.pid)
+                  return yield* error;
+                const { pid, startedAt } = runtime.value;
+                return {
+                  status: "thread-not-found" as const,
+                  threadId,
+                  environmentId: yield* environment.getEnvironmentId,
+                  runtime: { pid, startedAt },
+                };
+              }),
+            }),
+          );
+          if ("status" in snapshot) return snapshot;
+          const bounded = buildBoundedThreadProjection(snapshot);
+          return {
+            snapshotSequence: snapshot.snapshotSequence,
+            ...boundedSnapshotResponseFields({
+              bounded,
+              compactTurnItems: false,
+              dedupeBodies: false,
+              compactIds: false,
+            }),
+          };
         }),
       )
       .handle(

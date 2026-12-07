@@ -289,16 +289,29 @@ export const executeAgentRequest = Effect.fn("executeAgentRequest")(function* (
           return compactAgentProviders(target, providerSnapshot);
         }
         const shell = yield* readShell();
-        const threadId =
-          request.kind === "snapshot"
-            ? request.threadId
-            : "threadId" in request.action.command &&
-                request.action.command.type !== "thread.create" &&
-                request.action.command.type !== "thread.unarchive"
-              ? request.action.command.threadId
-              : undefined;
-        // GET query fields are the endpoint's payload, including its optional history cursor.
-        const loadThread = (id: ThreadId, _turnLimit = 3, _beforeCursor?: string) =>
+        if (request.kind === "snapshot") {
+          const threadId = request.threadId;
+          const detail =
+            threadId === undefined
+              ? undefined
+              : yield* boundedHttp(
+                  client.orchestration.agentThreadSnapshot({ headers, query: { threadId } }).pipe(
+                    Effect.filterOrFail(
+                      (snapshot) =>
+                        !("status" in snapshot) ||
+                        (snapshot.threadId === threadId &&
+                          snapshot.environmentId === target.environmentId &&
+                          snapshot.runtime.pid === target.runtime.pid &&
+                          snapshot.runtime.startedAt === target.runtime.startedAt),
+                      () => new AgentCliError({ message: "Thread snapshot identity changed." }),
+                    ),
+                  ),
+                );
+          if (detail !== undefined && "status" in detail) return detail;
+          return { ...context, ...compactAgentSnapshot(target, shell, detail, request.offset) };
+        }
+        const { action } = request;
+        const loadThread = (id: ThreadId) =>
           boundedHttp(
             client.orchestration.threadBoundedSnapshot({
               headers,
@@ -306,16 +319,13 @@ export const executeAgentRequest = Effect.fn("executeAgentRequest")(function* (
               query: {},
             }),
           );
-        const detail = threadId
-          ? yield* loadThread(
-              threadId,
-              request.kind === "snapshot" ? request.turnLimit : 3,
-              request.kind === "snapshot" ? request.beforeCursor : undefined,
-            )
-          : undefined;
-        if (request.kind === "snapshot")
-          return { ...context, ...compactAgentSnapshot(target, shell, detail, request.offset) };
-        const { action } = request;
+        const command = action.command;
+        const detail =
+          "threadId" in command &&
+          command.type !== "thread.create" &&
+          command.type !== "thread.unarchive"
+            ? yield* loadThread(command.threadId)
+            : undefined;
         const actionShell =
           action.command.type === "thread.unarchive"
             ? {
@@ -350,7 +360,6 @@ export const executeAgentRequest = Effect.fn("executeAgentRequest")(function* (
         const descriptorNow = yield* boundedHttp(client.metadata.descriptor());
         if (descriptorNow.environmentId !== action.environmentId)
           return yield* fail("Server identity changed before dispatch.");
-        const command = action.command;
         const commandTarget = {
           ...("threadId" in command ? { threadId: command.threadId } : {}),
           ...("projectId" in command ? { projectId: command.projectId } : {}),

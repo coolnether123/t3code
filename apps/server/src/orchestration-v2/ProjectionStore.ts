@@ -1019,6 +1019,7 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     options: {
       readonly rowLimit: number;
+      readonly includeDeleted?: boolean;
       readonly userTurnLimit?: number | undefined;
       readonly deferWork?: boolean | DeferredWorkMode | undefined;
       readonly pruneOffWindowMessages?: boolean | undefined;
@@ -10293,7 +10294,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : {}),
               ...(historyAnchor === undefined ? {} : { historyAnchor }),
             });
-            if (projection.thread.deletedAt !== null)
+            if (projection.thread.deletedAt !== null && !options.includeDeleted)
               return yield* new ProjectionStoreThreadNotFoundError({ threadId });
             // Pending requests outlive their turn's window; clients read their prompt from the card.
             const retainedIds = new Set(projection.turnItems.map((item) => item.id));

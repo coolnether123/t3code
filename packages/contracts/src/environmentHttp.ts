@@ -847,6 +847,16 @@ export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct(
   pruneOffWindowMessages: Schema.optionalKey(Schema.String),
 });
 
+const AgentThreadNotFound = Schema.Struct({
+  status: Schema.Literal("thread-not-found"),
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+  runtime: Schema.Struct({
+    pid: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    startedAt: TrimmedNonEmptyString,
+  }),
+});
+
 export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
   cursor: TrimmedNonEmptyString,
   throughEntryId: Schema.optional(TrimmedNonEmptyString),
@@ -948,6 +958,15 @@ class EnvironmentOrchestrationHttpApi extends HttpApiGroup.make("orchestration")
       params: EnvironmentOrchestrationThreadSnapshotParams,
       query: EnvironmentOrchestrationThreadBoundedSnapshotQuery,
       success: OrchestrationV2ThreadBoundedSnapshot,
+      error: EnvironmentOrchestrationThreadSnapshotErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("agentThreadSnapshot", "/api/orchestration/agent/thread-snapshot", {
+      headers: OrchestrationProtocolHeaders,
+      // Delegated thread IDs can exceed the path parameter limit after URL encoding.
+      query: Schema.Struct({ threadId: ThreadId }),
+      success: Schema.Union([AgentThreadNotFound, OrchestrationV2ThreadBoundedSnapshot]),
       error: EnvironmentOrchestrationThreadSnapshotErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )

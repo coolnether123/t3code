@@ -164,6 +164,7 @@ const serveOrchestrationHttp = (
   getThreadSnapshot?: ThreadManagementService.ThreadManagementServiceShape["getThreadSnapshot"],
   voice = false,
   mcpRegistry?: McpSessionRegistry.McpSessionRegistryShape,
+  serveLoopback = mcpRegistry !== undefined,
 ) =>
   Effect.gen(function* () {
     const runtime = ProviderReplayHarness.layerWithRegistry(
@@ -277,21 +278,27 @@ const serveOrchestrationHttp = (
     );
     const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
     yield* Effect.addFinalizer(() => Effect.promise(dispose));
-    const origin =
-      mcpRegistry === undefined
-        ? undefined
-        : yield* Layer.build(
-            HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }).pipe(
-              Layer.provideMerge(
-                NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
-              ),
+    const origin = !serveLoopback
+      ? undefined
+      : yield* Layer.build(
+          HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }).pipe(
+            Layer.provideMerge(
+              NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
             ),
-          ).pipe(
-            Effect.map((context) =>
-              HttpServer.formatAddress(Context.get(context, HttpServer.HttpServer).address),
-            ),
-          );
-    return { services, eventSink, handler, runtimeState, origin };
+          ),
+        ).pipe(
+          Effect.map((context) =>
+            HttpServer.formatAddress(Context.get(context, HttpServer.HttpServer).address),
+          ),
+        );
+    return {
+      services,
+      eventSink,
+      handler,
+      runtimeState,
+      runtimeStatePath: config.serverRuntimeStatePath,
+      origin,
+    };
   });
 
 it.live(
@@ -749,6 +756,79 @@ it.effect("leaves older settled threads out of the HTTP shell only when asked", 
 
 const decodeBoundedThreadSnapshot = Schema.decodeUnknownSync(
   Schema.toCodecJson(OrchestrationV2ThreadBoundedSnapshot),
+);
+
+it.live("identifies confirmed absence and preserves archived and deleted agent snapshots", () =>
+  Effect.gen(function* () {
+    let allowed = true;
+    const { eventSink, origin, runtimeState, runtimeStatePath } = yield* serveOrchestrationHttp(
+      () => allowed,
+      undefined,
+      false,
+      undefined,
+      true,
+    );
+    const read = (id: ThreadId, agent: boolean, forwarded = false) =>
+      Effect.promise(() => {
+        const path = agent
+          ? "/api/orchestration/agent/thread-snapshot"
+          : `/api/orchestration/threads/${encodeURIComponent(id)}/bounded`;
+        const url = new URL(path, origin);
+        if (agent) url.searchParams.set("threadId", id);
+        // @effect-diagnostics-next-line globalFetchInEffect:off -- Verify the direct peer check over a real loopback socket.
+        return fetch(url, {
+          headers: {
+            [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+            ...(forwarded ? { "x-forwarded-for": "192.0.2.1" } : {}),
+          },
+        });
+      });
+    const missing = ThreadId.make(`thread:delegated-task:${"command%3Amissing".repeat(65)}`);
+    const legacy = yield* read(ThreadId.make("missing-thread"), false);
+    expect(legacy.status).toBe(404);
+    expect((yield* read(missing, true)).status).toBe(404);
+    yield* ServerRuntimeState.persistServerRuntimeState({
+      path: runtimeStatePath,
+      state: runtimeState,
+    }).pipe(Effect.provide(NodeServices.layer));
+    expect((yield* read(missing, true, true)).status).toBe(404);
+    const absent = yield* read(missing, true);
+    expect(absent.status).toBe(200);
+    expect(yield* Effect.promise(() => absent.json())).toEqual({
+      status: "thread-not-found",
+      threadId: missing,
+      environmentId,
+      runtime: { pid: runtimeState.pid, startedAt: runtimeState.startedAt },
+    });
+    allowed = false;
+    const denied = yield* read(missing, true);
+    expect(denied.status).toBe(403);
+    allowed = true;
+
+    for (const type of ["thread.archived", "thread.deleted"] as const) {
+      const deletedAt = type === "thread.deleted" ? now : null;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`absence-test-${type}`),
+            type,
+            threadId: thread.id,
+            occurredAt: now,
+            payload: { ...thread, archivedAt: now, deletedAt },
+          },
+        ],
+      });
+      const found = yield* read(thread.id, true);
+      expect(found.status).toBe(200);
+      const snapshot = decodeBoundedThreadSnapshot(yield* Effect.promise(() => found.json()));
+      expect(snapshot.projection.thread).toMatchObject({
+        id: thread.id,
+        archivedAt: now,
+        deletedAt,
+      });
+    }
+    expect((yield* read(thread.id, false)).status).toBe(404);
+  }),
 );
 
 it.effect("returns weak ETag and 304 Not Modified for unchanged bounded thread snapshots", () =>
