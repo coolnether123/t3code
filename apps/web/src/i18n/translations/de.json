@@ -10592,7 +10592,6 @@
   "1c528b5b00db717f": [["available"], " verfügbar"],
   "2a38ecc77815d9a8": "Agents warten immer wieder, während das System Arbeitsspeicher freigibt.",
   "b4d3e3d43fd03323": "Festplatte",
-  "8ab1235557b08956": "Wähle, was angezeigt wird",
   "f3e7ef7251a8e6f4": "Zum Eingabefeld hinzugefügt",
   "14f9582ca9470f21": "Die Aufgabe steht im Eingabefeld. Lies sie durch und sende sie dann.",
   "3ea879ebf405b05e": [
@@ -23102,17 +23101,6 @@
   "466fedece1f482ae": "Modell",
   "b04d07a7e53f477b": "Das OpenRouter-Modell, das dein Diktat transkribiert.",
   "e7099a2abf7a2773": "tts text to speech sprachausgabe vorlesen sprechen stimme wiedergabe Grok OpenRouter ElevenLabs",
-  "a3bf51268bc1a6eb": "Gesprächsverlauf",
-  "5b0a41a3a0a0caba": "API-Schlüssel ersetzen",
-  "5b2c6347bde9c5e5": [
-    "Alle mit Diktat-Zugriff auf ",
-    ["environment"],
-    " können über diesen Schlüssel abrechnen."
-  ],
-  "e22c03de4e764460": "OpenRouter-Diktat verwalten",
-  "0be9c94f32dd62cd": "z. B. Aurora",
-  "b12c91a8ad1a965e": "OpenRouter verwalten",
-  "53e3445f40979e50": "Liest den Gesprächsverlauf.",
   "af4e22854a5466f9": "Codex-Desktop-App",
   "bb51cc638d157ff8": "Codex-CLI",
   "22169848bd7da05c": "Abos",
