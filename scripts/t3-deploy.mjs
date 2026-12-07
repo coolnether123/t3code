@@ -463,6 +463,22 @@ export function productionAdapter(config, io = {}) {
     },
   };
 }
+// The nightly runs daily, so a record older than 26 hours means a night never started.
+export function releaseStatus(root, now = Date.now()) {
+  const optional = (name) =>
+    NodeFS.existsSync(NodePath.join(root, name)) ? readJson(NodePath.join(root, name)) : null;
+  const state = readReleaseState(root);
+  const lastNightly = optional("last-nightly.json");
+  return {
+    state,
+    lastRecovery: optional("last-recovery.json"),
+    stuckPending: Boolean(state.pending),
+    lastDeploy: optional("last-deploy.json"),
+    lastNightly,
+    nightlyOverdue:
+      lastNightly === null || now - Date.parse(lastNightly.startedAt) > 26 * 60 * 60 * 1000,
+  };
+}
 async function main() {
   const [operation, configFile, candidate, proofModel, ownerOption] = process.argv.slice(2);
   const config = readJson(configFile);
@@ -559,20 +575,7 @@ async function main() {
               : operation === "deploy" || nightly
                 ? await transaction.switchTo(candidate)
                 : operation === "status"
-                  ? {
-                      state: readReleaseState(config.releaseRoot),
-                      lastRecovery: NodeFS.existsSync(
-                        NodePath.join(config.releaseRoot, "last-recovery.json"),
-                      )
-                        ? readJson(NodePath.join(config.releaseRoot, "last-recovery.json"))
-                        : null,
-                      stuckPending: Boolean(readReleaseState(config.releaseRoot).pending),
-                      lastDeploy: NodeFS.existsSync(
-                        NodePath.join(config.releaseRoot, "last-deploy.json"),
-                      )
-                        ? readJson(NodePath.join(config.releaseRoot, "last-deploy.json"))
-                        : null,
-                    }
+                  ? releaseStatus(config.releaseRoot)
                   : (() => {
                       throw new Error("Unknown operation");
                     })();

@@ -31,6 +31,66 @@ export function compareChecks(candidate, baseline) {
         )),
   );
 }
+const quietResults = [
+  "published",
+  "deployed",
+  "already-synced",
+  "dry-run-passed",
+  "observed",
+  "skipped-busy",
+  "skipped-deploy-pending",
+  "skipped-fork-advanced",
+];
+const defaultReasons = {
+  running: "The nightly started and has not finished",
+  published: "Published the verified candidate",
+  "candidate-pushed": "Pushed the verified candidate branch for review",
+  "awaiting-source-integration": "The fork base has no docs/fork/FEATURES.md inventory yet",
+  "existing-candidate-needs-resume": "A candidate branch for this upstream commit already exists",
+  "dependency-verification-unavailable": "The frozen dependency install failed",
+  "verification-unavailable": "A candidate check failed without classified diagnostics",
+  "baseline-verification-unavailable":
+    "The upstream baseline could not be installed or checked, so inherited failures could not be proven",
+};
+const stops = {
+  running: "running",
+  published: "landed",
+  deployed: "landed",
+  "candidate-pushed": "landed",
+  "already-synced": "already-current",
+  "dry-run-passed": "dry-run",
+  observed: "dry-run",
+  "skipped-conflicts": "conflict",
+  "skipped-busy": "waiting",
+  "skipped-deploy-pending": "waiting",
+  "skipped-fork-advanced": "waiting",
+  "deploy-disabled": "disabled-gate",
+  "deploy-failed": "deploy-failed",
+  "skipped-deploy-preflight": "deploy-failed",
+  "dependency-verification-unavailable": "failed-check",
+  "verification-unavailable": "failed-check",
+  "baseline-verification-unavailable": "failed-check",
+};
+// One plain sentence and one fixed category per night, for the ledger and status readers.
+export function describeNight(ledger) {
+  const conflicts = ledger.conflicts?.filter(Boolean) ?? [];
+  if (conflicts.length && stops[ledger.result] !== "landed") {
+    const shown = conflicts.slice(0, 12).join(", ");
+    const more = conflicts.length > 12 ? ` and ${conflicts.length - 12} more` : "";
+    return {
+      stop: "conflict",
+      reason: `Merging ${ledger.tag ?? "upstream"} into ${ledger.base?.slice(0, 10) ?? "the fork"} conflicts in ${conflicts.length} files: ${shown}${more}. Nothing was merged or deployed.`,
+    };
+  }
+  const reason =
+    ledger.stopReason ?? ledger.failure ?? defaultReasons[ledger.result] ?? ledger.result;
+  if (ledger.result === "failed" || ledger.result === "needs-parent")
+    return {
+      stop: /failures absent from the classified baseline/.test(reason) ? "failed-check" : "error",
+      reason,
+    };
+  return { stop: stops[ledger.result] ?? "needs-review", reason };
+}
 export async function runNightly(configFile, io = {}) {
   const fallbackRoot = NodePath.dirname(NodePath.resolve(configFile));
   let config = {
@@ -52,6 +112,9 @@ export async function runNightly(configFile, io = {}) {
   }
   const lock = NodeNet.createServer((s) => s.destroy());
   const pc = config.pcUnattended === true;
+  // Fixtures substitute a temporary release root; production stays pinned to the live paths.
+  const pcPaths = io.pcPaths ?? { releaseRoot: "A:/Runtime/T3CodeReleases", ssd: /^[AF]:[\\/]/i };
+  const ssd = pcPaths.ssd;
   const toolPath = [
     NodePath.dirname(config.node),
     config.pnpmBin,
@@ -74,8 +137,25 @@ export async function runNightly(configFile, io = {}) {
     config.artifactRoot,
     `nightly-${night}-${NodeCrypto.randomUUID()}`,
   );
-  NodeFS.mkdirSync(artifact, { recursive: true });
+  try {
+    NodeFS.mkdirSync(artifact, { recursive: true });
+  } catch (error) {
+    configFailure ??= new Error(`Nightly artifact folder could not be created: ${String(error)}`);
+  }
   const ledger = { night, startedAt: new Date().toISOString(), artifact, result: "failed" };
+  // The release root is what status readers watch; a run that dies stays visible as running.
+  const publishNight = (entry) => {
+    if (!pc || typeof config.releaseRoot !== "string") return;
+    const file = NodePath.join(config.releaseRoot, "last-nightly.json");
+    const temporary = `${file}.${NodeCrypto.randomUUID()}.tmp`;
+    NodeFS.writeFileSync(temporary, JSON.stringify(entry, null, 2));
+    NodeFS.renameSync(temporary, file);
+  };
+  try {
+    publishNight({ ...ledger, result: "running", ...describeNight({ result: "running" }) });
+  } catch (error) {
+    ledger.statusFailure = String(error);
+  }
   const run =
     io.run ??
     ((exe, args, cwd = config.repository, allowFailure = false) => {
@@ -146,6 +226,7 @@ export async function runNightly(configFile, io = {}) {
     ).code;
   };
   let ownedTree = false;
+  let createdBranch;
   const skip = (result, reason) => {
     ledger.result = result;
     ledger.stopReason = reason;
@@ -203,12 +284,13 @@ export async function runNightly(configFile, io = {}) {
       ledger.alertFailure = "tell_jared failed; retained alert.json and NEEDS-PARENT.json";
   };
   const otisReceipt = async () => {
+    if (io.registerOutput) return io.registerOutput(ledger);
     const request = {
       requestId: NodeCrypto.randomUUID(),
       taskId: config.taskId,
       kind: "artifact",
       locator: NodePath.join(artifact, "result.json"),
-      summary: "PC T3 nightly " + night + " " + ledger.result,
+      summary: `PC T3 nightly ${night} ${ledger.result}: ${ledger.reason}`.slice(0, 600),
       repo: null,
       producedBy: { model: null, effort: null, runName: null },
     };
@@ -336,12 +418,12 @@ export async function runNightly(configFile, io = {}) {
       if (
         forkBranch !== "deploy/jared-pc-nightly" ||
         config.upstreamBranch !== "main" ||
-        !/^[AF]:[\\/]/i.test(NodeFS.realpathSync(config.repository)) ||
-        !/^[AF]:[\\/]/i.test(NodeFS.realpathSync(config.worktreeRoot)) ||
+        !ssd.test(NodeFS.realpathSync(config.repository)) ||
+        !ssd.test(NodeFS.realpathSync(config.worktreeRoot)) ||
         !NodeFS.statSync(config.vp).isFile() ||
         !NodeFS.statSync(NodePath.join(config.pnpmBin, "pnpm.cmd")).isFile() ||
         NodePath.resolve(config.releaseRoot).toLowerCase() !==
-          NodePath.resolve("A:/Runtime/T3CodeReleases").toLowerCase() ||
+          NodePath.resolve(pcPaths.releaseRoot).toLowerCase() ||
         NodePath.resolve(config.deployConfig) !==
           NodePath.resolve(config.releaseRoot, "deploy-config.json")
       )
@@ -592,6 +674,7 @@ export async function runNightly(configFile, io = {}) {
       pc ? upstreamCommit : base,
     );
     ownedTree = true;
+    createdBranch = dryRun ? branch : candidateBranch;
     const merge = run(
       "git",
       pc
@@ -885,12 +968,15 @@ export async function runNightly(configFile, io = {}) {
         if (!pc) worker(ledger.cleanupFailure);
       }
     }
+    // An unpublished PC candidate branch would block the same upstream commit next night.
+    if (pc && createdBranch && ledger.worktreeRemoved && !ledger.published) {
+      ledger.branchRemoved =
+        run("git", ["branch", "-D", createdBranch], config.repository, true).code === 0;
+      if (!ledger.branchRemoved)
+        ledger.cleanupFailure = "Could not remove the unpublished candidate branch";
+    }
     ledger.exitCode =
-      ["published", "deployed", "already-synced", "dry-run-passed", "observed"].includes(
-        ledger.result,
-      ) || ledger.result.startsWith("skipped-")
-        ? 0
-        : 1;
+      quietResults.includes(ledger.result) || (!pc && ledger.result.startsWith("skipped-")) ? 0 : 1;
     if (pc && ledger.cleanupFailure) ledger.exitCode = 1;
     if (ledger.exitCode !== 0 && !pc) {
       try {
@@ -900,9 +986,23 @@ export async function runNightly(configFile, io = {}) {
       }
     }
     ledger.finishedAt = new Date().toISOString();
-    NodeFS.writeFileSync(NodePath.join(artifact, "result.json"), JSON.stringify(ledger, null, 2));
+    Object.assign(ledger, describeNight(ledger));
+    const records = [
+      () =>
+        NodeFS.writeFileSync(
+          NodePath.join(artifact, "result.json"),
+          JSON.stringify(ledger, null, 2),
+        ),
+      () =>
+        NodeFS.appendFileSync(
+          NodePath.join(config.artifactRoot, "nightly-ledger.jsonl"),
+          JSON.stringify(ledger) + "\n",
+        ),
+      () => publishNight(ledger),
+    ];
     if (pc) {
       try {
+        records[0]();
         ledger.otisOutputId = await otisReceipt();
         ledger.otisReceiptRegistered = true;
       } catch (error) {
@@ -910,12 +1010,16 @@ export async function runNightly(configFile, io = {}) {
         ledger.otisReceiptFailure = error.message;
         ledger.exitCode = 1;
       }
-      NodeFS.writeFileSync(NodePath.join(artifact, "result.json"), JSON.stringify(ledger, null, 2));
     }
-    NodeFS.appendFileSync(
-      NodePath.join(config.artifactRoot, "nightly-ledger.jsonl"),
-      JSON.stringify(ledger) + "\n",
-    );
+    // Each record is written on its own so one unwritable disk cannot hide the night.
+    for (const record of records) {
+      try {
+        record();
+      } catch (error) {
+        ledger.exitCode = 1;
+        ledger.recordFailure = String(error);
+      }
+    }
     if (lock.listening)
       await new Promise((resolve, reject) =>
         lock.close((error) => (error ? reject(error) : resolve())),

@@ -63,6 +63,7 @@ $trigger = New-ScheduledTaskTrigger -Daily -At '03:45'
 $trigger.StartBoundary = (Get-Date).Date.AddDays(1).AddHours(3).AddMinutes(45).ToString("yyyy-MM-dd'T'HH:mm:ss")
 $logon = if ($S4U) { 'S4U' } else { 'Interactive' }
 $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType $logon -RunLevel Limited
-$options = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+# A night missed while the PC was off or asleep runs at the next chance instead of leaving no record.
+$options = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $options -Force | Out-Null
 Write-Output "Registered $name at 03:45 Central ($logon). Previous task XML: $backup"
