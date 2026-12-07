@@ -194,6 +194,26 @@ export async function fetchSessionState(): Promise<AuthSessionState> {
   });
 }
 
+export function watchBrowserSessionActivity(): () => void {
+  // limit-justified: Match the server's daily renewal step. An idle tab sends no request.
+  const checkInterval = 24 * 60 * 60 * 1000;
+  let nextCheckAt = Date.now() + checkInterval;
+  const check = () => {
+    const now = Date.now();
+    if (now < nextCheckAt) return;
+    nextCheckAt = now + checkInterval;
+    void fetchSessionState().catch(() => {
+      nextCheckAt = 0;
+    });
+  };
+  window.addEventListener("pointerdown", check, { capture: true, passive: true });
+  window.addEventListener("keydown", check, { capture: true, passive: true });
+  return () => {
+    window.removeEventListener("pointerdown", check, true);
+    window.removeEventListener("keydown", check, true);
+  };
+}
+
 function readHttpApiStatus(error: unknown): number | null {
   if (isEnvironmentHttpCommonError(error)) {
     return readEnvironmentHttpErrorStatus(error);

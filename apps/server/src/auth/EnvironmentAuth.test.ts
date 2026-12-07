@@ -6,6 +6,8 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
@@ -381,6 +383,110 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           "full-access",
         );
       }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect("renews a browser session used on day 29 and writes once per day", () =>
+      Effect.gen(function* () {
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TABLE browser_renewal_writes (expires_at TEXT)`;
+        yield* sql`CREATE TRIGGER count_browser_renewal AFTER UPDATE OF expires_at ON auth_sessions
+                    BEGIN INSERT INTO browser_renewal_writes VALUES (NEW.expires_at); END`;
+        const writes = sql<{ count: number }>`SELECT count(*) AS count FROM browser_renewal_writes`;
+        const grant = yield* auth.issuePairingCredential({
+          label: "Test phone",
+          scopes: ["orchestration:read"],
+        });
+        const browser = yield* auth.createBrowserSession(grant.credential, requestMetadata);
+        const request = makeCookieRequest(sessions.cookieName, browser.sessionToken);
+        const initial = yield* sessions.verify(browser.sessionToken);
+        const day = 24 * 60 * 60 * 1000;
+        const issuedAt = (yield* DateTime.now).epochMilliseconds;
+
+        yield* TestClock.adjust("29 days");
+        const busy = yield* Effect.all(
+          Array.from({ length: 8 }, () => auth.authenticateHttpRequest(request)),
+          { concurrency: "unbounded" },
+        );
+        expect(
+          busy.every((session) => session.expiresAt?.epochMilliseconds === issuedAt + 59 * day),
+        ).toBe(true);
+        yield* TestClock.adjust("23 hours");
+        yield* auth.authenticateHttpRequest(request);
+        expect((yield* writes)[0]?.count).toBe(1);
+        expect(
+          (yield* auth.listSessions()).find((entry) => entry.sessionId === initial.sessionId)
+            ?.lastConnectedAt,
+        ).toBeNull();
+        const verified = yield* sessions.verify(browser.sessionToken);
+        expect(verified.client).toEqual(initial.client);
+        expect(verified.subject).toBe(initial.subject);
+        expect(verified.scopes).toEqual(initial.scopes);
+
+        yield* TestClock.adjust("15 days");
+        yield* TestClock.adjust("1 hour");
+        const state = yield* auth.getSessionState(request);
+        expect(state.authenticated).toBe(true);
+        expect(state.expiresAt?.epochMilliseconds).toBe(issuedAt + 75 * day);
+        expect((yield* writes)[0]?.count).toBe(2);
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect(
+      "refuses idle and revoked browser sessions and keeps desktop and bearer deadlines",
+      () =>
+        Effect.gen(function* () {
+          const auth = yield* EnvironmentAuth.EnvironmentAuth;
+          const sessions = yield* SessionStore.SessionStore;
+          const idle = yield* sessions.issue();
+          const revoked = yield* sessions.issue();
+          const desktop = yield* sessions.issue({ subject: "desktop-bootstrap" });
+          const bearer = yield* sessions.issue({ method: "bearer-access-token" });
+          const state = (token: string) =>
+            auth.getSessionState(makeCookieRequest(sessions.cookieName, token));
+          yield* TestClock.adjust("10 days");
+          expect(yield* auth.revokeSession(revoked.sessionId)).toBe(true);
+          yield* TestClock.adjust("19 days");
+          expect((yield* state(revoked.token)).authenticated).toBe(false);
+          expect((yield* state(desktop.token)).expiresAt).toEqual(desktop.expiresAt);
+          expect(
+            (yield* auth.authenticateHttpRequest(makeBearerRequest(bearer.token))).expiresAt,
+          ).toEqual(bearer.expiresAt);
+          yield* TestClock.adjust("2 days");
+          expect((yield* state(idle.token)).authenticated).toBe(false);
+          expect((yield* state(revoked.token)).authenticated).toBe(false);
+          expect((yield* state(desktop.token)).authenticated).toBe(false);
+          expect((yield* state(bearer.token)).authenticated).toBe(false);
+        }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect.each(["cookie", "ticket"] as const)(
+      "renews a browser session at a %s WebSocket upgrade",
+      (credential) =>
+        Effect.gen(function* () {
+          const auth = yield* EnvironmentAuth.EnvironmentAuth;
+          const sessions = yield* SessionStore.SessionStore;
+          const issued = yield* sessions.issue();
+          const cookieRequest = makeCookieRequest(sessions.cookieName, issued.token);
+          const session = yield* auth.authenticateHttpRequest(cookieRequest);
+          yield* TestClock.adjust("1439 minutes");
+          const ticket = yield* auth.issueWebSocketTicket(session, { use: "rpc" });
+          yield* TestClock.adjust("1 minute");
+          const request = HttpServerRequest.fromWeb(
+            credential === "ticket"
+              ? new Request(
+                  `http://localhost/ws?wsTicket=${encodeURIComponent(Redacted.value(ticket.ticket))}`,
+                )
+              : new Request("http://localhost/ws", {
+                  headers: { cookie: `${sessions.cookieName}=${issued.token}` },
+                }),
+          );
+          const upgraded = yield* auth.authenticateWebSocketUpgrade(request, "rpc");
+          expect(upgraded.expiresAt?.epochMilliseconds).toBe(
+            issued.expiresAt.epochMilliseconds + 24 * 60 * 60 * 1000,
+          );
+        }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
     it.effect("renews a peer link's session while it is used, and no other MCP client's", () =>

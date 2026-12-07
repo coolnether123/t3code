@@ -7,6 +7,7 @@ import {
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -19,6 +20,7 @@ import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpRouter from "effect/http/HttpRouter";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -144,6 +146,7 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
             requestContext,
           );
           expect(ticketResponse.status).toBe(200);
+          expect(ticketResponse.headers.getSetCookie()).toHaveLength(0);
           expect(await ticketResponse.json()).toMatchObject({
             ticket: expect.any(String),
             expiresAt: expect.any(String),
@@ -200,6 +203,97 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
         }),
       ([environmentA, environmentB]) =>
         Effect.promise(() => Promise.all([environmentA.dispose(), environmentB.dispose()])),
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("refreshes browser cookies on session and WebSocket ticket responses", () =>
+  Effect.gen(function* () {
+    const clock = yield* Clock.Clock;
+    const random = yield* SecureRandom.SecureRandom;
+    const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
+      get: () => Effect.succeedNone,
+      set: () => Effect.void,
+      create: () => Effect.void,
+      getOrCreateRandom: () => Effect.die("Not used by these routes."),
+      remove: () => Effect.void,
+    });
+    const requestContext = Context.make(Clock.Clock, clock).pipe(
+      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
+      Context.add(SecureRandom.SecureRandom, random),
+    );
+    yield* Effect.acquireUseRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
+      (environmentA) =>
+        Effect.gen(function* () {
+          const cookie = yield* Effect.promise(async () => {
+            const pairing = await environmentA.handler(
+              postJson(
+                "/api/auth/pairing-token",
+                { scopes: ["orchestration:read"] },
+                {
+                  authorization: `Bearer ${DEV_TOKEN}`,
+                },
+              ),
+              requestContext,
+            );
+            expect(pairing.status).toBe(200);
+            const { credential } = (await pairing.json()) as { credential: string };
+            const signedIn = await environmentA.handler(
+              postJson(
+                "/api/auth/browser-session",
+                { credential },
+                { "x-forwarded-proto": "https" },
+              ),
+              requestContext,
+            );
+            expect(signedIn.status).toBe(200);
+            const [issued = ""] = signedIn.headers.getSetCookie();
+            return issued;
+          });
+          const headers = {
+            cookie: cookie.split(";", 1)[0]!,
+            "x-forwarded-proto": "https",
+          };
+          const expires = (header: string) => /;\s*Expires=([^;]+)/i.exec(header)?.[1] ?? "";
+          const attributes = (header: string) =>
+            header.split(";").filter((part) => !/^\s*Expires=/i.test(part));
+          const day = 24 * 60 * 60 * 1000;
+          const initialExpiry = Date.parse(expires(cookie));
+          yield* TestClock.adjust("29 days");
+          yield* Effect.promise(async () => {
+            for (const path of ["/api/auth/websocket-ticket", "/api/auth/websocket-ticket/rpc"]) {
+              const ticket = await environmentA.handler(
+                postJson(path, {}, headers),
+                requestContext,
+              );
+              expect(ticket.status).toBe(200);
+              const [refreshed] = ticket.headers.getSetCookie();
+              expect(refreshed === undefined ? NaN : Date.parse(expires(refreshed))).toBe(
+                initialExpiry + 29 * day,
+              );
+              expect(
+                refreshed !== undefined &&
+                  attributes(refreshed).join(";") === attributes(cookie).join(";"),
+              ).toBe(true);
+              expect(ticket.headers.get("cache-control")).toBe("no-store");
+            }
+          });
+          yield* TestClock.adjust("16 days");
+          yield* Effect.promise(async () => {
+            const state = await environmentA.handler(
+              new Request("http://127.0.0.1/api/auth/session", { headers }),
+              requestContext,
+            );
+            expect(state.status).toBe(200);
+            expect(await state.json()).toMatchObject({ authenticated: true });
+            const [refreshed] = state.headers.getSetCookie();
+            expect(refreshed === undefined ? NaN : Date.parse(expires(refreshed))).toBe(
+              initialExpiry + 45 * day,
+            );
+          });
+        }),
+      (environmentA) => Effect.promise(() => environmentA.dispose()),
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
