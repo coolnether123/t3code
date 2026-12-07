@@ -1,4 +1,7 @@
+import * as NodeConsole from "node:console";
+import * as NodeStream from "node:stream";
 import { describe, expect, it } from "@effect/vitest";
+import * as Console from "effect/Console";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
@@ -355,6 +358,14 @@ describe("agent authentication", () => {
           : reason("invalidThreadOrNonStringToken")
             ? json({ ...request, thread: "", token: null })
             : json(request);
+      const stderrChunks: Buffer[] = [];
+      const stderrStream = new NodeStream.Writable({
+        write(chunk: Buffer, _encoding, done) {
+          stderrChunks.push(chunk);
+          done();
+        },
+      });
+      const cliConsole = new NodeConsole.Console({ stdout: stderrStream, stderr: stderrStream });
       const files = FileSystem.layerNoop({
         readFileString: (path) =>
           Effect.succeed(
@@ -416,19 +427,17 @@ describe("agent authentication", () => {
             }),
           ),
         ),
+      ).pipe(
+        Effect.updateService(Console.Console, (console) => ({
+          ...console,
+          error: cliConsole.error,
+        })),
       );
+      const stderr = Buffer.concat(stderrChunks);
       expect(process.exitCode).toBe(row.exitCode);
-      const errors = yield* TestConsole.errorLines;
-      expect(errors).toHaveLength(1);
-      const stderr = errors.map(String).join("\n") + "\n";
-      expect(stderr.startsWith(row.stderrPrefix)).toBe(true);
-      expect(stderr).toBe(
-        row.stderr.replace(
-          "T3 could not vouch for this caller, so start a new turn in the thread.",
-          "T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.",
-        ),
-      );
-    }).pipe(Effect.provide(TestConsole.layer)),
+      expect(stderr.toString("utf8").startsWith(row.stderrPrefix)).toBe(true);
+      expect(stderr).toEqual(Buffer.from(row.stderr, "utf8"));
+    }),
   );
 
   it.effect.each([true, false])("reads the bridge status when supported (%s)", (supported) =>

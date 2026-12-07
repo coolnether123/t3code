@@ -20,79 +20,79 @@
       "name": "wrongThread",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "wrongEnvironment",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "tampered",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "wrongPrefix",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "missingCredential",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "unknownThread",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "archivedThread",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "expiredCredential",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "revokedCredential",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "serverRestart",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "runtimeMismatch",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "nonLoopbackPeer",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "invalidThreadOrNonStringToken",
       "exitCode": 1,
       "stderrPrefix": "Agent request rejected: ",
-      "stderr": "Agent request rejected: T3 could not vouch for this caller, so start a new turn in the thread.\n"
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
     },
     {
       "name": "unknownField",
