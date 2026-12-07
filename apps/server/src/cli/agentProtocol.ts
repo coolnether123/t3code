@@ -25,6 +25,8 @@ export const AGENT_TURN_LIMIT_SCHEMA = Schema.Int.check(
 export const AGENT_OFFSET_SCHEMA = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 1_000_000 }),
 );
+export const OTIS_CALLER_REFUSAL =
+  "T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.";
 const isAgentThreadId = Schema.is(ThreadId);
 const isAgentTurnLimit = Schema.is(AGENT_TURN_LIMIT_SCHEMA);
 const isAgentOffset = Schema.is(AGENT_OFFSET_SCHEMA);
@@ -177,7 +179,7 @@ export function decodeAgentRequest(json: string): AgentRequest {
     case "otis-caller": {
       allowRequestFields(object, ["kind", "thread", "token"]);
       if (!isAgentThreadId(object.thread) || typeof object.token !== "string") {
-        return reject("T3 could not vouch for this caller, so start a new turn in the thread.");
+        return reject(OTIS_CALLER_REFUSAL);
       }
       return { kind: "otis-caller", threadId: object.thread, token: Redacted.make(object.token) };
     }

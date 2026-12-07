@@ -1,6 +1,7 @@
 import {
   CommandId,
   type OrchestrationProjectShell,
+  OTIS_BRIDGE_OPERATOR_MESSAGE,
   PROJECT_TRACKED_FOLDERS_MAX,
   ProjectId,
   type Project,
@@ -56,11 +57,13 @@ import {
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 
 export interface ProjectCreateInput extends ProjectCreatePayload {
+  readonly source?: "agent";
   readonly commandId: CommandId;
   readonly projectId: ProjectId;
 }
 
 export interface ProjectUpdateInput extends ProjectUpdatePayload {
+  readonly source?: "agent";
   readonly expectedMissingWorkspaceRoot?: string;
   readonly commandId: CommandId;
   readonly projectId: ProjectId;
@@ -72,6 +75,7 @@ export interface ProjectUpdateInput extends ProjectUpdatePayload {
 export interface ProjectBootstrapInput extends ProjectCreateInput {}
 
 export interface ProjectDeleteInput {
+  readonly source?: "agent";
   readonly commandId: CommandId;
   readonly projectId: ProjectId;
   readonly force?: boolean;
@@ -587,7 +591,7 @@ export const make = Effect.gen(function* () {
     projectId: ProjectId,
     input: Pick<
       ProjectUpdateInput,
-      "scripts" | "defaultModelSelection" | "defaultThreadEnvMode" | "autoPull"
+      "scripts" | "defaultModelSelection" | "defaultThreadEnvMode" | "autoPull" | "source"
     >,
   ) =>
     input.scripts === undefined &&
@@ -612,9 +616,10 @@ export const make = Effect.gen(function* () {
             // A cleared project default inherits the machine's setting again.
             if (input.defaultModelSelection === null) delete entry.defaultModelSelection;
             if (input.defaultThreadEnvMode === null) delete entry.defaultThreadEnvMode;
-            return serverSettings.updateSettings({
-              projectSettingsOverrides: { [projectId]: entry },
-            });
+            return serverSettings.updateSettings(
+              { projectSettingsOverrides: { [projectId]: entry } },
+              input.source,
+            );
           }),
           Effect.asVoid,
           Effect.mapError(
@@ -658,6 +663,7 @@ export const make = Effect.gen(function* () {
         saveProjectSettings(input.projectId, {
           scripts: input.scripts,
           defaultModelSelection: input.defaultModelSelection,
+          ...(input.source === undefined ? {} : { source: input.source }),
         }),
       );
       yield* projectEnrichment.invalidate([workspaceRoot]);
@@ -867,14 +873,17 @@ export const make = Effect.gen(function* () {
   });
 
   // Best-effort cleanup releases disabled instances kept alive by overrides; crashes have no replay to revisit deletion.
-  const clearProjectSettingsOverrides = (projectId: ProjectId) =>
+  const clearProjectSettingsOverrides = (projectId: ProjectId, source?: "agent") =>
     serverSettings.getSettings.pipe(
       Effect.flatMap(({ projectSettingsOverrides }) =>
-        serverSettings.updateSettings({
-          projectSettingsOverrides: {
-            [projectId]: deletedProjectOverridePatch(projectSettingsOverrides[projectId]),
+        serverSettings.updateSettings(
+          {
+            projectSettingsOverrides: {
+              [projectId]: deletedProjectOverridePatch(projectSettingsOverrides[projectId]),
+            },
           },
-        }),
+          source,
+        ),
       ),
       Effect.asVoid,
       Effect.catchCause((cause) =>
@@ -896,11 +905,31 @@ export const make = Effect.gen(function* () {
 
       const isFirstDelete = existing.value.deletedAt === null;
       if (isFirstDelete) {
+        if (input.source === "agent") {
+          const current = yield* serverSettings.getSettings.pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectOperationError({
+                  operation: "dispatch-project-command",
+                  projectId,
+                  cause,
+                }),
+            ),
+          );
+          const bridge = current.otisCallerMcpServer;
+          const servers = current.projectSettingsOverrides[projectId]?.mcpServers;
+          if (bridge !== undefined && servers !== undefined && Object.hasOwn(servers, bridge)) {
+            return yield* new ProjectInvalidError({
+              projectId,
+              detail: OTIS_BRIDGE_OPERATOR_MESSAGE,
+            });
+          }
+        }
         yield* deleteChildThreads(input);
       }
       yield* commit({ type: "project.delete", commandId: input.commandId, projectId });
       if (isFirstDelete) {
-        yield* clearProjectSettingsOverrides(projectId);
+        yield* clearProjectSettingsOverrides(projectId, input.source);
       }
       yield* projectEnrichment.invalidate([existing.value.workspaceRoot]);
       return yield* readCommitted(projectId);

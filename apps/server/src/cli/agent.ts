@@ -38,6 +38,7 @@ import {
   AGENT_REQUEST_MAX_BYTES,
   AGENT_TURN_LIMIT_SCHEMA,
   AGENT_OFFSET_SCHEMA,
+  OTIS_CALLER_REFUSAL,
   AgentCliError,
   assertAgentActionConfirmed,
   agentCommandSchema,
@@ -195,20 +196,19 @@ export const executeAgentRequest = Effect.fn("executeAgentRequest")(function* (
           [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
         } as const;
         if (request.kind === "otis-caller") {
-          const refusal = "T3 could not vouch for this caller, so start a new turn in the thread.";
           const answer = yield* boundedHttp(
             client.orchestration.verifyOtisCaller({
               headers,
               payload: { thread: request.threadId, token: request.token },
             }),
-          ).pipe(Effect.mapError(() => new AgentCliError({ message: refusal })));
+          ).pipe(Effect.mapError(() => new AgentCliError({ message: OTIS_CALLER_REFUSAL })));
           if (
             answer.threadId !== request.threadId ||
             answer.environmentId !== target.environmentId ||
             answer.runtime.pid !== target.runtime.pid ||
             answer.runtime.startedAt !== target.runtime.startedAt
           ) {
-            return yield* fail(refusal);
+            return yield* fail(OTIS_CALLER_REFUSAL);
           }
           return answer;
         }

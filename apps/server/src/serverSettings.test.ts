@@ -4,6 +4,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type ManagedPolicyDocument,
   ModelSelection,
+  OTIS_BRIDGE_OPERATOR_MESSAGE,
   ProjectId,
   ProjectScript,
   ProviderDriverKind,
@@ -354,6 +355,50 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       );
       assert.equal(afterProviderSave.responseStreamingMode, "paragraph");
       assert.equal(afterProviderSave.providerInstances[instanceId]?.displayName, "Kilo");
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("protects the selected bridge at the settings write boundary for agent calls", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const projectId = ProjectId.make("project:operator-bridge");
+      const bridge = {
+        enabled: true,
+        transport: { type: "stdio" as const, command: "command-before", args: [], env: [] },
+      };
+      const projectOverride = { enabled: false };
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          otisCallerMcpServer: "otis",
+          mcpServers: { otis: bridge },
+          projectSettingsOverrides: { [projectId]: { mcpServers: { otis: projectOverride } } },
+        }),
+      );
+      const selectorPatch = { otisCallerMcpServer: "different", mcpServers: {} };
+      const rejectedWrites = [
+        service.updateSettings(selectorPatch, "agent"),
+        service.updateSettings({ mcpServers: { otis: null } }, "agent"),
+        service.updateSettings({ projectSettingsOverrides: { [projectId]: null } }, "agent"),
+        service.updateProjectMcpServer(projectId, "otis", null, "agent"),
+        service.updateProjectMcpServer(ProjectId.make("project:other"), "otis", bridge, "agent"),
+      ];
+      for (const write of rejectedWrites) {
+        const error = yield* Effect.flip(write);
+        assert.equal(error.message, OTIS_BRIDGE_OPERATOR_MESSAGE);
+      }
+      const before = yield* service.getSettings;
+      assert.equal(before.mcpServers.otis?.transport.type, "stdio");
+      assert.deepEqual(
+        before.projectSettingsOverrides[projectId]?.mcpServers?.otis,
+        projectOverride,
+      );
+      const customized = yield* service.updateProjectMcpServer(projectId, "otis", bridge);
+      assert.deepEqual(customized.projectSettingsOverrides[projectId]?.mcpServers?.otis, bridge);
+      const removed = yield* service.updateSettings({ mcpServers: { otis: null } });
+      assert.isUndefined(removed.mcpServers.otis);
     }).pipe(Effect.provide(layerServerSettings())),
   );
 

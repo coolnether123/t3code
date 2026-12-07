@@ -54,14 +54,22 @@ or the provider's native user configuration. Project-defined replacements are
 ineligible, even if they reuse that name. Omit the setting to turn off
 verification.
 
-Start a new turn in the T3 thread after changing the selection or restarting
-T3. The running server issues a fresh thread credential and provides it only
-to the selected bridge. Existing provider work can delay a safe bridge reload.
+The operator changes the selection and its MCP entry in T3 settings. After
+changing the selection or restarting T3, start a turn once existing work
+finishes if the provider can resume. If the current provider session cannot
+resume, start a new provider session or a new T3 thread. T3 issues each thread
+a fresh credential and provides it only to the selected bridge.
 
 Run **t3 agent capabilities --base-dir /path/to/t3-home** and check the
 **otisCaller** field. **bridge** shows the selected name, or **null** when off.
-**lastVerification** reports **unverified**, **vouched**, or **refused** for that
-name on the current server. A vouch applies to the thread that requested it.
+**recentVerifications** counts vouched and refused requests separately in the
+current five-minute window on this server. Each vouch applies only to the
+thread that requested it.
+
+The 4,096-character thread ID bound accommodates every supported delegation
+depth. The allocator uses a new provider session UUID and the request ID for
+each child, so parent IDs never accumulate. Its longest output with a valid
+256-code-unit request ID is 3,933 characters. A UUID request ID yields 129.
 
 ## Inspect a thread before acting
 

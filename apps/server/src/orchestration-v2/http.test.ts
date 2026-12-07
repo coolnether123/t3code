@@ -10,6 +10,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  CommandId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
@@ -62,6 +63,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as ServerRuntimeState from "../serverRuntimeState.ts";
+import wake from "../cli/otis-wake-contract-fixture.json" with { type: "json" };
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
@@ -181,6 +183,7 @@ const serveOrchestrationHttp = (
           ),
         ),
         OrchestrationEventStore.layer,
+        CommandReceiptStore.layer,
         ProjectStore.layer,
       ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
     );
@@ -252,7 +255,9 @@ const serveOrchestrationHttp = (
                 sessionId: AuthSessionId.make("test-session"),
                 subject: "test",
                 method: "bearer-access-token",
-                scopes: new Set<AuthEnvironmentScope>(allowed() ? ["orchestration:read"] : []),
+                scopes: new Set<AuthEnvironmentScope>(
+                  allowed() ? ["orchestration:read", "orchestration:operate"] : [],
+                ),
               }),
             ),
           ),
@@ -361,7 +366,10 @@ it.live(
       });
       expect((yield* attest(issued, "forwarded")).status).toBe(404);
       expect((yield* attest(issued, "no-peer")).status).toBe(404);
-      expect(yield* status).toEqual({ bridge: "otis", lastVerification: "unverified" });
+      expect(yield* status).toEqual({
+        bridge: "otis",
+        recentVerifications: { vouched: 0, refused: 0 },
+      });
       const response = yield* attest(issued);
       expect(response.status).toBe(200);
       expect(yield* Effect.promise(() => response.json())).toEqual({
@@ -371,11 +379,21 @@ it.live(
         providerInstanceId: thread.providerInstanceId,
         status: "vouched",
       });
-      expect(yield* status).toEqual({ bridge: "otis", lastVerification: "vouched" });
+      expect(yield* status).toEqual({
+        bridge: "otis",
+        recentVerifications: { vouched: 1, refused: 0 },
+      });
       allowed = false;
       expect((yield* attest(issued)).status).toBe(403);
       allowed = true;
-      expect((yield* attest(yield* issue(ThreadId.make("missing-thread")))).status).toBe(404);
+      const otherThread = ThreadId.make("other-thread");
+      const stale = yield* issue(otherThread);
+      yield* registry.revokeThread(otherThread);
+      expect((yield* attest(stale)).status).toBe(404);
+      expect(yield* status).toEqual({
+        bridge: "otis",
+        recentVerifications: { vouched: 1, refused: 1 },
+      });
       yield* eventSink.write({
         events: [
           {
@@ -388,8 +406,55 @@ it.live(
         ],
       });
       expect((yield* attest(issued)).status).toBe(404);
-      expect(yield* status).toEqual({ bridge: "otis", lastVerification: "refused" });
+      expect(yield* status).toEqual({
+        bridge: "otis",
+        recentVerifications: { vouched: 1, refused: 2 },
+      });
     }),
+);
+
+it.effect("returns only the receipt sequence for a replayed message dispatch", () =>
+  Effect.gen(function* () {
+    const { handler, services } = yield* serveOrchestrationHttp(() => true);
+    const receiptStore = Context.get(services, CommandReceiptStore.CommandReceiptStoreV2);
+    const commandId = CommandId.make(wake.dispatch.replayed.commandId);
+    const sequence = wake.dispatch.replayed.sequence;
+    yield* receiptStore.upsert({
+      commandId,
+      threadId: thread.id,
+      commandType: "message.dispatch",
+      acceptedAt: now,
+      resultSequence: sequence,
+      status: "accepted",
+      error: null,
+    });
+    const response = yield* Effect.promise(() =>
+      handler(
+        new Request("http://localhost/api/orchestration/dispatch", {
+          method: "POST",
+          headers: {
+            [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            type: "message.dispatch",
+            commandId,
+            messageId: wake.dispatch.replayed.target.messageId,
+            threadId: thread.id,
+            createdBy: "agent",
+            creationSource: "mcp",
+            text: "Completed the assigned task.",
+            attachments: [],
+            modelSelection: thread.modelSelection,
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        }),
+      ),
+    );
+    const answer = yield* Effect.promise(() => response.json());
+    expect(response.status, JSON.stringify(answer)).toBe(200);
+    expect(answer).toEqual({ sequence });
+  }),
 );
 
 it.effect("exports full history with size, scope, and missing-thread checks", () =>

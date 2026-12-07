@@ -27,6 +27,7 @@ import {
   handleAgentCliFailure,
 } from "./agent.ts";
 import contract from "./otis-caller-contract-fixture.json" with { type: "json" };
+import wake from "./otis-wake-contract-fixture.json" with { type: "json" };
 import {
   AgentCliError,
   agentCommandSchema,
@@ -107,6 +108,180 @@ const isAgentCliError = Schema.is(AgentCliError);
 const mockFetch = (
   handler: (url: string | Request | URL, options?: RequestInit) => Promise<Response>,
 ): typeof fetch => Object.assign(handler, { preconnect: () => {} });
+
+it.effect("produces the wake contract through the CLI request path", () =>
+  Effect.gen(function* () {
+    const previousExitCode = process.exitCode;
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        process.exitCode = previousExitCode;
+      }),
+    );
+    process.exitCode = 0;
+    const state = fakeAuth();
+    const threadId = wake.snapshot.thread.id;
+    const detail = {
+      snapshotSequence: 12,
+      historyCursor: null,
+      hasMoreHistory: false,
+      latestLocalTurnOrdinal: null,
+      projection: {
+        thread: {
+          id: threadId,
+          projectId: project.id,
+          title: "Scratch",
+          createdBy: "user",
+          creationSource: "web",
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          deletedAt: null,
+        },
+        runs: [],
+        attempts: [],
+        nodes: [],
+        subagents: [],
+        providerSessions: [],
+        providerThreads: [],
+        providerTurns: [],
+        runtimeRequests: [],
+        messages: [],
+        plans: [],
+        turnItems: [],
+        checkpointScopes: [],
+        checkpoints: [],
+        contextHandoffs: [],
+        contextTransfers: [],
+        visibleTurnItems: [],
+        updatedAt: now,
+      },
+    };
+    let scenario:
+      | "present"
+      | "absent"
+      | "accepted"
+      | "replayed"
+      | "rejected"
+      | "unknown"
+      | "refused" = "present";
+    const receivedCommands: unknown[] = [];
+    const run = (request: Parameters<typeof executeAgentRequest>[1]) =>
+      Effect.gen(function* () {
+        const target = yield* resolveAgentTarget("/sandbox");
+        return yield* executeAgentRequest(target, request, state.auth);
+      }).pipe(
+        Effect.provide(testLayer),
+        Effect.provideService(
+          FetchHttpClient.Fetch,
+          mockFetch(async (url, options) => {
+            const { pathname } = new URL(String(url));
+            if (pathname === "/.well-known/t3/environment") return Response.json(descriptor);
+            if (pathname === "/api/orchestration/shell") return Response.json(shell);
+            if (pathname === "/api/orchestration/agent/thread-snapshot" && scenario === "absent") {
+              return Response.json({
+                status: "thread-not-found",
+                threadId,
+                environmentId: descriptor.environmentId,
+                runtime: { pid: runtime.pid, startedAt: now },
+              });
+            }
+            if (
+              pathname === "/api/orchestration/agent/thread-snapshot" ||
+              pathname.endsWith("/bounded")
+            ) {
+              if (scenario === "refused") return new Response(null, { status: 401 });
+              return Response.json({
+                ...detail,
+                snapshotSequence: receivedCommands.length ? 13 : 12,
+              });
+            }
+            if (pathname.endsWith("/dispatch")) {
+              receivedCommands.push(await new Response(options?.body).json());
+              if (scenario === "rejected") {
+                return Response.json(
+                  new EnvironmentAuthInvalidError({
+                    code: "auth_invalid",
+                    reason: "invalid_credential",
+                    traceId: "trace-a",
+                  }),
+                  { status: 401 },
+                );
+              }
+              if (scenario === "unknown") throw new TypeError("Connection closed before receipt");
+              // The orchestration dispatch endpoint returns only sequence for both fresh and replayed receipts.
+              return Response.json({ sequence: 13 });
+            }
+            return new Response(null, { status: 404 });
+          }),
+        ),
+      );
+    const snapshotRequest = decodeAgentRequest(json({ kind: "snapshot", thread: threadId }));
+    const snapshot = JSON.parse(encodeAgentOutput(yield* run(snapshotRequest)));
+    const { id, modelSelection, archivedAt, deletedAt } = snapshot.thread;
+    expect({
+      environmentId: snapshot.environmentId,
+      runtime: snapshot.runtime,
+      thread: { id, modelSelection, archivedAt, deletedAt },
+      messages: snapshot.messages,
+    }).toEqual(wake.snapshot);
+    scenario = "absent";
+    expect(JSON.parse(encodeAgentOutput(yield* run(snapshotRequest)))).toEqual(wake.threadNotFound);
+    const {
+      environmentId,
+      runtime: capabilityRuntime,
+      commands,
+    } = JSON.parse(
+      encodeAgentOutput(yield* run({ kind: "capabilities", command: "message.dispatch" })),
+    );
+    expect({ environmentId, runtime: capabilityRuntime, commands }).toEqual(wake.capabilities);
+    const action = decodeAgentAction(
+      json({
+        environmentId: descriptor.environmentId,
+        runtime: { pid: runtime.pid, startedAt: now },
+        command: {
+          type: "message.dispatch",
+          commandId: "wake-a",
+          messageId: "wake-a",
+          threadId,
+          createdBy: "agent",
+          creationSource: "mcp",
+          text: "Completed the assigned task.",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        },
+      }),
+    );
+    for (const outcome of ["accepted", "replayed", "rejected", "unknown"] as const) {
+      scenario = outcome;
+      const { readback, ...receipt } = JSON.parse(
+        encodeAgentOutput(yield* run({ kind: "act", action })),
+      );
+      expect(receipt).toEqual(wake.dispatch[outcome]);
+      if (outcome === "accepted" || outcome === "replayed")
+        expect(readback.thread.id).toBe(threadId);
+      else expect(readback).toBeUndefined();
+    }
+    expect(receivedCommands[0]).toMatchObject({ commandId: action.command.commandId, threadId });
+    expect(receivedCommands[1]).toEqual(receivedCommands[0]);
+    scenario = "refused";
+    expect(yield* handleAgentCliFailure(run({ kind: "act", action }))).toBeUndefined();
+    expect(receivedCommands).toHaveLength(4);
+    expect(process.exitCode).toBe(wake.dispatch.refused.exitCode);
+    const errors = yield* TestConsole.errorLines;
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0]).startsWith(wake.dispatch.refused.stderrPrefix)).toBe(true);
+  }).pipe(Effect.provide(TestConsole.layer)),
+);
 
 describe("agent authentication", () => {
   it.effect.each(contract.threadIds)("relays the $kind contract thread ID exactly", (entry) =>
@@ -247,14 +422,19 @@ describe("agent authentication", () => {
       expect(errors).toHaveLength(1);
       const stderr = errors.map(String).join("\n") + "\n";
       expect(stderr.startsWith(row.stderrPrefix)).toBe(true);
-      expect(stderr).toBe(row.stderr);
+      expect(stderr).toBe(
+        row.stderr.replace(
+          "T3 could not vouch for this caller, so start a new turn in the thread.",
+          "T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.",
+        ),
+      );
     }).pipe(Effect.provide(TestConsole.layer)),
   );
 
   it.effect.each([true, false])("reads the bridge status when supported (%s)", (supported) =>
     Effect.gen(function* () {
       const state = fakeAuth();
-      const status = { bridge: "otis", lastVerification: "refused" };
+      const status = { bridge: "otis", recentVerifications: { vouched: 2, refused: 1 } };
       const result = yield* Effect.gen(function* () {
         const target = yield* resolveAgentTarget("/sandbox");
         return yield* executeAgentRequest(target, { kind: "capabilities" }, state.auth);

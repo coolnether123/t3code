@@ -2180,6 +2180,7 @@ export const ServerSettingsOperation = Schema.Literals([
   "write-file",
   "prepare-directory",
   "write-managed-setting",
+  "write-operator-setting",
   "use-disallowed-provider",
 ]);
 export type ServerSettingsOperation = typeof ServerSettingsOperation.Type;
@@ -2187,6 +2188,9 @@ export type ServerSettingsOperation = typeof ServerSettingsOperation.Type;
 /** Why a provider the administrator's policy leaves out cannot be used. */
 export const disallowedProviderMessage = (organization: string | undefined, label: string) =>
   `${organization === undefined ? "Your organization" : `${organization}'s`} policy does not allow the ${label} provider.`;
+
+export const OTIS_BRIDGE_OPERATOR_MESSAGE =
+  "The operator changes otisCallerMcpServer and its MCP entry in T3 settings.";
 
 export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>()(
   "ServerSettingsError",
@@ -2207,6 +2211,7 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
     if (this.operation === "write-managed-setting") {
       return `${this.managedSetting ?? "This setting"} is managed by ${this.managedBy ?? "your organization"} and cannot be changed.`;
     }
+    if (this.operation === "write-operator-setting") return OTIS_BRIDGE_OPERATOR_MESSAGE;
     if (this.operation === "use-disallowed-provider") {
       return disallowedProviderMessage(
         this.managedBy,

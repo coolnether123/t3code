@@ -884,7 +884,7 @@ const EnvironmentOrchestrationThreadHistoryErrors = [
 
 const OtisCallerStatus = Schema.Struct({
   bridge: Schema.NullOr(Schema.String),
-  lastVerification: Schema.Literals(["unverified", "vouched", "refused"]),
+  recentVerifications: Schema.Struct({ vouched: Schema.Int, refused: Schema.Int }),
 });
 
 class EnvironmentOrchestrationHttpApi extends HttpApiGroup.make("orchestration")

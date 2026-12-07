@@ -108,13 +108,17 @@ export const layer = HttpApiBuilder.group(
           Effect.map((current) => current.otisCallerMcpServer ?? null),
           Effect.orElseSucceed(() => null),
         );
-    const lastOtisVerification = yield* Ref.make<
+    const otisVerificationWindow = yield* Ref.make<
       | {
           readonly bridge: string;
-          readonly state: "vouched" | "refused";
+          readonly windowStart: number;
+          readonly vouched: number;
+          readonly refused: number;
         }
       | undefined
     >(undefined);
+    const verificationTime = DateTime.now.pipe(Effect.map(DateTime.toEpochMillis));
+    const verificationWindowMs = 300_000;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
@@ -272,8 +276,13 @@ export const layer = HttpApiBuilder.group(
           if (!isDirectLoopbackRequest(args.request))
             return yield* failEnvironmentNotFound("otis_caller_not_vouched");
           const bridge = yield* selectedOtisBridge;
-          const last = yield* Ref.get(lastOtisVerification);
-          return { bridge, lastVerification: last?.bridge === bridge ? last.state : "unverified" };
+          const now = yield* verificationTime;
+          const current = yield* Ref.get(otisVerificationWindow);
+          const counts =
+            current?.bridge === bridge && now - current.windowStart < verificationWindowMs
+              ? { vouched: current.vouched, refused: current.refused }
+              : { vouched: 0, refused: 0 };
+          return { bridge, recentVerifications: counts };
         }),
       )
       .handle(
@@ -285,7 +294,20 @@ export const layer = HttpApiBuilder.group(
           if (!isDirectLoopbackRequest(args.request)) return yield* notVouched;
           const bridge = yield* selectedOtisBridge;
           const mark = (state: "vouched" | "refused") =>
-            bridge === null ? Effect.void : Ref.set(lastOtisVerification, { bridge, state });
+            bridge === null
+              ? Effect.void
+              : verificationTime.pipe(
+                  Effect.flatMap((now) =>
+                    Ref.update(otisVerificationWindow, (current) => {
+                      const counts =
+                        current?.bridge === bridge &&
+                        now - current.windowStart < verificationWindowMs
+                          ? current
+                          : { bridge, windowStart: now, vouched: 0, refused: 0 };
+                      return { ...counts, [state]: counts[state] + 1 };
+                    }),
+                  ),
+                );
           const refuse = mark("refused").pipe(Effect.andThen(notVouched));
           const { thread: threadId, token } = args.payload;
           const caller = yield* mcpSessions.verifyOtisCaller(threadId, token);

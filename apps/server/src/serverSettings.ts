@@ -25,6 +25,7 @@ import {
   type SecretReference,
   withIdleCompaction,
 } from "@t3tools/contracts";
+import * as NodeUtil from "node:util";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -302,6 +303,38 @@ function setProjectMcpServer(
   };
 }
 
+function protectOtisBridgeWrite(
+  current: ServerSettings,
+  next: ServerSettings,
+  settingsPath: string,
+  name?: McpServerName,
+) {
+  const bridge = current.otisCallerMcpServer;
+  if (
+    next.otisCallerMcpServer !== bridge ||
+    (bridge !== undefined &&
+      (name === bridge ||
+        !NodeUtil.isDeepStrictEqual(current.mcpServers[bridge], next.mcpServers[bridge]) ||
+        [
+          ...new Set([
+            ...Object.keys(current.projectSettingsOverrides),
+            ...Object.keys(next.projectSettingsOverrides),
+          ]),
+        ].some((id) => {
+          const projectId = ProjectId.make(id);
+          return !NodeUtil.isDeepStrictEqual(
+            current.projectSettingsOverrides[projectId]?.mcpServers?.[bridge],
+            next.projectSettingsOverrides[projectId]?.mcpServers?.[bridge],
+          );
+        })))
+  ) {
+    return Effect.fail(
+      new ServerSettingsError({ settingsPath, operation: "write-operator-setting" }),
+    );
+  }
+  return Effect.succeed(next);
+}
+
 const secretProviderConfigGuards = new Map(
   secretProviderDefinitions.definitions.map((definition) => [
     definition.kind as string,
@@ -370,6 +403,7 @@ export class ServerSettingsService extends Context.Service<
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
+      source?: "agent",
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateProviderInstance: (
@@ -382,6 +416,7 @@ export class ServerSettingsService extends Context.Service<
       projectId: ProjectId,
       name: McpServerName,
       server: McpServerProjectOverride | null,
+      source?: "agent",
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly withSettingsSnapshot: <A, E, R>(
@@ -437,10 +472,13 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
-    updateSettings: (patch) =>
-      updateTestSettings((currentSettings) =>
-        Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
-      ),
+    updateSettings: (patch, source) =>
+      updateTestSettings((current) => {
+        const next = applyServerSettingsPatch(current, patch);
+        return source === "agent"
+          ? protectOtisBridgeWrite(current, next, "test settings")
+          : Effect.succeed(next);
+      }),
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
         Effect.gen(function* () {
@@ -449,10 +487,13 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
           return applyProviderInstanceMutation(patched, mutation);
         }),
       ),
-    updateProjectMcpServer: (projectId, name, server) =>
-      updateTestSettings((currentSettings) =>
-        Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
-      ),
+    updateProjectMcpServer: (projectId, name, server, source) =>
+      updateTestSettings((current) => {
+        const next = setProjectMcpServer(current, projectId, name, server);
+        return source === "agent"
+          ? protectOtisBridgeWrite(current, next, "test settings", name)
+          : Effect.succeed(next);
+      }),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
     streamChanges: Stream.empty,
@@ -1736,11 +1777,14 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
-    updateSettings: (patch) =>
+    updateSettings: (patch, source) =>
       updateAndPersistSettings(patch, (current) =>
-        ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.as(applyServerSettingsPatch(current, patch)),
-        ),
+        Effect.gen(function* () {
+          const next = applyServerSettingsPatch(current, patch);
+          if (source === "agent") yield* protectOtisBridgeWrite(current, next, settingsPath);
+          yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
+          return next;
+        }),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateAndPersistSettings(patch, (current) =>
@@ -1751,10 +1795,13 @@ const make = Effect.gen(function* () {
           return applyProviderInstanceMutation(patched, mutation);
         }),
       ),
-    updateProjectMcpServer: (projectId, name, server) =>
-      updateAndPersistSettings({}, (current) =>
-        Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
-      ),
+    updateProjectMcpServer: (projectId, name, server, source) =>
+      updateAndPersistSettings({}, (current) => {
+        const next = setProjectMcpServer(current, projectId, name, server);
+        return source === "agent"
+          ? protectOtisBridgeWrite(current, next, settingsPath, name)
+          : Effect.succeed(next);
+      }),
     withSettingsSnapshot,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);

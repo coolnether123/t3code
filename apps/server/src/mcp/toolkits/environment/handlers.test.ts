@@ -3,6 +3,7 @@ import {
   CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  OTIS_BRIDGE_OPERATOR_MESSAGE,
   type Project,
   ProjectId,
   ProviderInstanceId,
@@ -169,6 +170,41 @@ it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it
     ),
   );
 });
+
+it.effect("t3_mcp_server_update refuses to replace, remove, or shadow the selected bridge", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const replacement = { command: "replacement-mcp" };
+    for (const input of [
+      { server: replacement },
+      { server: null },
+      { projectId, server: replacement },
+      { projectId, server: { enabled: false } },
+      { projectId, server: null },
+    ]) {
+      const result = yield* toolkit
+        .handle("t3_mcp_server_update", { name: "otis", ...input })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      expect(result.at(-1)?.result).toMatchObject({
+        code: "capability_denied",
+        message: OTIS_BRIDGE_OPERATOR_MESSAGE,
+      });
+    }
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          layerEnvironment({
+            getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            settings: { ...DEFAULT_SERVER_SETTINGS, otisCallerMcpServer: "otis" },
+            updateSettings: () => Effect.succeed(DEFAULT_SERVER_SETTINGS),
+            updateProjectMcpServer: () => Effect.succeed(DEFAULT_SERVER_SETTINGS),
+          }),
+        ),
+      ),
+    ),
+  ),
+);
 
 it.effect("t3_mcp_server_update refuses to keep a secret across a change of transport", () =>
   Effect.gen(function* () {
