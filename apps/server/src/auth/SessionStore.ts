@@ -489,8 +489,13 @@ export class SessionStore extends Context.Service<
 >()("t3/auth/SessionStore") {}
 
 const SIGNING_SECRET_NAME = "server-signing-key";
-const DEFAULT_SESSION_TTL = Duration.days(30);
+export const BROWSER_SESSION_TTL = Duration.days(30);
 const DEFAULT_WEBSOCKET_TOKEN_TTL = Duration.minutes(5);
+
+export const isSlidingBrowserSession = (session: {
+  readonly method: ServerAuthSessionMethod;
+  readonly subject: string;
+}) => session.method === "browser-session-cookie" && session.subject !== "desktop-bootstrap";
 
 const SessionClaims = Schema.Struct({
   v: Schema.Literals([1, 2]),
@@ -733,7 +738,7 @@ const make = Effect.gen(function* () {
       );
       const issuedAt = yield* DateTime.now;
       const expiresAt = DateTime.add(issuedAt, {
-        milliseconds: Duration.toMillis(input?.ttl ?? DEFAULT_SESSION_TTL),
+        milliseconds: Duration.toMillis(input?.ttl ?? BROWSER_SESSION_TTL),
       });
       const sessionExpiresAt = input?.renewalWindow
         ? DateTime.add(issuedAt, { milliseconds: Duration.toMillis(input.renewalWindow) })
@@ -882,9 +887,9 @@ const make = Effect.gen(function* () {
           expirationClaim: claims.exp,
         });
       }
-      // A peer link's session renews while it is used and its token is never
-      // reissued, so the session row holds its deadline, not the token.
-      const rowHoldsDeadline = claims.plk === 1;
+      // Browser cookies and peer links keep their original signed credential when they renew.
+      const rowHoldsDeadline =
+        claims.plk === 1 || isSlidingBrowserSession({ method: claims.method, subject: claims.sub });
       if (!rowHoldsDeadline && claims.exp <= observedAt.epochMilliseconds) {
         return yield* new SessionTokenExpiredError({
           sessionId: claims.sid,

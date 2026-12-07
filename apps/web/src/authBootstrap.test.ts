@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { installEnvironmentHttpTest } from "../test/environmentHttpTest";
 import { __setPrimaryHttpRunnerForTests } from "./lib/runtime";
 
-type TestWindow = {
+type TestWindow = EventTarget & {
   location: URL;
   history: {
     state: unknown;
@@ -58,18 +58,18 @@ const browserSession = (scopes: AuthBrowserSessionResult["scopes"]): AuthBrowser
 });
 
 function installTestBrowser(url: string) {
-  const testWindow: TestWindow = {
+  const testWindow: TestWindow = Object.assign(new EventTarget(), {
     location: new URL(url),
     history: {
       state: null,
-      replaceState: (data, _unused, nextUrl) => {
+      replaceState: (data: unknown, _unused: string, nextUrl?: string) => {
         testWindow.history.state = data;
         if (nextUrl !== undefined) {
           testWindow.location = new URL(nextUrl, testWindow.location.href);
         }
       },
     },
-  };
+  });
 
   vi.stubGlobal("window", testWindow);
   vi.stubGlobal("document", { title: "T3 Code" });
@@ -133,6 +133,31 @@ describe("resolveInitialServerAuthGateState", () => {
     vi.unstubAllEnvs();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("checks the browser session on activity in an open tab, at most once a day", async () => {
+    const checked = createSignal();
+    const session = vi.fn(() => {
+      checked.resolve();
+      return authenticatedSession(LOOPBACK_AUTH);
+    });
+    await installAuthApi({ session });
+    const { watchBrowserSessionActivity } = await import("./environments/primary/auth");
+    const day = 24 * 60 * 60 * 1000;
+    const now = vi.spyOn(Date, "now").mockReturnValue(0);
+    const stop = watchBrowserSessionActivity();
+    try {
+      window.dispatchEvent(new Event("keydown"));
+      expect(session).not.toHaveBeenCalled();
+      now.mockReturnValue(day);
+      expect(session).not.toHaveBeenCalled();
+      window.dispatchEvent(new Event("pointerdown"));
+      window.dispatchEvent(new Event("keydown"));
+      await checked.promise;
+      expect(session).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
   });
 
   it("reuses an in-flight silent bootstrap attempt", async () => {

@@ -220,7 +220,7 @@ const sessionCookieOptions = (request: HttpServerRequest.HttpServerRequest) => (
   secure: Option.exists(requestUrl(request), (url) => url.protocol === "https:"),
 });
 
-const appendSessionCookie = (
+const makeSessionCookie = (
   request: HttpServerRequest.HttpServerRequest,
   cookieName: string,
   token: string,
@@ -231,14 +231,34 @@ const appendSessionCookie = (
       ...sessionCookieOptions(request),
       expires: DateTime.toDate(expiresAt),
     }),
-  ).pipe(
-    Effect.catch(() => failEnvironmentInternal("browser_session_cookie_failed")),
+  ).pipe(Effect.catch(() => failEnvironmentInternal("browser_session_cookie_failed")));
+
+const appendSessionCookie = (...args: Parameters<typeof makeSessionCookie>) =>
+  makeSessionCookie(...args).pipe(
     Effect.flatMap((cookies) =>
       HttpEffect.appendPreResponseHandler((_request, response) =>
         Effect.succeed(HttpServerResponse.mergeCookies(response, cookies)),
       ),
     ),
   );
+
+const refreshSessionCookie = Effect.fnUntraced(function* (
+  sessions: SessionStore.SessionStore["Service"],
+  method: EnvironmentAuth.AuthenticatedSession["method"] | undefined,
+  expiresAt: DateTime.DateTime | undefined,
+) {
+  if (method !== "browser-session-cookie" || expiresAt === undefined) return;
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const credential = EnvironmentAuth.selectRequestCredential(
+    request,
+    sessions.cookieName,
+    sessions.legacyCookieName,
+  );
+  if (credential?.source !== "cookie" && credential?.source !== "legacy-cookie") return;
+  // Another request may have renewed the row first, including a WebSocket upgrade.
+  yield* appendSessionCookie(request, sessions.cookieName, credential.token, expiresAt);
+  yield* appendCredentialResponseHeaders;
+});
 
 export const requireEnvironmentScope = Effect.fn("environment.auth.requireScope")(function* (
   scope: AuthEnvironmentScope,
@@ -254,6 +274,7 @@ export const layerAuthenticatedAuth = Layer.effect(
   EnvironmentAuthenticatedAuth,
   Effect.gen(function* () {
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+    const sessions = yield* SessionStore.SessionStore;
     return (httpEffect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
@@ -270,6 +291,9 @@ export const layerAuthenticatedAuth = Layer.effect(
           ),
         );
         const endTime = yield* Clock.currentTimeNanos;
+        if (SessionStore.isSlidingBrowserSession(session)) {
+          yield* refreshSessionCookie(sessions, session.method, session.expiresAt);
+        }
         const handler = httpEffect.pipe(
           Effect.provideService(EnvironmentAuthenticatedPrincipal, {
             ...session,
@@ -298,24 +322,8 @@ export const layer = HttpApiBuilder.group(
             yield* annotateEnvironmentRequest(args.endpoint.name);
             const request = yield* HttpServerRequest.HttpServerRequest;
             const result = yield* serverAuth.getSessionState(request);
-            const credential = EnvironmentAuth.selectRequestCredential(
-              request,
-              sessions.cookieName,
-              sessions.legacyCookieName,
-            );
-            if (
-              credential?.source === "legacy-cookie" &&
-              result.authenticated &&
-              result.sessionMethod === "browser-session-cookie" &&
-              result.expiresAt
-            ) {
-              yield* appendSessionCookie(
-                request,
-                sessions.cookieName,
-                credential.token,
-                result.expiresAt,
-              );
-              yield* appendCredentialResponseHeaders;
+            if (result.authenticated) {
+              yield* refreshSessionCookie(sessions, result.sessionMethod, result.expiresAt);
             }
             return result;
           },
@@ -344,12 +352,12 @@ export const layer = HttpApiBuilder.group(
                 : undefined,
             );
             const cookieName = result.cookieName ?? sessions.cookieName;
-            const selectedCookie = yield* Effect.fromResult(
-              Cookies.set(Cookies.empty, cookieName, result.sessionToken, {
-                ...sessionCookieOptions(request),
-                expires: DateTime.toDate(result.response.expiresAt),
-              }),
-            ).pipe(Effect.catch(() => failEnvironmentInternal("browser_session_cookie_failed")));
+            const selectedCookie = yield* makeSessionCookie(
+              request,
+              cookieName,
+              result.sessionToken,
+              result.response.expiresAt,
+            );
             const sessionCookies = result.expireNormalCookie
               ? yield* Effect.fromResult(
                   Cookies.expireCookie(
