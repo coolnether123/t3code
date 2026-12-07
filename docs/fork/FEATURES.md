@@ -57,3 +57,5 @@ The sidebar keeps the fork's separate Codex and repeated-input destinations.
 The generic upstream model formatter replaces the older Codex-specific formatter
 and retains the expected Codex catalog labels. The nightly's locale-aware usage
 formatting stays in place alongside the fork's reset ledger and quota costs.
+
+Provider limits refresh again after access is granted. A manual refresh during an automatic check queues one fresh provider read. Further taps share that read. Quota history sampling stays in the Antigravity driver.

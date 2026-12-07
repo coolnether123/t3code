@@ -44,7 +44,11 @@ import {
   isCommandMissingCause,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
-import { resolveUsageLimitsAfterProbe } from "@t3tools/provider-core/server/usageLimits";
+import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
+import {
+  resolveUsageLimitsAfterProbe,
+  withUsageAccess,
+} from "@t3tools/provider-core/server/usageLimits";
 
 import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
 
@@ -218,6 +222,8 @@ interface AntigravityProviderOptions {
   >;
   readonly supportsTextGeneration: Effect.Effect<boolean>;
   readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
+  /** Whether the user lets `probeUsage` read the sign-in. Absent means not allowed. */
+  readonly usageAccess?: Effect.Effect<boolean>;
   readonly clearUsage?: Effect.Effect<void>;
   readonly quotaSampling?: {
     readonly interval: Effect.Effect<Duration.Duration>;
@@ -332,13 +338,20 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   );
 
   // The quota read can take 30 seconds, so it never blocks readiness or a session start.
-  // One read runs at a time; sign-in and sign-out interrupt it so a stale account never lands.
-  const usageRead = yield* FiberHandle.make<void, never>();
+  // One read at a time; sign-in, sign-out and revoked access interrupt it, so no stale read lands.
+  const usageRead = yield* FiberHandle.make();
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
+  const applyUsageLimits = yield* Deferred.make<ManagedServerProvider["applyUsageLimits"]>();
   const scope = yield* Effect.scope;
+  // API-key and Agent Platform sign-ins have no quota: the probe reports them unsupported
+  // without reading a sign-in, so they never ask for access.
+  const usageAccess = usesCredentials
+    ? Effect.succeed(true)
+    : (options.usageAccess ?? Effect.succeed(false));
   let lastUsageReadAt: number | undefined;
   const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* (throttled = false) {
     if (!options.probeUsage || (yield* PublishingUsage)) return;
+    if (!(yield* usageAccess)) return yield* denyUsage;
     const now = yield* Clock.currentTimeMillis;
     if (
       throttled &&
@@ -353,7 +366,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     lastUsageReadAt = now;
     yield* FiberHandle.run(
       usageRead,
-      options.probeUsage.pipe(
+      withUsageAccess(usageAccess, options.probeUsage).pipe(
         Effect.flatMap((reading) => {
           if (
             !throttled ||
@@ -365,7 +378,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           const probe = options.probeUsage;
           return Effect.sleep("30 seconds").pipe(
             Effect.andThen(options.quotaSampling.allowed),
-            Effect.flatMap((allowed) => (allowed ? probe : Effect.succeed(reading))),
+            Effect.flatMap((allowed) =>
+              allowed ? withUsageAccess(usageAccess, probe) : Effect.succeed(reading),
+            ),
           );
         }),
         Effect.flatMap((probed) =>
@@ -399,6 +414,19 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     lastUsageReadAt = undefined;
     yield* FiberHandle.clear(usageRead);
     if (options.clearUsage) yield* options.clearUsage;
+  });
+  // Publishes directly: the health check that publishes a read can hang for 90 seconds or fail.
+  // Also resets the throttle, so a new grant reads at once.
+  const denyUsage = Effect.gen(function* () {
+    yield* resetUsage;
+    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const denied = { checkedAt, windows: [], needsUsageAccess: true } as const;
+    const changed = yield* SubscriptionRef.modify(metadata, (state) =>
+      state.draft.usageLimits?.needsUsageAccess
+        ? ([false, state] as const)
+        : ([true, { ...state, draft: { ...state.draft, usageLimits: denied } }] as const),
+    );
+    if (changed) yield* (yield* Deferred.await(applyUsageLimits))(denied);
   });
 
   const checkProvider = Effect.fn("checkAntigravityProvider")(function* () {
@@ -511,6 +539,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       ),
   });
   yield* Deferred.succeed(republish, managed.refresh);
+  yield* Deferred.succeed(applyUsageLimits, managed.applyUsageLimits);
 
   const sampling = options.quotaSampling;
   if (settings.enabled && sampling) {
@@ -727,14 +756,17 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     snapshot: {
       ...managed,
       getSnapshot,
-      refreshUsage: Effect.gen(function* () {
-        const current = yield* getSnapshot;
-        if (!current.enabled || !current.installed || current.auth.status === "unauthenticated")
-          return;
-        yield* refreshUsage();
-        yield* FiberHandle.awaitEmpty(usageRead);
-      }),
-    },
+      // A revoked grant clears limits without a health check, which can hang. Each read launches
+      // agy, so only a user's refresh skips the interval, and it joins a read already running.
+      refreshUsage: ({ fresh = false } = {}) =>
+        usageAccess.pipe(
+          Effect.flatMap((allowed) => {
+            if (!allowed && options.probeUsage && settings.enabled) return denyUsage;
+            if (fresh) lastUsageReadAt = undefined;
+            return managed.refreshUsage?.() ?? Effect.void;
+          }),
+        ),
+    } satisfies ManagedServerProvider,
     onSessionStarted,
     onConfigOptionsUpdated,
     onAvailableCommands,

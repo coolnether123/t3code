@@ -1,3 +1,4 @@
+import { ReadAloudSettings } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -126,6 +127,7 @@ const ThreadProject = Schema.Struct({
 const isThreadProject = Schema.is(ThreadProject);
 
 export interface Preferences {
+  readonly readAloud?: ReadAloudSettings;
   readonly navigationTabOrder?: readonly string[];
   readonly agentInterface?: boolean;
   readonly hiddenNavigationTabs?: readonly string[];
@@ -232,11 +234,13 @@ export class MobilePreferencesStore extends Context.Service<
   }
 >()("@t3tools/mobile/persistence/mobile-preferences/MobilePreferencesStore") {}
 
+const isReadAloudSettings = Schema.is(ReadAloudSettings);
 const isToolCallVisibility = Schema.is(ToolCallVisibility);
 const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
 
 function sanitizePreferences(parsed: Preferences): Preferences {
   const preferences: {
+    readAloud?: ReadAloudSettings;
     navigationTabOrder?: readonly string[];
     agentInterface?: boolean;
     hiddenNavigationTabs?: readonly string[];
@@ -294,6 +298,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
 
   if (typeof parsed.agentInterface === "boolean")
     preferences.agentInterface = parsed.agentInterface;
+  if (isReadAloudSettings(parsed.readAloud)) preferences.readAloud = parsed.readAloud;
+
   if (Array.isArray(parsed.hiddenNavigationTabs)) {
     preferences.hiddenNavigationTabs = parsed.hiddenNavigationTabs.filter(
       (tab): tab is string => typeof tab === "string",

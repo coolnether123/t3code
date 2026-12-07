@@ -49,18 +49,29 @@ describe("usage limit refresh", () => {
     expect(refresh).toHaveBeenCalledTimes(2);
   });
 
-  it("coalesces an automatic refresh with a pending manual refresh", async () => {
-    const result = Promise.withResolvers<string>();
-    const refresh = vi.fn(() => result.promise);
+  it("queues one fresh read for manual taps during an automatic read", async () => {
+    const first = Promise.withResolvers<string>();
+    const second = Promise.withResolvers<string>();
+    const secondStarted = Promise.withResolvers<void>();
+    const refresh = vi
+      .fn(() => {
+        secondStarted.resolve();
+        return second.promise;
+      })
+      .mockImplementationOnce(() => first.promise);
     const environmentId = EnvironmentId.make("limit-pending");
     const automatic = refreshUsageLimits(environmentId, refresh, true);
-    await Promise.resolve();
-    expect(await refreshUsageLimits(environmentId, refresh, true)).toBeUndefined();
     const manual = refreshUsageLimits(environmentId, refresh);
-    result.resolve("updated");
-    expect(await automatic).toBe("updated");
-    expect(await manual).toBe("updated");
+    const queuedTap = refreshUsageLimits(environmentId, refresh);
+    expect(await refreshUsageLimits(environmentId, refresh, true)).toBeUndefined();
     expect(refresh).toHaveBeenCalledTimes(1);
+    first.resolve("automatic");
+    expect(await automatic).toBe("automatic");
+    await secondStarted.promise;
+    const runningTap = refreshUsageLimits(environmentId, refresh);
+    second.resolve("fresh");
+    expect(await Promise.all([manual, queuedTap, runningTap])).toEqual(["fresh", "fresh", "fresh"]);
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -169,17 +180,21 @@ describe("manual usage refresh", () => {
 });
 
 describe("limits refresh cooldown", () => {
-  it("shares an in-flight check and skips duplicate automatic refreshes", async () => {
+  it("runs a manual refresh after an automatic one and shares it with later refreshes", async () => {
     const id = EnvironmentId.make("limits-in-flight");
     const oldCheck = Promise.withResolvers<string>();
     const first = refreshUsageLimits(id, () => oldCheck.promise, true);
     const newCheck = vi.fn(async () => "new limits");
     const manual = refreshUsageLimits(id, newCheck);
+    const otherManual = vi.fn(async () => "other limits");
+    const joined = refreshUsageLimits(id, otherManual);
     expect(await refreshUsageLimits(id, newCheck, true)).toBeUndefined();
     expect(newCheck).not.toHaveBeenCalled();
     oldCheck.resolve("old limits");
     expect(await first).toBe("old limits");
-    expect(await manual).toBe("old limits");
-    expect(newCheck).not.toHaveBeenCalled();
+    expect(await manual).toBe("new limits");
+    expect(await joined).toBe("new limits");
+    expect(newCheck).toHaveBeenCalledTimes(1);
+    expect(otherManual).not.toHaveBeenCalled();
   });
 });

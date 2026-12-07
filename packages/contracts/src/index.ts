@@ -86,3 +86,5 @@ export * from "./otisUsage.ts";
 export * from "./resetCheck.ts";
 export * from "./communityCheck.ts";
 export * from "./codexDesktop.ts";
+
+export * from "./readAloud.ts";
