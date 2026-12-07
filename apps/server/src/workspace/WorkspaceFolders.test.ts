@@ -443,6 +443,43 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
     }),
   );
 
+  it.effect("describes the saved discovery during a cold scan without granting other paths", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* makeTempDir;
+      const repo = path.join(workspaceRoot, "repo");
+      yield* fileSystem.makeDirectory(path.join(repo, ".git"), { recursive: true });
+      const trackedFolders = [{ name: "repo", path: repo, discovered: true }];
+
+      yield* Effect.gen(function* () {
+        const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+        assert.deepEqual(
+          yield* workspaceFolders.forThread({
+            projectId,
+            worktreePath: null,
+            discovery: "describe",
+          }),
+          {
+            folders: [{ name: "repo", path: repo, isGitRepository: true }],
+            extraRoots: [],
+          },
+        );
+      }).pipe(
+        Effect.provide(
+          layerFor({ workspaceRoot, trackedFolders }).pipe(
+            Layer.provide(
+              Layer.succeed(FileSystem.FileSystem, {
+                ...fileSystem,
+                readDirectory: () => Effect.never,
+              }),
+            ),
+          ),
+        ),
+      );
+    }),
+  );
+
   it.effect("gives a task folder thread its worktrees, never the checkouts they came from", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

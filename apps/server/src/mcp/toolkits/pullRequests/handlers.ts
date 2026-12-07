@@ -443,7 +443,11 @@ const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => false));
     if (ownIsRepository) return own;
     const { folders } = yield* workspaceFolders
-      .forThread({ projectId: thread.projectId, worktreePath: thread.worktreePath })
+      .forThread({
+        projectId: thread.projectId,
+        worktreePath: thread.worktreePath,
+        discovery: "scan",
+      })
       .pipe(Effect.mapError(forgeFailure));
     const repositories = folders.filter((folder) => folder.isGitRepository);
     if (repositories.length <= 1) return repositories[0]?.path ?? own;
