@@ -5126,6 +5126,12 @@ it.effect.each(["exclusive", "shared"] as const)(
       const settings = yield* ServerSettings.ServerSettingsService.pipe(
         Effect.provide(ServerSettings.layerTest()),
       );
+      const bridgeSelection = yield* Ref.make<McpServerName | undefined>(undefined);
+      const getSettings = Effect.gen(function* () {
+        const current = yield* settings.getSettings;
+        const selected = yield* Ref.get(bridgeSelection);
+        return selected === undefined ? current : { ...current, otisCallerMcpServer: selected };
+      });
       yield* Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -5172,15 +5178,15 @@ it.effect.each(["exclusive", "shared"] as const)(
 
         const firstBridge = McpServerName.make("first-bridge");
         const replacement = McpServerName.make("second-bridge");
-        yield* settings.updateSettings({ otisCallerMcpServer: firstBridge });
+        yield* Ref.set(bridgeSelection, firstBridge);
         const first = yield* nextTurn;
         assert.equal(first?.serverName, firstBridge);
         assert.isDefined(yield* registry.verifyOtisCaller(threadId, first!.token));
         const retained = yield* nextTurn;
-        assert.strictEqual(retained?.token, first?.token);
+        assert.isTrue(retained?.token === first?.token);
         assert.equal((yield* Ref.get(state)).openCount, kind === "exclusive" ? 2 : 1);
 
-        yield* settings.updateSettings({ otisCallerMcpServer: replacement });
+        yield* Ref.set(bridgeSelection, replacement);
         const second = yield* nextTurn;
         assert.equal(second?.serverName, replacement);
         assert.isUndefined(yield* registry.verifyOtisCaller(threadId, first!.token));
@@ -5202,7 +5208,10 @@ it.effect.each(["exclusive", "shared"] as const)(
             idleTimeoutMs: 1_000,
             capabilities:
               kind === "exclusive" ? ExclusiveCapabilities : CodexProviderCapabilitiesV2,
-            serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, settings),
+            serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, {
+              ...settings,
+              getSettings,
+            }),
           }),
         ),
       );

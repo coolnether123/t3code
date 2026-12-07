@@ -25,6 +25,7 @@ import {
 } from "./agent.ts";
 import contract from "./otis-caller-contract-fixture.json" with { type: "json" };
 import {
+  AgentCliError,
   agentCommandSchema,
   decodeAgentAction,
   decodeAgentRequest,
@@ -98,6 +99,8 @@ function fakeAuth() {
 }
 
 const testLayer = Layer.mergeAll(fs, Path.layer, FetchHttpClient.layer);
+const isAgentCliError = Schema.is(AgentCliError);
+
 const mockFetch = (
   handler: (url: string | Request | URL, options?: RequestInit) => Promise<Response>,
 ): typeof fetch => Object.assign(handler, { preconnect: () => {} });
@@ -112,25 +115,30 @@ describe("agent authentication", () => {
       }
       const state = fakeAuth();
       const fixture = "inert-cli-contract-input";
-      const target = {
-        ...contract.answer,
-        origin: runtime.origin,
-        runtimeStatePath: "/sandbox/runtime/server-runtime.json",
-        dbPath: "/sandbox/state.sqlite",
-        descriptor: { ...descriptor, environmentId: contract.answer.environmentId },
-      } as Effect.Success<ReturnType<typeof resolveAgentTarget>>;
+      const contractDescriptor = { ...descriptor, environmentId: contract.answer.environmentId };
+      const files = FileSystem.layerNoop({
+        readFileString: (path) =>
+          Effect.succeed(
+            path.endsWith("environment-id")
+              ? contractDescriptor.environmentId
+              : json({ ...runtime, ...contract.answer.runtime }),
+          ),
+      });
       const request = { ...contract.request, thread: entry.threadId, token: fixture };
       const answer = { ...contract.answer, threadId: entry.threadId };
-      const received = yield* executeAgentRequest(
-        target,
-        decodeAgentRequest(json(request)),
-        state.auth,
-      ).pipe(
-        Effect.provide(FetchHttpClient.layer),
+      const received = yield* Effect.gen(function* () {
+        const target = yield* resolveAgentTarget("/sandbox");
+        return yield* executeAgentRequest(target, decodeAgentRequest(json(request)), state.auth);
+      }).pipe(
+        Effect.provide(Layer.mergeAll(files, Path.layer, FetchHttpClient.layer)),
         Effect.provideService(
           FetchHttpClient.Fetch,
           mockFetch(async (url, options) => {
-            expect(new URL(String(url)).pathname).toBe("/api/orchestration/otis-caller");
+            const pathname = new URL(String(url)).pathname;
+            if (pathname === "/.well-known/t3/environment") {
+              return Response.json(contractDescriptor);
+            }
+            expect(pathname).toBe("/api/orchestration/otis-caller");
             expect(options?.method).toBe("POST");
             expect(new Headers(options?.headers).has("authorization")).toBe(true);
             const forwarded = (await new Response(options?.body).json()) as {
@@ -187,7 +195,10 @@ describe("agent authentication", () => {
         Effect.gen(function* () {
           const decoded = yield* Effect.try({
             try: () => decodeAgentRequest(input),
-            catch: (error) => error,
+            catch: (error) =>
+              isAgentCliError(error)
+                ? error
+                : new AgentCliError({ message: "Invalid agent request." }),
           });
           const target = yield* resolveAgentTarget("/sandbox");
           return yield* executeAgentRequest(target, decoded, state.auth);

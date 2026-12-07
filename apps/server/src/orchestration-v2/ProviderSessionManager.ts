@@ -3145,12 +3145,10 @@ export const layerWithOptions = (
                 isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
               ),
               Effect.flatMap((loaded) =>
-                loaded
-                  ? Effect.succeed({
-                      loaded: input.providerThread,
-                      loadedMcp: undefined,
-                    })
-                  : loadNatively(threadId, runtime.resumeThread(input)),
+                Effect.gen(function* () {
+                  if (loaded) return { loaded: input.providerThread, loadedMcp: undefined };
+                  return yield* loadNatively(threadId, runtime.resumeThread(input));
+                }),
               ),
               Effect.tap(({ loaded: providerThread, loadedMcp }) =>
                 markProviderThreadLoaded({

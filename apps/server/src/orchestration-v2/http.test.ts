@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Bind a real loopback socket to test transport peer addresses.
 import * as NodeHttp from "node:http";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as ServerConfig from "../config.ts";
@@ -340,9 +341,11 @@ it.live(
               token: Redacted.value(issued.config.otisCaller!.token),
             }),
           });
+          // @effect-diagnostics-next-line globalFetchInEffect:off -- Exercise the Web handler and the loopback socket with the same Request.
           return mode === "no-peer" ? handler(request) : fetch(request);
         });
       const status = Effect.promise(async () => {
+        // @effect-diagnostics-next-line globalFetchInEffect:off -- Read status over the same loopback socket.
         const response = await fetch(new URL("/api/orchestration/otis-caller/status", origin), {
           headers,
         });
