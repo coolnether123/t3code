@@ -51,7 +51,7 @@ export function ProjectRepositoriesSection(props: {
     canReadFiles
       ? filesystemEnvironment.listFolders({
           environmentId: member.environmentId,
-          input: { projectId: member.id },
+          input: { projectId: member.id, discovery: "scan" },
         })
       : null,
   );

@@ -160,6 +160,7 @@ type NewTaskFlowContextValue = {
   /** The project's tracked Git folders; null while they load. */
   readonly worktreeRepositoryChoices: ReadonlyArray<WorktreeRepositoryChoice> | null;
   readonly refreshWorktreeRepositoryChoices: () => void;
+  readonly worktreeRepositoryChoicesReady: boolean;
   readonly worktreeRepositorySelection: WorktreeRepositorySelection;
   readonly setWorktreeRepositories: (repositoryPaths: ReadonlyArray<string>) => void;
   readonly canChooseWorkspace: boolean;
@@ -410,6 +411,7 @@ export function NewTaskFlowProvider(
     choices: worktreeRepositoryChoices,
     tracksGitRepositories,
     refresh: refreshWorktreeRepositoryChoices,
+    ready: worktreeRepositoryChoicesReady,
   } = useWorktreeRepositoryChoices(props.active === false ? null : selectedProject);
   const projectSettings = projectDefaults.projectSettings;
   const canChooseWorkspace = !isScratchDraft;
@@ -966,6 +968,7 @@ export function NewTaskFlowProvider(
     tracksGitRepositories,
     worktreeRepositoryChoices,
     refreshWorktreeRepositoryChoices,
+    worktreeRepositoryChoicesReady,
     worktreeRepositorySelection,
     setWorktreeRepositories,
     canChooseWorkspace,

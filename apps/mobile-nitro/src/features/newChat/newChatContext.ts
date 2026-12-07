@@ -64,6 +64,7 @@ function useWorktreeRepositoryChoices(project: EnvironmentProject | null): {
   readonly choices: ReadonlyArray<WorktreeRepositoryChoice> | null;
   readonly tracksGitRepositories: boolean;
   readonly refresh: () => void;
+  readonly ready: boolean;
 } {
   const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
   const canReadFiles = useEnvironmentScope(project?.environmentId ?? null, AuthFilesystemReadScope);
@@ -71,17 +72,19 @@ function useWorktreeRepositoryChoices(project: EnvironmentProject | null): {
     project !== null && tracksFolders && canReadFiles
       ? filesystemEnvironment.listFolders({
           environmentId: project.environmentId,
-          input: { projectId: project.id },
+          input: { projectId: project.id, discovery: "scan" },
         })
       : null;
-  const folders = AsyncResult.getOrElse(useAtomValue(foldersAtom ?? NO_RESULT), () => null);
+  const result = useAtomValue(foldersAtom ?? NO_RESULT);
+  const folders = AsyncResult.getOrElse(result, () => null);
   const refresh = () => {
     if (foldersAtom !== null) appAtomRegistry.refresh(foldersAtom);
   };
   if (project === null || !tracksFolders) {
-    return { choices: [], tracksGitRepositories: false, refresh };
+    return { choices: [], tracksGitRepositories: false, refresh, ready: true };
   }
-  if (folders === null) return { choices: null, tracksGitRepositories: true, refresh };
+  if (folders === null)
+    return { choices: null, tracksGitRepositories: true, refresh, ready: false };
   const choices = worktreeRepositoryChoices({
     folders: folders.folders,
     projectRoot: project.workspaceRoot,
@@ -91,6 +94,7 @@ function useWorktreeRepositoryChoices(project: EnvironmentProject | null): {
     // A repository with no commit yet is no choice, but the worktree is still the server's to plan.
     tracksGitRepositories: folders.folders.some((folder) => folder.state === "git"),
     refresh,
+    ready: AsyncResult.isSuccess(result) && !result.waiting,
   };
 }
 
@@ -212,6 +216,7 @@ export function useNewChatContext(draft: NewChatDraft) {
     startFromOrigin,
     repositoryChoices: repositories.choices,
     refreshRepositoryChoices: repositories.refresh,
+    repositoryChoicesReady: repositories.ready,
     tracksGitRepositories: repositories.tracksGitRepositories,
     repositorySelection,
   };

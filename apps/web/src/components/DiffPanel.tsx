@@ -348,7 +348,7 @@ export default function DiffPanel({
     visible && tracksFolders && activeThread != null && threadWorktreePath === null
       ? filesystemEnvironment.listFolders({
           environmentId: activeThread.environmentId,
-          input: { projectId: activeThread.projectId },
+          input: { projectId: activeThread.projectId, discovery: "snapshot" },
         })
       : null,
   );

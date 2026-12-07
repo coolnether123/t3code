@@ -57,7 +57,9 @@ export const WorktreeRepositoriesControl = memo(function WorktreeRepositoriesCon
 }) {
   const baseBranch = useWorktreeBaseBranch(props.project);
   const composerFloatingLayerProps = useComposerMenuProps();
-  const { choices, refresh } = useWorktreeRepositoryChoices(props.project);
+  const { choices, refresh, ready } = useWorktreeRepositoryChoices(props.project, {
+    discoverFromDisk: true,
+  });
   const drafted = useComposerDraftStore(
     (store) => store.getDraftThread(props.draftTarget)?.worktreeRepositories,
   );
@@ -133,6 +135,7 @@ export const WorktreeRepositoriesControl = memo(function WorktreeRepositoriesCon
               <MenuCheckboxItem
                 key={choice.repositoryPath}
                 checked={selected.has(choice.repositoryPath)}
+                disabled={!ready}
                 closeOnClick={false}
                 onCheckedChange={(next) =>
                   choose(
@@ -181,14 +184,14 @@ export const WorktreeRepositoriesControl = memo(function WorktreeRepositoriesCon
           <MenuSeparator />
           <MenuItem
             closeOnClick={false}
-            disabled={selected.size === choices.length}
+            disabled={!ready || selected.size === choices.length}
             onClick={() => choose(choices.map((choice) => choice.repositoryPath))}
           >
             <T>Select all</T>
           </MenuItem>
           <MenuItem
             closeOnClick={false}
-            disabled={chosen !== undefined && selected.size === 0}
+            disabled={!ready || (chosen !== undefined && selected.size === 0)}
             onClick={() => choose([])}
           >
             <T>Select none</T>
