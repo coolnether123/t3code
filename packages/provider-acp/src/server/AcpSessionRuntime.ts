@@ -1361,12 +1361,16 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const enrichProcessExitWithStderr = (
     error: EffectAcpErrors.AcpError,
   ): Effect.Effect<EffectAcpErrors.AcpError> =>
-    error._tag !== "AcpProcessExitedError" || (error.stderr?.trim().length ?? 0) > 0
+    error._tag !== "AcpProcessExitedError"
       ? Effect.succeed(error)
-      : Deferred.await(stderrDrained).pipe(
-          Effect.timeout("250 millis"),
-          Effect.ignore,
-          Effect.andThen(Ref.get(stderrTailRef)),
+      : ((error.stderr?.trim().length ?? 0) > 0
+          ? Effect.succeed(error.stderr ?? "")
+          : Deferred.await(stderrDrained).pipe(
+              Effect.timeout("250 millis"),
+              Effect.ignore,
+              Effect.andThen(Ref.get(stderrTailRef)),
+            )
+        ).pipe(
           Effect.map((tail) => {
             const stderr = sanitizeAcpStderrExcerpt(tail, homeDirectory);
             return stderr.length === 0

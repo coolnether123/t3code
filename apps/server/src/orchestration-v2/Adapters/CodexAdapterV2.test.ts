@@ -2913,118 +2913,123 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect("scopes identity to one T3-managed stdio bridge", () =>
-    Effect.gen(function* () {
-      const scenario = "user-mcp-servers";
-      const fixture = "fixture-otis-credential";
-      const stdio = { type: "stdio" as const, command: "bridge", args: [], env: [] };
-      yield* (yield* McpProviderSessions.McpProviderSessions).set({
-        environmentId: EnvironmentId.make("environment-codex-user-tools"),
-        threadId: ThreadId.make(`thread-${scenario}`),
-        providerSessionId: `provider-session-${scenario}`,
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        endpoint: "http://127.0.0.1:43123/mcp",
-        authorizationHeader: "Bearer secret-codex-token",
-        browserToolsAvailable: true,
-        otisCaller: { serverName: "otis", token: Redacted.make(fixture) },
-        tools: {
-          servers: [
-            { name: "otis", transport: stdio },
-            { name: "other", transport: stdio },
-            {
-              name: "linear",
-              transport: {
-                type: "http",
-                url: "https://mcp.linear.app/mcp",
-                headers: [{ name: "Authorization", value: "Bearer lin", sensitive: true }],
-              },
-            },
-            {
-              name: "gmail",
-              transport: {
-                type: "http",
-                url: "https://gmailmcp.googleapis.com/mcp/v1",
-                headers: [],
-                oauth: {
-                  clientId: "client-id",
-                  clientSecret: { value: "client-secret", sensitive: true },
+  it.effect.each(["settings", "project"] as const)(
+    "checks %s T3-managed bridge provenance",
+    (definedBy) =>
+      Effect.gen(function* () {
+        const scenario = "user-mcp-servers";
+        const fixture = "fixture-otis-credential";
+        const stdio = { type: "stdio" as const, command: "bridge", args: [], env: [] };
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("environment-codex-user-tools"),
+          threadId: ThreadId.make(`thread-${scenario}`),
+          providerSessionId: `provider-session-${scenario}`,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-codex-token",
+          browserToolsAvailable: true,
+          otisCaller: { serverName: "otis", token: Redacted.make(fixture) },
+          tools: {
+            servers: [
+              { name: "otis", transport: stdio, definedBy },
+              { name: "other", transport: stdio },
+              {
+                name: "linear",
+                transport: {
+                  type: "http",
+                  url: "https://mcp.linear.app/mcp",
+                  headers: [{ name: "Authorization", value: "Bearer lin", sensitive: true }],
                 },
               },
-            },
-          ],
-          disabledSkills: ["grill-me"],
-          fingerprint: "a",
-        },
-      });
-      const requests: Array<{ readonly config: Record<string, unknown> }> = [];
-      yield* makeCodexReplayHarness(
-        makeCodexReplayTranscript({
-          scenario,
-          // The thread's skill switches are owned config, which replay checks.
-          entries: codexReplayPreamble({
-            nativeThreadId: "user-mcp-thread",
-            nativeTurnId: "unused",
-            prompt: "unused",
-          })
-            .slice(0, 5)
-            .map((entry) =>
-              entry.type === "expect_outbound" && entry.label === "thread/start"
-                ? {
-                    ...entry,
-                    frame: {
-                      id: 2,
-                      method: "thread/start",
-                      params: {
-                        config: {
-                          ...CodexAdapterV2.CODEX_THREAD_CONFIG,
-                          skills: { config: [{ name: "grill-me", enabled: false }] },
+              {
+                name: "gmail",
+                transport: {
+                  type: "http",
+                  url: "https://gmailmcp.googleapis.com/mcp/v1",
+                  headers: [],
+                  oauth: {
+                    clientId: "client-id",
+                    clientSecret: { value: "client-secret", sensitive: true },
+                  },
+                },
+              },
+            ],
+            disabledSkills: ["grill-me"],
+            fingerprint: "a",
+          },
+        });
+        const requests: Array<{ readonly config: Record<string, unknown> }> = [];
+        yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            // The thread's skill switches are owned config, which replay checks.
+            entries: codexReplayPreamble({
+              nativeThreadId: "user-mcp-thread",
+              nativeTurnId: "unused",
+              prompt: "unused",
+            })
+              .slice(0, 5)
+              .map((entry) =>
+                entry.type === "expect_outbound" && entry.label === "thread/start"
+                  ? {
+                      ...entry,
+                      frame: {
+                        id: 2,
+                        method: "thread/start",
+                        params: {
+                          config: {
+                            ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                            skills: { config: [{ name: "grill-me", enabled: false }] },
+                          },
                         },
                       },
-                    },
-                  }
-                : entry,
-            ),
-        }),
-        () => Effect.void,
-        (method, params) =>
-          Effect.sync(() => {
-            if (method === "thread/start") {
-              requests.push(params as { readonly config: Record<string, unknown> });
-            }
+                    }
+                  : entry,
+              ),
           }),
-      );
-      const config = requests[0]?.config ?? {};
-      assert.deepEqual(config["mcp_servers.otis"], {
-        command: "bridge",
-        args: [],
-        env: { T3CODE_THREAD_ID: `thread-${scenario}`, T3_OTIS_CALLER_TOKEN: fixture },
-      });
-      const { ["mcp_servers.otis"]: _bridge, ...otherConfig } = config;
-      assert.notInclude(JSON.stringify(otherConfig), "T3_OTIS_CALLER_TOKEN");
-      // One key per server, so launch-argument servers survive like with t3-code.
-      assert.deepEqual(config["mcp_servers.linear"], {
-        url: "https://mcp.linear.app/mcp",
-        http_headers: { Authorization: "Bearer lin" },
-      });
-      // A client the user registered with Google, which offers no self-registration.
-      assert.deepEqual(config["mcp_servers.gmail"], {
-        url: "https://gmailmcp.googleapis.com/mcp/v1",
-        http_headers: {},
-        oauth: { client_id: "client-id", client_secret: "client-secret" },
-      });
-      assert.isUndefined(config.mcp_servers);
-      assert.deepEqual(config.skills, { config: [{ name: "grill-me", enabled: false }] });
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
+          () => Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/start") {
+                requests.push(params as { readonly config: Record<string, unknown> });
+              }
+            }),
+        );
+        const config = requests[0]?.config ?? {};
+        assert.deepEqual(config["mcp_servers.otis"], {
+          command: "bridge",
+          args: [],
+          env:
+            definedBy === "settings"
+              ? { T3CODE_THREAD_ID: `thread-${scenario}`, T3_OTIS_CALLER_TOKEN: fixture }
+              : {},
+        });
+        const { ["mcp_servers.otis"]: _bridge, ...otherConfig } = config;
+        assert.notInclude(JSON.stringify(otherConfig), "T3_OTIS_CALLER_TOKEN");
+        // One key per server, so launch-argument servers survive like with t3-code.
+        assert.deepEqual(config["mcp_servers.linear"], {
+          url: "https://mcp.linear.app/mcp",
+          http_headers: { Authorization: "Bearer lin" },
+        });
+        // A client the user registered with Google, which offers no self-registration.
+        assert.deepEqual(config["mcp_servers.gmail"], {
+          url: "https://gmailmcp.googleapis.com/mcp/v1",
+          http_headers: {},
+          oauth: { client_id: "client-id", client_secret: "client-secret" },
+        });
+        assert.isUndefined(config.mcp_servers);
+        assert.deepEqual(config.skills, { config: [{ name: "grill-me", enabled: false }] });
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
         ),
       ),
-    ),
   );
 
   it.effect("waits for native start before interrupting an acknowledged queued turn", () =>

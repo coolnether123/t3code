@@ -1949,7 +1949,7 @@ function codexUserMcpServers(
             args: [...server.transport.args],
             env: McpProviderSession.withOtisCallerEnvironment(
               mcpServerVariableRecord(server.transport.env),
-              session,
+              server.definedBy === "settings" ? session : undefined,
               server.name,
             ),
           }
@@ -2663,7 +2663,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 includeLayers: false,
               }),
             ),
-            Effect.map(codexStdioMcpServers),
+            Effect.map((response) => {
+              const servers = codexStdioMcpServers(response);
+              // Recovery can resume with a saved cwd that the app-server has not exposed yet.
+              return cwd == null
+                ? servers.map((server) => ({ ...server, userConfigured: false }))
+                : servers;
+            }),
             Effect.catch(() =>
               Effect.logDebug("Codex config read failed.").pipe(
                 Effect.as<ReadonlyArray<CodexStdioMcpServer>>([]),

@@ -852,6 +852,7 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 
 export interface ClaudeAgentSdkQueryOpenInput {
   readonly otisCaller?: McpProviderSession.McpProviderSessionConfig["otisCaller"];
+  readonly otisCallerManagedOrigin?: ResolvedMcpServer["definedBy"];
   readonly resume?: true;
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
@@ -2038,7 +2039,9 @@ export const layerQueryRunner: Layer.Layer<
                     otisCaller === undefined
                       ? undefined
                       : Object.hasOwn(mcpServers, otisCaller.serverName)
-                        ? mcpServers[otisCaller.serverName]
+                        ? input.otisCallerManagedOrigin === "settings"
+                          ? mcpServers[otisCaller.serverName]
+                          : undefined
                         : yield* Effect.tryPromise({
                             try: () => queryRuntime.mcpServerStatus(),
                             catch: (cause) => queryRunnerError(cause, "mcpServerStatus"),
@@ -3071,6 +3074,7 @@ export function claudeMcpQueryOverrides(input: {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly sdkSettings?: ClaudeSdkSettings;
+  readonly otisCallerManagedOrigin?: ResolvedMcpServer["definedBy"];
 } {
   const session = input.mcpSession;
   if (session === undefined) {
@@ -3084,6 +3088,9 @@ export function claudeMcpQueryOverrides(input: {
   // prompt, so an allow rule would only bypass the modes that ask to approve.
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
+    otisCallerManagedOrigin: tools.servers.find(
+      (server) => server.name === session.otisCaller?.serverName,
+    )?.definedBy,
     mcpServers: {
       ...claudeUserMcpServers(tools.servers),
       [CLAUDE_T3_MCP_SERVER]: {
@@ -15210,7 +15217,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ...(turnInput.runtimePolicy.toolMode === "none" ||
                   mcpSession?.otisCaller === undefined
                     ? {}
-                    : { otisCaller: mcpSession.otisCaller }),
+                    : {
+                        otisCaller: mcpSession.otisCaller,
+                        otisCallerManagedOrigin: mcpOverrides.otisCallerManagedOrigin,
+                      }),
                   ...(turnInput.resume ? { resume: true } : {}),
                   onStartupPhase: reportStartupPhase,
                 })

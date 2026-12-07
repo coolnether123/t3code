@@ -872,7 +872,19 @@ const EnvironmentOrchestrationThreadHistoryErrors = [
   EnvironmentInternalError,
 ] as const;
 
+const OtisCallerStatus = Schema.Struct({
+  bridge: Schema.NullOr(Schema.String),
+  lastVerification: Schema.Literals(["unverified", "vouched", "refused"]),
+});
+
 class EnvironmentOrchestrationHttpApi extends HttpApiGroup.make("orchestration")
+  .add(
+    HttpApiEndpoint.get("otisCallerStatus", "/api/orchestration/otis-caller/status", {
+      headers: OrchestrationProtocolHeaders,
+      success: OtisCallerStatus,
+      error: EnvironmentOrchestrationThreadSnapshotErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
   .add(
     HttpApiEndpoint.post("verifyOtisCaller", "/api/orchestration/otis-caller", {
       headers: OrchestrationProtocolHeaders,

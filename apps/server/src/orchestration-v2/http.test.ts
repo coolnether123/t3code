@@ -1,4 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeHttp from "node:http";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as ServerConfig from "../config.ts";
 import {
@@ -265,17 +267,34 @@ const serveOrchestrationHttp = (
         ),
       ),
       Layer.provide(Layer.mock(ProjectEnrichmentService)({})),
+      Layer.provide(
+        ServerSettings.layerTest(mcpRegistry === undefined ? {} : { otisCallerMcpServer: "otis" }),
+      ),
       Layer.provide(HttpPlatform.layer),
       Layer.provide(Etag.layerWeak),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
     const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
     yield* Effect.addFinalizer(() => Effect.promise(dispose));
-    return { services, eventSink, handler, runtimeState };
+    const origin =
+      mcpRegistry === undefined
+        ? undefined
+        : yield* Layer.build(
+            HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }).pipe(
+              Layer.provideMerge(
+                NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
+              ),
+            ),
+          ).pipe(
+            Effect.map((context) =>
+              HttpServer.formatAddress(Context.get(context, HttpServer.HttpServer).address),
+            ),
+          );
+    return { services, eventSink, handler, runtimeState, origin };
   });
 
 it.live(
-  "attests a live thread through authenticated HTTP and refuses archived and missing threads",
+  "attests loopback threads, refuses forwarded and unknown peers, and reports verification status",
   () =>
     Effect.gen(function* () {
       const registry = yield* McpSessionRegistry.__testing.make({}).pipe(
@@ -290,7 +309,7 @@ it.live(
         Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       );
       let allowed = true;
-      const { eventSink, handler, runtimeState } = yield* serveOrchestrationHttp(
+      const { eventSink, handler, runtimeState, origin } = yield* serveOrchestrationHttp(
         () => allowed,
         undefined,
         false,
@@ -303,22 +322,36 @@ it.live(
           otisCallerMcpServer: "otis",
         });
       const issued = yield* issue(thread.id);
-      const attest = (issued: McpSessionRegistry.McpIssuedCredential) =>
-        Effect.promise(() =>
-          handler(
-            new Request("http://localhost/api/orchestration/otis-caller", {
-              method: "POST",
-              headers: {
-                "content-type": "application/json",
-                [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
-              },
-              body: JSON.stringify({
-                thread: issued.config.threadId,
-                token: Redacted.value(issued.config.otisCaller!.token),
-              }),
+      const headers = { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT };
+      const attest = (
+        issued: McpSessionRegistry.McpIssuedCredential,
+        mode?: "forwarded" | "no-peer",
+      ) =>
+        Effect.promise(() => {
+          const request = new Request(new URL("/api/orchestration/otis-caller", origin), {
+            method: "POST",
+            headers: {
+              ...headers,
+              "content-type": "application/json",
+              ...(mode === "forwarded" ? { "x-forwarded-for": "192.0.2.1" } : {}),
+            },
+            body: JSON.stringify({
+              thread: issued.config.threadId,
+              token: Redacted.value(issued.config.otisCaller!.token),
             }),
-          ),
-        );
+          });
+          return mode === "no-peer" ? handler(request) : fetch(request);
+        });
+      const status = Effect.promise(async () => {
+        const response = await fetch(new URL("/api/orchestration/otis-caller/status", origin), {
+          headers,
+        });
+        expect(response.status).toBe(200);
+        return response.json();
+      });
+      expect((yield* attest(issued, "forwarded")).status).toBe(404);
+      expect((yield* attest(issued, "no-peer")).status).toBe(404);
+      expect(yield* status).toEqual({ bridge: "otis", lastVerification: "unverified" });
       const response = yield* attest(issued);
       expect(response.status).toBe(200);
       expect(yield* Effect.promise(() => response.json())).toEqual({
@@ -328,6 +361,7 @@ it.live(
         providerInstanceId: thread.providerInstanceId,
         status: "vouched",
       });
+      expect(yield* status).toEqual({ bridge: "otis", lastVerification: "vouched" });
       allowed = false;
       expect((yield* attest(issued)).status).toBe(403);
       allowed = true;
@@ -344,6 +378,7 @@ it.live(
         ],
       });
       expect((yield* attest(issued)).status).toBe(404);
+      expect(yield* status).toEqual({ bridge: "otis", lastVerification: "refused" });
     }),
 );
 

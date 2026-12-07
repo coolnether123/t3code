@@ -203,6 +203,7 @@ export const executeAgentRequest = Effect.fn("executeAgentRequest")(function* (
             }),
           ).pipe(Effect.mapError(() => new AgentCliError({ message: refusal })));
           if (
+            answer.threadId !== request.threadId ||
             answer.environmentId !== target.environmentId ||
             answer.runtime.pid !== target.runtime.pid ||
             answer.runtime.startedAt !== target.runtime.startedAt
@@ -226,6 +227,9 @@ export const executeAgentRequest = Effect.fn("executeAgentRequest")(function* (
         };
         if (request.kind === "capabilities") {
           const shell = yield* readShell();
+          const otisCaller = yield* boundedHttp(
+            client.orchestration.otisCallerStatus({ headers }),
+          ).pipe(Effect.option);
           const capabilities = target.descriptor.capabilities;
           const commands = AGENT_COMMAND_TYPES.filter((type) => {
             if (type === "thread.pin" || type === "thread.unpin")
@@ -240,6 +244,7 @@ export const executeAgentRequest = Effect.fn("executeAgentRequest")(function* (
             ...context,
             serverVersion: target.descriptor.serverVersion,
             snapshotSequence: shell.snapshotSequence,
+            ...(Option.isNone(otisCaller) ? {} : { otisCaller: otisCaller.value }),
             commands,
             commandSchema: request.command
               ? yield* checked(() => agentCommandSchema(request.command!))

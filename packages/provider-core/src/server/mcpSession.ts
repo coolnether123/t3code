@@ -77,6 +77,7 @@ export interface McpProviderSessionConfig {
   readonly otisCaller?: {
     readonly serverName: string;
     readonly token: Redacted.Redacted<string>;
+    readonly revoked?: true;
   };
 }
 
@@ -84,7 +85,7 @@ export function otisCallerEnvironment(
   config: Pick<McpProviderSessionConfig, "threadId" | "otisCaller"> | undefined,
   serverName: string,
 ): Readonly<Record<string, string>> {
-  return config?.otisCaller?.serverName === serverName
+  return config?.otisCaller?.serverName === serverName && config.otisCaller.revoked !== true
     ? {
         T3CODE_THREAD_ID: config.threadId,
         T3_OTIS_CALLER_TOKEN: Redacted.value(config.otisCaller.token),

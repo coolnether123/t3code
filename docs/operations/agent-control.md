@@ -46,6 +46,23 @@ and skill counts, along with the environment and runtime identity. For Codex,
 `desktopBacked` is currently `null` because the provider snapshot does not
 expose `useDesktopAppDaemon`; treat that value as unknown, not as `false`.
 
+## Enable Otis caller verification
+
+In the server's settings, set **otisCallerMcpServer** to the exact name of the
+Otis stdio MCP bridge entry. Define the entry in the environment's MCP settings
+or the provider's native user configuration. Project-defined replacements are
+ineligible, even if they reuse that name. Omit the setting to turn off
+verification.
+
+Start a new turn in the T3 thread after changing the selection or restarting
+T3. The running server issues a fresh thread credential and provides it only
+to the selected bridge. Existing provider work can delay a safe bridge reload.
+
+Run **t3 agent capabilities --base-dir /path/to/t3-home** and check the
+**otisCaller** field. **bridge** shows the selected name, or **null** when off.
+**lastVerification** reports **unverified**, **vouched**, or **refused** for that
+name on the current server. A vouch applies to the thread that requested it.
+
 ## Inspect a thread before acting
 
 Use the thread ID from the snapshot, not its title or sidebar position.
@@ -95,13 +112,15 @@ printf '%s' '{"kind":"providers","instance":"codex"}' |
   t3 agent request --base-dir /path/to/worktree/.t3
 ```
 
-The supported request kinds are `capabilities` (optional `command`), `snapshot`
+The request kinds for general agent control are `capabilities` (optional `command`), `snapshot`
 (`thread`, `turnLimit`, `offset`, and `beforeCursor`), `providers` (optional
 `instance`), and `act` (`confirm`, `environmentId`, `runtime`, and `command`).
 For `act`, put the same environment/runtime/action fields used by an action file
 at the top level beside `kind` and `confirm`. Request validation does not
 weaken the scopes: reads use orchestration-read and actions use
-orchestration-read plus orchestration-operate.
+orchestration-read plus orchestration-operate. The Otis bridge uses
+**otis-caller** to relay the exact thread ID and its in-memory credential over
+the authenticated loopback connection.
 
 ## Submit an explicit action
 

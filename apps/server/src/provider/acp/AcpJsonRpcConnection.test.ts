@@ -328,27 +328,30 @@ describe("AcpSessionRuntime", () => {
     "retains the $name and sanitized stderr when ACP exits before initialize",
     (testCase) =>
       Effect.gen(function* () {
+        const inertMarker = ["t3oc1", "f".repeat(43)].join(".");
         const runtime = yield* AcpSessionRuntime.make({
           ...mockRuntimeOptions,
           spawn: {
             command: process.execPath,
             args: [
               "-e",
-              `process.stderr.write("Invalid project config: Unrecognized key in cli.json\\nAuthorization: Bearer secret-token-value\\n", () => { ${testCase.terminate}; });`,
+              `process.stderr.write("Invalid project config: Unrecognized key in cli.json\\nAuthorization: Bearer secret-token-value\\nBridge error: " + process.env.ACP_TEST_INERT_MARKER + "\\n", () => { ${testCase.terminate}; });`,
             ],
+            env: { ACP_TEST_INERT_MARKER: inertMarker },
           },
         });
         const error = yield* runtime.start().pipe(Effect.flip);
         assert.instanceOf(error, EffectAcpErrors.AcpProcessExitedError);
         expect(error.code).toBe(testCase.code);
         expect(error.signal).toBe(testCase.signal);
+        expect(JSON.stringify(error).includes(inertMarker)).toBe(false);
         expect(error).toMatchObject({
           pid: expect.any(Number),
           stderr:
-            "Invalid project config: Unrecognized key in cli.json\nAuthorization: Bearer [redacted]",
+            "Invalid project config: Unrecognized key in cli.json\nAuthorization: Bearer [redacted]\nBridge error: [redacted]",
         });
         expect(error.message).toBe(
-          `${testCase.signal ? "ACP process exited after signal SIGTERM" : "ACP process exited with code 1"}\nInvalid project config: Unrecognized key in cli.json\nAuthorization: Bearer [redacted]`,
+          `${testCase.signal ? "ACP process exited after signal SIGTERM" : "ACP process exited with code 1"}\nInvalid project config: Unrecognized key in cli.json\nAuthorization: Bearer [redacted]\nBridge error: [redacted]`,
         );
         if (testCase.signal) {
           expect(error.cause).toMatchObject({

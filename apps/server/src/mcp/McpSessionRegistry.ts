@@ -59,12 +59,16 @@ export interface McpSessionRegistryShape {
   readonly verifyOtisCaller: (
     threadId: ThreadId,
     token: Redacted.Redacted<string>,
-  ) => Effect.Effect<McpInvocationContext.McpThreadInvocationScope | undefined>;
+  ) => Effect.Effect<
+    | (McpInvocationContext.McpThreadInvocationScope & { readonly otisCallerBridge: string })
+    | undefined
+  >;
   readonly touch: (
     threadId: ThreadId,
     modelSelection?: ModelSelection,
     parentTurnId?: TurnId,
   ) => Effect.Effect<void>;
+  readonly revokeOtisCaller: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeAll: Effect.Effect<void>;
@@ -82,7 +86,7 @@ interface AliveMark {
 
 interface CredentialRecord {
   readonly tokenHash: string;
-  readonly otisCallerHash?: Uint8Array;
+  readonly otisCaller?: { readonly bridge: string; readonly hash: Uint8Array };
   readonly scope: McpInvocationContext.McpThreadInvocationScope;
   readonly lastAlive: AliveMark;
   /** Set when a request finds the token idle; only `touch` clears it, whatever the clocks do. */
@@ -270,7 +274,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           scope,
           lastAlive: issuedAlive,
           expired: false,
-          ...(otisCaller === undefined ? {} : { otisCallerHash: otisCaller.hash }),
+          ...(otisCaller === undefined || request.otisCallerMcpServer === undefined
+            ? {}
+            : { otisCaller: { bridge: request.otisCallerMcpServer, hash: otisCaller.hash } }),
         });
         return { records: next };
       });
@@ -325,15 +331,30 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       if (
         record.scope.thread.threadId === threadId &&
         !record.expired &&
-        record.otisCallerHash !== undefined &&
+        record.otisCaller !== undefined &&
         idleMs(record.lastAlive, alive) <= livenessWindowMs &&
-        Mac.timingSafeEqual(record.otisCallerHash, hash)
+        Mac.timingSafeEqual(record.otisCaller.hash, hash)
       ) {
-        return record.scope;
+        return { ...record.scope, otisCallerBridge: record.otisCaller.bridge };
       }
     }
     return undefined;
   });
+
+  const revokeOtisCaller: McpSessionRegistryShape["revokeOtisCaller"] = (providerSessionId) =>
+    SynchronizedRef.update(state, ({ records }) => {
+      const next = new Map(records);
+      for (const [hash, record] of records) {
+        if (
+          record.scope.thread.providerSessionId !== providerSessionId ||
+          record.otisCaller === undefined
+        )
+          continue;
+        const { otisCaller: _revoked, ...retained } = record;
+        next.set(hash, retained);
+      }
+      return { records: next };
+    });
 
   const touch: McpSessionRegistryShape["touch"] = Effect.fn("McpSessionRegistry.touch")(
     function* (threadId, modelSelection, parentTurnId) {
@@ -371,6 +392,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     issue,
     resolve,
     verifyOtisCaller,
+    revokeOtisCaller,
     touch,
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
       function* (providerSessionId) {

@@ -1293,9 +1293,16 @@ export function acpMcpContext(
   const sourceServers = session.tools?.servers ?? [];
   const isRouted = (server: ResolvedMcpServer) =>
     server.transport.type === "http" && server.transport.url.startsWith(gatewayPrefix);
-  const routedNames = new Set(sourceServers.filter(isRouted).map((server) => server.name));
+  const sourcesByName = new Map(sourceServers.map((server) => [server.name, server]));
   const withOtisCaller = (server: EffectAcpSchema.McpServer): EffectAcpSchema.McpServer => {
-    if ("type" in server || routedNames.has(server.name)) return server;
+    const source = sourcesByName.get(server.name);
+    // Flavor entries are supplied by the environment's provider settings.
+    if (
+      "type" in server ||
+      (source !== undefined &&
+        (source.definedBy !== "settings" || source.transport.type !== "stdio"))
+    )
+      return server;
     const env = McpProviderSession.otisCallerEnvironment(session, server.name);
     const entries = Object.entries(env);
     if (entries.length === 0) return server;

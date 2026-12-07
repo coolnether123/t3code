@@ -6,52 +6,60 @@ import * as Redacted from "effect/Redacted";
 import { acpMcpContext, acpUnnamedTextEndsInsideCode } from "./adapter.ts";
 
 describe("acpMcpContext", () => {
-  it("delivers the Otis identity only to its stdio entry on every ACP transport", () => {
-    const fixture = "fixture-otis-credential";
-    const bridge = {
-      name: McpServerName.make("otis"),
-      transport: { type: "stdio" as const, command: "otis-bridge", args: [], env: [] },
-    };
-    const session = {
-      environmentId: EnvironmentId.make("environment"),
-      threadId: ThreadId.make("launching-thread"),
-      providerSessionId: "session",
-      providerInstanceId: ProviderInstanceId.make("antigravity"),
-      endpoint: "http://127.0.0.1:3773/mcp",
-      authorizationHeader: "Bearer session",
-      browserToolsAvailable: false,
-      tools: {
-        servers: [bridge, { ...bridge, name: McpServerName.make("other") }],
-        disabledSkills: [],
-        fingerprint: "",
-      },
-    };
-    const contextFor = (
-      otisCaller: { serverName: string; token: Redacted.Redacted<string> } | undefined,
-    ) =>
-      acpMcpContext(
-        { ...session, ...(otisCaller === undefined ? {} : { otisCaller }) },
-        { command: "/usr/bin/t3", entrypoint: undefined },
-        true,
-        undefined,
-        undefined,
-        [{ name: "native", command: "native-mcp", args: [], env: [] }],
-      );
-    const context = contextFor({ serverName: "otis", token: Redacted.make(fixture) });
-    for (const servers of [context.servers, context.acpServers, context.httpServers]) {
-      expect(servers.find((entry) => entry.name === "otis")).toMatchObject({
-        env: [
-          { name: "T3CODE_THREAD_ID", value: session.threadId },
-          { name: "T3_OTIS_CALLER_TOKEN", value: fixture },
-        ],
-      });
-      expect(JSON.stringify(servers.filter((entry) => entry.name !== "otis"))).not.toContain(
-        "T3_OTIS_CALLER_TOKEN",
-      );
-    }
-    expect(context.processEnvironment).not.toHaveProperty("T3_OTIS_CALLER_TOKEN");
-    expect(JSON.stringify(contextFor(undefined))).not.toContain("T3_OTIS_CALLER_TOKEN");
-  });
+  it.each(["settings", "project"] as const)(
+    "checks %s bridge provenance on every ACP transport",
+    (definedBy) => {
+      const fixture = "fixture-otis-credential";
+      const bridge = {
+        name: McpServerName.make("otis"),
+        definedBy,
+        transport: { type: "stdio" as const, command: "otis-bridge", args: [], env: [] },
+      };
+      const session = {
+        environmentId: EnvironmentId.make("environment"),
+        threadId: ThreadId.make("launching-thread"),
+        providerSessionId: "session",
+        providerInstanceId: ProviderInstanceId.make("antigravity"),
+        endpoint: "http://127.0.0.1:3773/mcp",
+        authorizationHeader: "Bearer session",
+        browserToolsAvailable: false,
+        tools: {
+          servers: [bridge, { ...bridge, name: McpServerName.make("other") }],
+          disabledSkills: [],
+          fingerprint: "",
+        },
+      };
+      const contextFor = (
+        otisCaller: { serverName: string; token: Redacted.Redacted<string> } | undefined,
+      ) =>
+        acpMcpContext(
+          { ...session, ...(otisCaller === undefined ? {} : { otisCaller }) },
+          { command: "/usr/bin/t3", entrypoint: undefined },
+          true,
+          undefined,
+          undefined,
+          [{ name: "otis", command: "native-mcp", args: [], env: [] }],
+        );
+      const context = contextFor({ serverName: "otis", token: Redacted.make(fixture) });
+      for (const servers of [context.servers, context.acpServers, context.httpServers]) {
+        expect(servers.find((entry) => entry.name === "otis")).toMatchObject({
+          command: "otis-bridge",
+          env:
+            definedBy === "settings"
+              ? [
+                  { name: "T3CODE_THREAD_ID", value: session.threadId },
+                  { name: "T3_OTIS_CALLER_TOKEN", value: fixture },
+                ]
+              : [],
+        });
+        expect(JSON.stringify(servers.filter((entry) => entry.name !== "otis"))).not.toContain(
+          "T3_OTIS_CALLER_TOKEN",
+        );
+      }
+      expect(context.processEnvironment).not.toHaveProperty("T3_OTIS_CALLER_TOKEN");
+      expect(JSON.stringify(contextFor(undefined))).not.toContain("T3_OTIS_CALLER_TOKEN");
+    },
+  );
 
   it("reaches gateway-routed servers over the stdio bridge when the agent takes no HTTP", () => {
     const endpoint = "http://127.0.0.1:3773/mcp";

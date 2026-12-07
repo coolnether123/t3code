@@ -4,6 +4,8 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as VoiceThreadService from "../speech/VoiceThreadService.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { isDirectLoopbackRequest } from "../auth/utils.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import { readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
@@ -23,6 +25,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+import * as Ref from "effect/Ref";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -96,6 +99,20 @@ export const layer = HttpApiBuilder.group(
     const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const mcpSessions = yield* McpSessionRegistry.McpSessionRegistry;
+    const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const selectedOtisBridge = Option.isNone(settings)
+      ? Effect.succeed(null)
+      : settings.value.getSettings.pipe(
+          Effect.map((current) => current.otisCallerMcpServer ?? null),
+          Effect.orElseSucceed(() => null),
+        );
+    const lastOtisVerification = yield* Ref.make<
+      | {
+          readonly bridge: string;
+          readonly state: "vouched" | "refused";
+        }
+      | undefined
+    >(undefined);
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
@@ -244,14 +261,31 @@ export const layer = HttpApiBuilder.group(
 
     return handlers
       .handle(
+        "otisCallerStatus",
+        Effect.fn("environment.orchestration.otisCallerStatus")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          if (!isDirectLoopbackRequest(args.request))
+            return yield* failEnvironmentNotFound("otis_caller_not_vouched");
+          const bridge = yield* selectedOtisBridge;
+          const last = yield* Ref.get(lastOtisVerification);
+          return { bridge, lastVerification: last?.bridge === bridge ? last.state : "unverified" };
+        }),
+      )
+      .handle(
         "verifyOtisCaller",
         Effect.fn("environment.orchestration.verifyOtisCaller")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
-          const refuse = failEnvironmentNotFound("otis_caller_not_vouched");
+          const notVouched = failEnvironmentNotFound("otis_caller_not_vouched");
+          if (!isDirectLoopbackRequest(args.request)) return yield* notVouched;
+          const bridge = yield* selectedOtisBridge;
+          const mark = (state: "vouched" | "refused") =>
+            bridge === null ? Effect.void : Ref.set(lastOtisVerification, { bridge, state });
+          const refuse = mark("refused").pipe(Effect.andThen(notVouched));
           const { thread: threadId, token } = args.payload;
           const caller = yield* mcpSessions.verifyOtisCaller(threadId, token);
-          if (caller === undefined) return yield* refuse;
+          if (caller === undefined || caller.otisCallerBridge !== bridge) return yield* refuse;
           const thread = yield* threadManagement
             .getThreadShell(threadId)
             .pipe(Effect.catch(() => refuse));
@@ -262,6 +296,7 @@ export const layer = HttpApiBuilder.group(
             config.serverRuntimeStatePath,
           ).pipe(Effect.provide(dispatchContext));
           if (Option.isNone(runtime) || runtime.value.pid !== process.pid) return yield* refuse;
+          yield* mark("vouched");
           return {
             environmentId: caller.environmentId,
             runtime: { pid: runtime.value.pid, startedAt: runtime.value.startedAt },

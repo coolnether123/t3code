@@ -146,8 +146,8 @@ const resumedMcpQueryInput = {
   },
 } satisfies ClaudeAgentSdkQueryOpenInput;
 
-it.effect.each(["managed", "native"] as const)(
-  "registers the Otis bearer only in the %s bridge over the MCP control channel",
+it.effect.each(["settings", "project", "native"] as const)(
+  "checks %s bridge provenance over the MCP control channel",
   (source) =>
     Effect.gen(function* () {
       const fixture = "fixture-otis-credential";
@@ -191,7 +191,9 @@ it.effect.each(["managed", "native"] as const)(
           otisCaller,
           tools: {
             servers: [
-              ...(source === "managed" ? [{ name: "otis", transport: stdio }] : []),
+              ...(source === "native"
+                ? []
+                : [{ name: "otis", transport: stdio, definedBy: source }]),
               { name: "other", transport: stdio },
             ],
             disabledSkills: [],
@@ -202,6 +204,7 @@ it.effect.each(["managed", "native"] as const)(
       const session = yield* runner.open({
         ...resumedMcpQueryInput,
         otisCaller,
+        otisCallerManagedOrigin: overrides.otisCallerManagedOrigin,
         options: {
           ...resumedMcpQueryInput.options,
           model: "claude-sonnet-4-6",
@@ -223,8 +226,9 @@ it.effect.each(["managed", "native"] as const)(
         args: [],
         env: {
           ...(source === "native" ? { ORIGINAL: "fixture" } : {}),
-          T3CODE_THREAD_ID: threadId,
-          T3_OTIS_CALLER_TOKEN: fixture,
+          ...(source === "project"
+            ? {}
+            : { T3CODE_THREAD_ID: threadId, T3_OTIS_CALLER_TOKEN: fixture }),
         },
       });
       assert.notInclude(JSON.stringify(others), "T3_OTIS_CALLER_TOKEN");

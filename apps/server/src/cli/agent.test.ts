@@ -1,4 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as TestConsole from "effect/testing/TestConsole";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -9,12 +11,19 @@ import * as Schema from "effect/Schema";
 import { FetchHttpClient } from "effect/http";
 import {
   AuthSessionId,
+  CommandId,
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   EnvironmentAuthInvalidError,
 } from "@t3tools/contracts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
-import { resolveAgentTarget, withAgentSession, executeAgentRequest } from "./agent.ts";
+import {
+  resolveAgentTarget,
+  withAgentSession,
+  executeAgentRequest,
+  handleAgentCliFailure,
+} from "./agent.ts";
+import contract from "./otis-caller-contract-fixture.json" with { type: "json" };
 import {
   agentCommandSchema,
   decodeAgentAction,
@@ -94,65 +103,165 @@ const mockFetch = (
 ): typeof fetch => Object.assign(handler, { preconnect: () => {} });
 
 describe("agent authentication", () => {
-  it.effect("relays an Otis caller request and returns only the server vouch", () =>
+  it.effect.each(contract.threadIds)("relays the $kind contract thread ID exactly", (entry) =>
     Effect.gen(function* () {
-      const fixture = "fixture-otis-credential";
-      const answer = {
-        environmentId: "env-a",
-        runtime: { pid: runtime.pid, startedAt: runtime.startedAt },
-        threadId: "thread:delegated-task:task-1",
-        providerInstanceId: "codex",
-        status: "vouched",
-      };
-      const state = fakeAuth();
-      const requests: string[] = [];
-      let vouched = true;
-      const run = Effect.gen(function* () {
-        const target = yield* resolveAgentTarget("/sandbox");
-        return yield* executeAgentRequest(
-          target,
-          decodeAgentRequest(
-            json({
-              kind: "otis-caller",
-              thread: answer.threadId,
-              token: fixture,
-            }),
-          ),
-          state.auth,
+      if ("commandId" in entry && entry.commandId !== undefined) {
+        expect(derive.delegatedTaskThread({ commandId: CommandId.make(entry.commandId) })).toBe(
+          entry.threadId,
         );
-      }).pipe(
-        Effect.provide(testLayer),
+      }
+      const state = fakeAuth();
+      const fixture = "inert-cli-contract-input";
+      const target = {
+        ...contract.answer,
+        origin: runtime.origin,
+        runtimeStatePath: "/sandbox/runtime/server-runtime.json",
+        dbPath: "/sandbox/state.sqlite",
+        descriptor: { ...descriptor, environmentId: contract.answer.environmentId },
+      } as Effect.Success<ReturnType<typeof resolveAgentTarget>>;
+      const request = { ...contract.request, thread: entry.threadId, token: fixture };
+      const answer = { ...contract.answer, threadId: entry.threadId };
+      const received = yield* executeAgentRequest(
+        target,
+        decodeAgentRequest(json(request)),
+        state.auth,
+      ).pipe(
+        Effect.provide(FetchHttpClient.layer),
         Effect.provideService(
           FetchHttpClient.Fetch,
           mockFetch(async (url, options) => {
-            const path = new URL(String(url)).pathname;
-            requests.push(path);
-            if (path !== "/api/orchestration/otis-caller") return Response.json(descriptor);
+            expect(new URL(String(url)).pathname).toBe("/api/orchestration/otis-caller");
             expect(options?.method).toBe("POST");
             expect(new Headers(options?.headers).has("authorization")).toBe(true);
             const forwarded = (await new Response(options?.body).json()) as {
               thread: string;
               token: string;
             };
-            expect(forwarded.thread).toBe(answer.threadId);
+            expect(forwarded.thread).toBe(entry.threadId);
             expect(forwarded.token === fixture).toBe(true);
-            return vouched
-              ? Response.json(answer)
-              : Response.json(
-                  { code: "not_found", reason: "otis_caller_not_vouched", traceId: null },
-                  { status: 404 },
-                );
+            return Response.json(answer);
           }),
         ),
       );
-      expect(yield* run).toEqual(answer);
-      expect(requests).toEqual(["/.well-known/t3/environment", "/api/orchestration/otis-caller"]);
+      expect(received).toEqual(answer);
+      expect(process.exitCode ?? 0).toBe(contract.successExitCode);
+      expect(JSON.parse(encodeAgentOutput(received))).toEqual(answer);
       expect(state.issued[0]?.scopes).toEqual([AuthOrchestrationReadScope]);
-      vouched = false;
-      expect((yield* Effect.flip(run)).message).toBe(
-        "T3 could not vouch for this caller, so start a new turn in the thread.",
+      expect(state.revoked).toEqual(["session-a"]);
+    }),
+  );
+
+  it.effect.each(contract.refusals)("emits the $name contract refusal and exit code", (row) =>
+    Effect.gen(function* () {
+      const previousExitCode = process.exitCode;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          process.exitCode = previousExitCode;
+        }),
       );
-      expect(state.revoked).toEqual(["session-a", "session-a"]);
+      const state = fakeAuth();
+      const request = { ...contract.request, token: "inert-cli-contract-input" };
+      const reason = (name: string) => name === row.name;
+      const input = reason("invalidJson")
+        ? "{"
+        : reason("unknownField")
+          ? json({ ...request, extra: true })
+          : reason("invalidThreadOrNonStringToken")
+            ? json({ ...request, thread: "", token: null })
+            : json(request);
+      const files = FileSystem.layerNoop({
+        readFileString: (path) =>
+          Effect.succeed(
+            path.endsWith("environment-id")
+              ? descriptor.environmentId
+              : reason("noRecordedRuntime")
+                ? ""
+                : json(
+                    reason("nonLoopbackOrigin")
+                      ? { ...runtime, origin: "https://example.test" }
+                      : runtime,
+                  ),
+          ),
+      });
+      yield* handleAgentCliFailure(
+        Effect.gen(function* () {
+          const decoded = yield* Effect.try({
+            try: () => decodeAgentRequest(input),
+            catch: (error) => error,
+          });
+          const target = yield* resolveAgentTarget("/sandbox");
+          return yield* executeAgentRequest(target, decoded, state.auth);
+        }).pipe(
+          Effect.provide(Layer.mergeAll(files, Path.layer, FetchHttpClient.layer)),
+          Effect.provideService(
+            FetchHttpClient.Fetch,
+            mockFetch(async (url) => {
+              if (new URL(String(url)).pathname === "/.well-known/t3/environment") {
+                return Response.json(
+                  reason("environmentDescriptorMismatch")
+                    ? { ...descriptor, environmentId: "other-environment" }
+                    : descriptor,
+                );
+              }
+              if (
+                reason("runtimeMismatch") ||
+                reason("wrongThread") ||
+                reason("wrongEnvironment")
+              ) {
+                return Response.json({
+                  ...contract.answer,
+                  environmentId: reason("wrongEnvironment")
+                    ? "other-environment"
+                    : descriptor.environmentId,
+                  threadId: reason("wrongThread") ? "other-thread" : request.thread,
+                  runtime: {
+                    ...runtime,
+                    pid: reason("runtimeMismatch") ? runtime.pid + 1 : runtime.pid,
+                  },
+                });
+              }
+              return Response.json(
+                { code: "not_found", reason: "otis_caller_not_vouched", traceId: null },
+                { status: 404 },
+              );
+            }),
+          ),
+        ),
+      );
+      expect(process.exitCode).toBe(row.exitCode);
+      const errors = yield* TestConsole.errorLines;
+      expect(errors).toHaveLength(1);
+      const stderr = errors.map(String).join("\n") + "\n";
+      expect(stderr.startsWith(row.stderrPrefix)).toBe(true);
+      expect(stderr).toBe(row.stderr);
+    }).pipe(Effect.provide(TestConsole.layer)),
+  );
+
+  it.effect.each([true, false])("reads the bridge status when supported (%s)", (supported) =>
+    Effect.gen(function* () {
+      const state = fakeAuth();
+      const status = { bridge: "otis", lastVerification: "refused" };
+      const result = yield* Effect.gen(function* () {
+        const target = yield* resolveAgentTarget("/sandbox");
+        return yield* executeAgentRequest(target, { kind: "capabilities" }, state.auth);
+      }).pipe(
+        Effect.provide(testLayer),
+        Effect.provideService(
+          FetchHttpClient.Fetch,
+          mockFetch(async (url) => {
+            switch (new URL(String(url)).pathname) {
+              case "/.well-known/t3/environment":
+                return Response.json(descriptor);
+              case "/api/orchestration/otis-caller/status":
+                return supported ? Response.json(status) : new Response(null, { status: 404 });
+              default:
+                return Response.json(shell);
+            }
+          }),
+        ),
+      );
+      expect(Object.hasOwn(result, "otisCaller")).toBe(supported);
+      if (supported) expect(result).toMatchObject({ otisCaller: status });
     }),
   );
 
