@@ -508,7 +508,10 @@ export class EnvironmentAuth extends Context.Service<
     readonly getDescriptor: () => Effect.Effect<ServerAuthDescriptor>;
     readonly getSessionState: (
       request: HttpServerRequest.HttpServerRequest,
-    ) => Effect.Effect<AuthSessionState, ServerAuthInternalError>;
+    ) => Effect.Effect<
+      { readonly state: AuthSessionState; readonly session?: AuthenticatedSession },
+      ServerAuthInternalError
+    >;
     readonly createBrowserSession: (
       credential: string,
       requestMetadata: AuthClientMetadata,
@@ -963,22 +966,21 @@ export const make = Effect.gen(function* () {
 
   const getSessionState: EnvironmentAuth["Service"]["getSessionState"] = (request) =>
     authenticateRequest(request).pipe(
-      Effect.map(
-        (session) =>
-          ({
-            authenticated: true,
-            auth: descriptor,
-            ...authScopeResponse(session.scopes),
-            sessionMethod: session.method,
-            sessionId: session.sessionId,
-            ...(session.expiresAt ? { expiresAt: DateTime.toUtc(session.expiresAt) } : {}),
-          }) satisfies AuthSessionState,
-      ),
+      Effect.map((session) => ({
+        session,
+        state: {
+          authenticated: true,
+          auth: descriptor,
+          ...authScopeResponse(session.scopes),
+          sessionMethod: session.method,
+          sessionId: session.sessionId,
+          ...(session.expiresAt ? { expiresAt: DateTime.toUtc(session.expiresAt) } : {}),
+        } satisfies AuthSessionState,
+      })),
       Effect.catchIf(isServerAuthCredentialError, () =>
         Effect.succeed({
-          authenticated: false,
-          auth: descriptor,
-        } satisfies AuthSessionState),
+          state: { authenticated: false, auth: descriptor } satisfies AuthSessionState,
+        }),
       ),
       Effect.withSpan("EnvironmentAuth.getSessionState"),
     );
