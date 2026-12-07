@@ -181,9 +181,13 @@ it.each([
 
     await userEvent.click(refreshButton());
 
-    expect(state.refreshProviders).toHaveBeenCalledWith({
+    expect(state.refreshProviders).toHaveBeenNthCalledWith(1, {
       environmentId,
-      input: { limitsOnly: true },
+      input: { limitsOnly: true, fresh: false },
+    });
+    expect(state.refreshProviders).toHaveBeenNthCalledWith(2, {
+      environmentId,
+      input: { limitsOnly: true, fresh: true },
     });
     await expect.element(resetsIn("1h 30m")).toBeVisible();
     await expect.element(resetsIn("2h 0m")).not.toBeInTheDocument();
@@ -243,7 +247,7 @@ it("waits for connection and refreshes new environments during a slow refresh", 
   await vi.waitFor(() => expect(state.refreshProviders).toHaveBeenCalledTimes(2));
   expect(state.refreshProviders).toHaveBeenLastCalledWith({
     environmentId: nextId,
-    input: { limitsOnly: true },
+    input: { limitsOnly: true, fresh: false },
   });
   await act(async () => finishRefresh());
 });
@@ -264,4 +268,9 @@ it("keeps manual refresh busy until the already-running automatic check settles"
 
   await act(async () => finishRefresh());
   await expect.element(refreshButton()).toHaveAttribute("aria-busy", "false");
+  expect(state.refreshProviders).toHaveBeenCalledTimes(2);
+  expect(state.refreshProviders).toHaveBeenLastCalledWith({
+    environmentId: _fixture.environmentId,
+    input: { limitsOnly: true, fresh: true },
+  });
 });
