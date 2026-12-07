@@ -1866,10 +1866,13 @@ export const layerWsRpc = (
             : directEndpoints.resolve(),
         });
 
+        const hostEnvironment = yield* HostProcess.Environment;
+        const usageAccount = hostEnvironment.T3CODE_USAGE_ACCOUNT?.trim();
         return {
           environment,
           auth,
           cwd: config.cwd,
+          ...(usageAccount ? { usageAccount } : {}),
           hostname: yield* HostProcess.Hostname,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
@@ -3573,12 +3576,14 @@ export const layerWsRpc = (
                         // Device trust has no incremental event older clients could decode.
                         change.type === "connectDevicesChanged"
                           ? loadAuthAccessSnapshot().pipe(
-                              Effect.map((payload): AuthAccessStreamEvent => ({
-                                version: 1,
-                                revision,
-                                type: "snapshot",
-                                payload,
-                              })),
+                              Effect.map(
+                                (payload): AuthAccessStreamEvent => ({
+                                  version: 1,
+                                  revision,
+                                  type: "snapshot",
+                                  payload,
+                                }),
+                              ),
                             )
                           : Effect.succeed(
                               toAuthAccessStreamEvent(change, revision, currentSessionId),

@@ -69,6 +69,8 @@ export const UsageCategoryCost = Schema.Struct({
 export type UsageCategoryCost = typeof UsageCategoryCost.Type;
 
 export const UsageBucket = Schema.Struct({
+  account: Schema.optional(TrimmedNonEmptyString),
+  machine: Schema.optional(TrimmedNonEmptyString),
   day: UsageDay,
   hourStart: Schema.optional(TrimmedNonEmptyString),
   provider: UsageProviderKind,
@@ -105,6 +107,7 @@ export const UsageBucket = Schema.Struct({
 export type UsageBucket = typeof UsageBucket.Type;
 
 export const UsageSourceFingerprint = Schema.Struct({
+  machine: Schema.optional(TrimmedNonEmptyString),
   hostId: TrimmedNonEmptyString,
   provider: UsageProviderKind,
   resolvedHomePath: TrimmedNonEmptyString,
@@ -162,6 +165,8 @@ export type UsageQuotaCredits = typeof UsageQuotaCredits.Type;
 export const UsageQuotaSample = Schema.Struct({
   observedAt: Schema.String,
   remainingPercent: Schema.Number,
+  account: Schema.optional(TrimmedNonEmptyString),
+  machine: Schema.optional(TrimmedNonEmptyString),
   resetsAt: Schema.String,
   credits: Schema.optional(UsageQuotaCredits),
 });
@@ -186,6 +191,8 @@ export type UsageQuotaHistory = typeof UsageQuotaHistory.Type;
  */
 export const UsageProviderQuotaHistory = Schema.Struct({
   provider: Schema.Literals(["claude"]),
+  account: Schema.optional(TrimmedNonEmptyString),
+  machine: Schema.optional(TrimmedNonEmptyString),
   windowId: TrimmedNonEmptyString,
   label: Schema.String,
   kind: Schema.Literals(["session", "weekly", "monthly", "other"]),
@@ -505,12 +512,19 @@ export const UsageReportRowLimit = PositiveInt.check(Schema.isLessThanOrEqualTo(
 export type UsageReportRowLimit = typeof UsageReportRowLimit.Type;
 
 const UsageReportRunId = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
+const UsageReportAccounts = Schema.Array(
+  TrimmedNonEmptyString.check(
+    Schema.isMaxLength(128),
+    Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/),
+  ),
+).check(Schema.isMinLength(1), Schema.isMaxLength(8));
 const UsageReportRunIds = Schema.Array(UsageReportRunId).check(
   Schema.isMinLength(1),
   Schema.isMaxLength(32),
 );
 
 export const UsageReportInput = Schema.Struct({
+  accounts: Schema.optional(UsageReportAccounts),
   mode: UsageReportMode,
   sinceDay: UsageDay,
   untilDay: UsageDay,
@@ -574,13 +588,26 @@ export const UsageReportTotals = Schema.Struct({
 });
 export type UsageReportTotals = typeof UsageReportTotals.Type;
 
+const UsageReportOwnership = {
+  account: TrimmedNonEmptyString,
+  machine: TrimmedNonEmptyString,
+};
+
+export const UsageReportAccountTotal = Schema.Struct({
+  ...UsageReportOwnership,
+  ...UsageReportTotals.fields,
+});
+export type UsageReportAccountTotal = typeof UsageReportAccountTotal.Type;
+
 export const UsageReportProviderRow = Schema.Struct({
+  ...UsageReportOwnership,
   provider: UsageProviderKind,
   ...UsageReportTotals.fields,
 });
 export type UsageReportProviderRow = typeof UsageReportProviderRow.Type;
 
 export const UsageReportModelRow = Schema.Struct({
+  ...UsageReportOwnership,
   provider: UsageProviderKind,
   model: TrimmedNonEmptyString,
   ...UsageReportTotals.fields,
@@ -588,6 +615,7 @@ export const UsageReportModelRow = Schema.Struct({
 export type UsageReportModelRow = typeof UsageReportModelRow.Type;
 
 export const UsageReportSeriesPoint = Schema.Struct({
+  ...UsageReportOwnership,
   day: UsageDay,
   /** UTC bucket start, present only for hourly series. */
   hourStart: Schema.optional(TrimmedNonEmptyString),
@@ -620,6 +648,7 @@ export const UsageReportCalculation = Schema.Struct({
 export type UsageReportCalculation = typeof UsageReportCalculation.Type;
 
 const UsageReportEnvelope = {
+  accounts: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   contractVersion: Schema.Literal(USAGE_REPORT_CONTRACT_VERSION),
   mode: UsageReportMode,
   readAt: Schema.String,
@@ -642,6 +671,7 @@ export const UsageReportThreadMapping = Schema.Literals([
 
 /** One provider-native session in the requested window. */
 export const UsageReportRunRow = Schema.Struct({
+  ...UsageReportOwnership,
   provider: UsageProviderKind,
   runId: UsageReportRunId,
   /** Null when the projected T3 session index has no exact, unique match. */
@@ -661,6 +691,7 @@ export type UsageReportRunRow = typeof UsageReportRunRow.Type;
 
 /** One local calendar day of an exact provider-native run. */
 export const UsageReportDailyRunRow = Schema.Struct({
+  ...UsageReportOwnership,
   day: UsageDay,
   provider: UsageProviderKind,
   runId: UsageReportRunId,
@@ -671,6 +702,7 @@ export const UsageReportDailyRunRow = Schema.Struct({
 export type UsageReportDailyRunRow = typeof UsageReportDailyRunRow.Type;
 
 export const UsageReportDailyUnattributedRow = Schema.Struct({
+  ...UsageReportOwnership,
   day: UsageDay,
   provider: UsageProviderKind,
   ...UsageReportTotals.fields,
@@ -679,6 +711,7 @@ export type UsageReportDailyUnattributedRow = typeof UsageReportDailyUnattribute
 
 /** Records with provider usage but no safe native run identity. */
 export const UsageReportUnattributedRun = Schema.Struct({
+  ...UsageReportOwnership,
   provider: UsageProviderKind,
   firstActivityAt: Schema.NullOr(Schema.String),
   lastActivityAt: Schema.NullOr(Schema.String),
@@ -697,6 +730,7 @@ export const UsageReportRunCoverage = Schema.Struct({
 export type UsageReportRunCoverage = typeof UsageReportRunCoverage.Type;
 
 export const UsageReportRuns = Schema.Struct({
+  accountTotals: Schema.Array(UsageReportAccountTotal),
   ...UsageReportEnvelope,
   mode: Schema.Literal("runs"),
   runs: Schema.Array(UsageReportRunRow),
@@ -708,14 +742,14 @@ export const UsageReportRuns = Schema.Struct({
   dailyUnattributed: Schema.Array(UsageReportDailyUnattributedRow),
   totalDailyUnattributed: NonNegativeInt,
   dailyUnattributedTruncated: Schema.Boolean,
-  /** At most one row per known provider; independent of the run row limit. */
-  unattributed: Schema.Array(UsageReportUnattributedRun).check(Schema.isMaxLength(10)),
+  unattributed: Schema.Array(UsageReportUnattributedRun),
   runCoverage: UsageReportRunCoverage,
   threadMappingStatus: Schema.Literals(["complete", "partial", "notRequested"]),
 });
 export type UsageReportRuns = typeof UsageReportRuns.Type;
 
 export const UsageReportOverview = Schema.Struct({
+  accountTotals: Schema.Array(UsageReportAccountTotal),
   ...UsageReportEnvelope,
   mode: Schema.Literal("overview"),
   totals: UsageReportTotals,
@@ -723,6 +757,7 @@ export const UsageReportOverview = Schema.Struct({
 export type UsageReportOverview = typeof UsageReportOverview.Type;
 
 export const UsageReportProviders = Schema.Struct({
+  accountTotals: Schema.Array(UsageReportAccountTotal),
   ...UsageReportEnvelope,
   mode: Schema.Literal("providers"),
   rows: Schema.Array(UsageReportProviderRow),
@@ -751,6 +786,7 @@ export const UsageReportSeries = Schema.Struct({
 export type UsageReportSeries = typeof UsageReportSeries.Type;
 
 export const UsageReportQuotaCost = Schema.Struct({
+  ...UsageReportOwnership,
   intervalId: TrimmedNonEmptyString,
   fingerprint: UsageSourceFingerprint,
   sinceTime: TrimmedNonEmptyString,
@@ -770,6 +806,7 @@ export const UsageReportQuotaCost = Schema.Struct({
 export type UsageReportQuotaCost = typeof UsageReportQuotaCost.Type;
 
 export const UsageReportQuota = Schema.Struct({
+  providerQuotaHistories: Schema.optional(Schema.Array(UsageProviderQuotaHistory)),
   ...UsageReportEnvelope,
   mode: Schema.Literal("quota"),
   quotaHistory: UsageQuotaHistory,

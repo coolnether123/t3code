@@ -58,6 +58,7 @@ import {
   resolveCodexHomeLayout,
 } from "../provider/Drivers/CodexHomeLayout.ts";
 import {
+  type BucketDimensions,
   canonicalModelFilter,
   makeDayFormatter,
   resolveModelAliases,
@@ -262,15 +263,20 @@ function mapRepeatedInputSummary(
   const mapModelCosts = (
     modelCosts: readonly RepeatedInputAggregateResult["items"][number]["modelCosts"][number][],
   ): UsageRepeatedInputModelCost[] =>
-    modelCosts.map((modelCost): UsageRepeatedInputModelCost => ({
-      // Unknown model identity is retained under a stable display key. Its
-      // nullable price status remains unpriced and is never treated as free.
-      model: modelCost.model ?? "unknown",
-      directTokens: modelCost.directTokens,
-      estimatedApiCostUsd: repeatedInputPrice(modelCost.estimatedApiCostUsd, modelCost.priceStatus),
-      priceStatus: modelCost.priceStatus,
-      occurrences: modelCost.occurrences,
-    }));
+    modelCosts.map(
+      (modelCost): UsageRepeatedInputModelCost => ({
+        // Unknown model identity is retained under a stable display key. Its
+        // nullable price status remains unpriced and is never treated as free.
+        model: modelCost.model ?? "unknown",
+        directTokens: modelCost.directTokens,
+        estimatedApiCostUsd: repeatedInputPrice(
+          modelCost.estimatedApiCostUsd,
+          modelCost.priceStatus,
+        ),
+        priceStatus: modelCost.priceStatus,
+        occurrences: modelCost.occurrences,
+      }),
+    );
   const items: UsageRepeatedInputItem[] = aggregate.items.map((item) => ({
     displayName: item.displayName,
     sourceKind: item.sourceKind,
@@ -444,10 +450,13 @@ const RatesCacheFile = Schema.Struct({
 });
 const UsageImportsFile = Schema.Struct({
   version: Schema.Literal(1),
+  otisReceiptDirectory: Schema.optional(Schema.String),
   sources: Schema.Array(
     Schema.Struct({
-      provider: Schema.Literals(["chatgpt", "aistudio"]),
+      provider: Schema.Literals(["chatgpt", "aistudio", "codex", "claude"]),
       path: Schema.String,
+      account: Schema.optional(Schema.String),
+      machine: Schema.optional(Schema.String),
     }),
   ),
 });
@@ -562,6 +571,7 @@ export const make = Effect.gen(function* () {
 
   setPromptIndexCutover(yield* promptCutoverEnabled(hostEnvironment, fileSystem));
   const hostname = yield* HostProcess.Hostname;
+  const localAccount = hostEnvironment.T3CODE_USAGE_ACCOUNT?.trim() || "jared";
   const homeDirectory = yield* HostProcess.HomeDirectory;
   const hostIdPath = path.join(config.baseDir, "usage-host-id");
   const explicitHostId = hostEnvironment["T3CODE_HOST_ID"]?.trim();
@@ -656,7 +666,79 @@ export const make = Effect.gen(function* () {
   // resident. See usageScanStore for why the whole-document cache was retired.
   const scanStore = UsageScanStore.open(path.join(config.stateDir, "usage-scan-cache.sqlite"));
   const usageImportsPath = path.join(config.stateDir, "usage-imports.json");
-  const quotaCostLedgerPath = path.join(config.stateDir, "usage-quota-cost-ledger.json");
+  const readImports = fileSystem.readFileString(usageImportsPath).pipe(
+    Effect.flatMap(decodeUsageImports),
+    Effect.orElseSucceed(() => null),
+  );
+  const decodeReceipt = Schema.decodeUnknownOption(
+    Schema.fromJsonString(
+      Schema.Struct({
+        provider: Schema.String,
+        account: Schema.optional(Schema.String),
+        threadId: Schema.NullOr(Schema.String),
+        status: Schema.optional(Schema.String),
+      }),
+    ),
+  );
+  const receiptCache = new Map<
+    string,
+    { readonly threadId: string; readonly account: string } | null
+  >();
+  const receiptLock = yield* Semaphore.make(1);
+  const readWorkerAccounts = Effect.fn("UsageService.readWorkerAccounts")(function* (
+    directory: string,
+  ) {
+    const names = yield* fileSystem.readDirectory(directory).pipe(Effect.orElseSucceed(() => []));
+    const accounts = new Map<string, string>();
+    const receipts = yield* Effect.forEach(
+      names.filter((name) => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.json$/i.test(name)),
+      Effect.fnUntraced(function* (name) {
+        const file = path.join(directory, name);
+        const cached = receiptCache.get(file);
+        if (cached !== undefined) return cached;
+        const result = yield* fileSystem.readFileString(file).pipe(
+          Effect.map((text) => Option.getOrUndefined(decodeReceipt(text))),
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (!result?.threadId || !result.account || result.provider !== "codex-cli") {
+          if (
+            result &&
+            (result.provider !== "codex-cli" ||
+              ["completed", "failed", "cancelled"].includes(result.status ?? ""))
+          ) {
+            receiptCache.set(file, null);
+          }
+          return undefined;
+        }
+        const identity = { threadId: result.threadId, account: result.account };
+        receiptCache.set(file, identity);
+        return identity;
+      }),
+      { concurrency: 12 },
+    );
+    for (const receipt of receipts) {
+      if (!receipt) continue;
+      const prior = accounts.get(receipt.threadId);
+      accounts.set(
+        receipt.threadId,
+        prior === undefined || prior === receipt.account ? receipt.account : "unknown",
+      );
+    }
+    return accounts;
+  }, receiptLock.withPermit);
+  type TranscriptDirectory = {
+    readonly provider: UsageProviderKind;
+    readonly dir: string;
+    readonly account: string;
+    readonly machine: string;
+    readonly imported?: boolean;
+  };
+  const quotaCostLedgerPath = path.join(
+    config.stateDir,
+    localAccount === "jared"
+      ? "usage-quota-cost-ledger-by-account.json"
+      : `usage-quota-cost-ledger-${encodeURIComponent(localAccount)}.json`,
+  );
   let quotaCostLedger: readonly QuotaCostLedgerRow[] =
     yield* readQuotaCostLedger(quotaCostLedgerPath);
   let quotaCostLedgerDirty = false;
@@ -800,6 +882,7 @@ export const make = Effect.gen(function* () {
   /** Resolves the transcript directory for each provider. */
   const resolveTranscriptDirs = Effect.fn("UsageService.resolveTranscriptDirs")(function* (
     settings: ServerSettingsValue,
+    imports: typeof UsageImportsFile.Type | null,
   ) {
     const claudeInstances = Object.values(settings.providerInstances).filter(
       (instance) => instance.driver === "claudeAgent",
@@ -857,13 +940,8 @@ export const make = Effect.gen(function* () {
     );
     const geminiHome = path.join(homeDirectory, ".gemini");
 
-    const imports = yield* fileSystem.readFileString(usageImportsPath).pipe(
-      Effect.flatMap((raw) => decodeUsageImports(raw)),
-      Effect.orElseSucceed(() => null),
-    );
-
     const claudeDesktopLocalAgentDir = resolveClaudeDesktopLocalAgentDir(hostEnvironment.APPDATA);
-    const directories = [
+    const localDirectories = [
       ...(claudeDesktopLocalAgentDir === null
         ? []
         : [{ provider: "claude" as const, dir: claudeDesktopLocalAgentDir }]),
@@ -874,20 +952,39 @@ export const make = Effect.gen(function* () {
       ]),
       { provider: "gemini" as const, dir: path.join(geminiHome, "tmp") },
       { provider: "gemini" as const, dir: path.join(geminiHome, "antigravity", "brain") },
-
-      ...(imports?.sources ?? [])
-        .filter((source) => source.path.trim().length > 0)
-        .map((source) => ({ provider: source.provider, dir: path.resolve(source.path) })),
+    ];
+    const directories: TranscriptDirectory[] = [
+      ...(imports?.sources ?? []).flatMap((source) => {
+        if (!source.path.trim()) return [];
+        const dir = path.resolve(source.path);
+        const roots =
+          source.provider === "codex" &&
+          !["sessions", "archived_sessions"].includes(path.basename(dir))
+            ? [path.join(dir, "sessions"), path.join(dir, "archived_sessions")]
+            : [dir];
+        return roots.map((root) => ({
+          provider: source.provider,
+          dir: root,
+          account: source.account?.trim() || "unknown",
+          machine: source.machine?.trim() || "unknown",
+          imported: true,
+        }));
+      }),
+      ...localDirectories.map((source) => ({
+        ...source,
+        account: localAccount,
+        machine: hostname,
+      })),
     ];
     const seen = new Set<string>();
-    const resolved = yield* Effect.forEach(directories, ({ provider, dir }) =>
-      fileSystem.realPath(dir).pipe(
-        Effect.orElseSucceed(() => dir),
-        Effect.map((dir) => ({ provider, dir })),
+    const resolved = yield* Effect.forEach(directories, (source) =>
+      fileSystem.realPath(source.dir).pipe(
+        Effect.orElseSucceed(() => source.dir),
+        Effect.map((dir) => ({ ...source, dir })),
       ),
     );
     return resolved.filter(({ provider, dir }) => {
-      const key = provider + "\0" + dir;
+      const key = provider + "\\0" + dir;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -896,7 +993,8 @@ export const make = Effect.gen(function* () {
 
   type UsageReadContext = {
     readonly settings: ServerSettingsValue;
-    readonly dirs: readonly { readonly provider: UsageProviderKind; readonly dir: string }[];
+    readonly dirs: readonly TranscriptDirectory[];
+    readonly workerAccounts: ReadonlyMap<string, string>;
   };
 
   type UsageReadProgress = {
@@ -908,13 +1006,31 @@ export const make = Effect.gen(function* () {
     aggregator: UsageAggregator | undefined;
   };
 
-  const resolveReadContext = Effect.fn("UsageService.resolveReadContext")(function* () {
+  const resolveReadContext = Effect.fn("UsageService.resolveReadContext")(function* (
+    input: UsageSummaryInput,
+  ) {
     const settings = yield* readSettings;
-    const dirs = yield* resolveTranscriptDirs(settings).pipe(
+    const imports = yield* readImports;
+    const dirs = yield* resolveTranscriptDirs(settings, imports).pipe(
       Effect.provideService(Path.Path, path),
       Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
     );
-    return { settings, dirs } satisfies UsageReadContext;
+    const receiptDirectory =
+      imports?.otisReceiptDirectory ??
+      (hostEnvironment.LOCALAPPDATA
+        ? path.join(
+            hostEnvironment.LOCALAPPDATA,
+            "Otis",
+            "agent-execution-host",
+            "data",
+            "native-cli-receipts",
+          )
+        : undefined);
+    const workerAccounts =
+      receiptDirectory && (input.providers?.includes("codex") ?? true)
+        ? yield* readWorkerAccounts(receiptDirectory)
+        : new Map<string, string>();
+    return { settings, dirs, workerAccounts } satisfies UsageReadContext;
   });
 
   /**
@@ -1445,7 +1561,7 @@ export const make = Effect.gen(function* () {
         ? 0
         : Math.max(0, startedAtMs - settings.usageHistoryRetentionDays * 24 * 60 * 60 * 1000);
     let dirs = context.dirs;
-    const claudeDir = dirs.find((source) => source.provider === "claude")?.dir;
+    const claudeDir = dirs.find((source) => source.provider === "claude" && !source.imported)?.dir;
     if (claudeDir !== undefined) {
       const claudeHome =
         path.basename(path.dirname(claudeDir)) === ".claude"
@@ -1466,7 +1582,9 @@ export const make = Effect.gen(function* () {
           )?.rootPath;
         if (retainedRoot !== undefined) {
           dirs = dirs.map((source) =>
-            source.provider === "claude" ? { ...source, dir: retainedRoot } : source,
+            source.provider === "claude" && source.dir === claudeDir
+              ? { ...source, dir: retainedRoot }
+              : source,
           );
         }
       }
@@ -1503,7 +1621,25 @@ export const make = Effect.gen(function* () {
     // a window is filtered without decoding any history it does not need.
     const cacheEntryTouchesWindow = (meta: CachedFileMeta) => meta.latestMs >= windowStartMs;
 
+    const directoriesBySource = new Map(
+      dirs.map((source) => [source.provider + "\\0" + source.dir, source] as const),
+    );
+    const ownership = (record: BucketDimensions) => {
+      const source = directoriesBySource.get(record.provider + "\\0" + (record.sourcePath ?? ""));
+      const workerAccount =
+        record.provider === "codex" && !source?.imported && record.nativeSessionId
+          ? context.workerAccounts.get(record.nativeSessionId)
+          : undefined;
+      return {
+        account: workerAccount ?? source?.account ?? localAccount,
+        machine: source?.machine ?? hostname,
+      };
+    };
+    const accountQuotaRecord = (record: BucketDimensions, dir: string) =>
+      quotaIntervals.length > 0 &&
+      ownership({ ...record, sourcePath: dir }).account === localAccount;
     const aggregator = new UsageAggregator({
+      ownership,
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
       untilDay: input.untilDay,
@@ -1585,12 +1721,13 @@ export const make = Effect.gen(function* () {
     );
     const plannedSources = yield* Effect.forEach(
       activeDirs,
-      Effect.fnUntraced(function* ({ provider, dir }) {
+      Effect.fnUntraced(function* (source) {
+        const { provider, dir } = source;
         const volumeId = yield* Effect.promise(() => readDirectoryVolumeId(dir));
         const exists = yield* fileSystem
           .exists(dir)
           .pipe(Effect.catchCause(() => Effect.succeed(false)));
-        if (!exists) return { provider, dir, volumeId, exists: false as const };
+        if (!exists) return { ...source, volumeId, exists: false as const };
 
         const coverageKey = `${provider}\u0000${dir}`;
         const coverage = scanStore.coverage(provider, dir);
@@ -1617,8 +1754,7 @@ export const make = Effect.gen(function* () {
               ),
             );
         return {
-          provider,
-          dir,
+          ...source,
           volumeId,
           exists: true as const,
           coverageKey,
@@ -1631,7 +1767,7 @@ export const make = Effect.gen(function* () {
     ).pipe(Effect.withSpan("UsageService.planTranscriptSources"));
 
     for (const source of plannedSources) {
-      const { provider, dir, volumeId } = source;
+      const { provider, dir, machine, volumeId } = source;
       const physicalId = yield* physicalSourceId(dir);
       const identity = physicalId === undefined ? {} : { physicalSourceId: physicalId };
       if (!source.exists) {
@@ -1653,7 +1789,7 @@ export const make = Effect.gen(function* () {
         let scannedFiles = 0;
         const retainedVolumeId = coverage?.volumeId ?? volumeId;
         const quota = new QuotaCostAccumulator(
-          provider === quotaProvider ? quotaIntervals : [],
+          provider === quotaProvider && source.account === localAccount ? quotaIntervals : [],
           scanRates,
           createOverrideRateTable(settings.usagePriceOverrides),
           quotaProvider,
@@ -1669,7 +1805,7 @@ export const make = Effect.gen(function* () {
             const record = applyCodexServiceTier(rawRecord, tiers, fastWindows);
             if (aggregator.add({ ...record, sourcePath: dir })) {
               if (record.sessionId.length > 0) sessionIds.add(record.sessionId);
-              if (quotaIntervals.length > 0) quota.add(record);
+              if (accountQuotaRecord(record, dir)) quota.add(record);
             }
           }
         }
@@ -1682,6 +1818,7 @@ export const make = Effect.gen(function* () {
               provider,
               resolvedHomePath: dir,
               volumeId: retainedVolumeId,
+              machine,
               ...identity,
             },
           });
@@ -1692,6 +1829,7 @@ export const make = Effect.gen(function* () {
             provider,
             resolvedHomePath: dir,
             volumeId: retainedVolumeId,
+            machine,
             ...identity,
           },
           status: retainedFiles.length > 0 ? "partial" : "missing",
@@ -1882,7 +2020,7 @@ export const make = Effect.gen(function* () {
       // session spans days and models, so clients total this figure instead.
       const sessionIds = new Set<string>();
       const quota = new QuotaCostAccumulator(
-        provider === quotaProvider ? quotaIntervals : [],
+        provider === quotaProvider && source.account === localAccount ? quotaIntervals : [],
         scanRates,
         createOverrideRateTable(settings.usagePriceOverrides),
         quotaProvider,
@@ -1963,7 +2101,7 @@ export const make = Effect.gen(function* () {
                 const record = applyCodexServiceTier(rawRecord, tiers, fastWindows);
                 if (aggregator.add({ ...record, sourcePath: dir })) {
                   if (record.sessionId.length > 0) sessionIds.add(record.sessionId);
-                  if (quotaIntervals.length > 0) quota.add(record);
+                  if (accountQuotaRecord(record, dir)) quota.add(record);
                 }
               }
             }
@@ -2118,7 +2256,7 @@ export const make = Effect.gen(function* () {
           // admits boundary files whose records fall outside the range.
           if (aggregator.add({ ...record, sourcePath: dir })) {
             if (record.sessionId.length > 0) sessionIds.add(record.sessionId);
-            if (quotaIntervals.length > 0) quota.add(record);
+            if (accountQuotaRecord(record, dir)) quota.add(record);
           }
         }
       }
@@ -2154,13 +2292,13 @@ export const make = Effect.gen(function* () {
         for (const group of index.groups) {
           if (!aggregator.addGroup(group)) continue;
           if (group.sessionId.length > 0) sessionIds.add(group.sessionId);
-          if (quotaIntervals.length > 0) quota.addGroup(group, windowSinceMs, windowUntilMs);
+          if (accountQuotaRecord(group, dir)) quota.addGroup(group, windowSinceMs, windowUntilMs);
         }
         // Keys another transcript also holds resolve in file order, first copy wins.
         for (const priced of index.shared) {
           if (!aggregator.addPriced(priced)) continue;
           if (priced.record.sessionId.length > 0) sessionIds.add(priced.record.sessionId);
-          if (quotaIntervals.length > 0) quota.addPriced(priced);
+          if (accountQuotaRecord(priced.record, dir)) quota.addPriced(priced);
         }
       }
 
@@ -2208,11 +2346,11 @@ export const make = Effect.gen(function* () {
         quotaCosts.push({
           ...cost,
           complete: scanCompleted,
-          fingerprint: { hostId, provider, resolvedHomePath: dir, volumeId, ...identity },
+          fingerprint: { hostId, provider, resolvedHomePath: dir, volumeId, machine, ...identity },
         });
       }
       sources.push({
-        fingerprint: { hostId, provider, resolvedHomePath: dir, volumeId, ...identity },
+        fingerprint: { hostId, provider, resolvedHomePath: dir, volumeId, machine, ...identity },
         status: !scanCompleted || malformedRecords > 0 ? "partial" : "ok",
         scannedFiles,
         skippedFiles,
@@ -2610,14 +2748,18 @@ export const make = Effect.gen(function* () {
           }
           if (input.quotaHistoryOnly) return yield* readSummaryUnlocked(input, undefined, progress);
           yield* ensureCachedRates;
-          const context = yield* resolveReadContext();
+          const context = yield* resolveReadContext(input);
           resolvedDirs = context.dirs;
-          const key = repeatedAwareSummaryCacheKey(
-            input,
-            context.settings.usagePriceOverrides,
-            context.settings.usageModelAliases,
-          );
-          const reportKey = rememberReport ? encodeBatchKey([key, context.dirs]) : undefined;
+          const key = encodeBatchKey([
+            repeatedAwareSummaryCacheKey(
+              input,
+              context.settings.usagePriceOverrides,
+              context.settings.usageModelAliases,
+            ),
+            context.dirs,
+            [...context.workerAccounts],
+          ]);
+          const reportKey = rememberReport ? key : undefined;
           if (!input.refresh && reportKey !== undefined) {
             const snapshot = reportSnapshots.get(reportKey, yield* Clock.currentTimeMillis);
             if (snapshot !== undefined) return snapshot;
@@ -2626,12 +2768,12 @@ export const make = Effect.gen(function* () {
           // calculations remain usable when this request reaches its deadline.
           const sources = yield* Effect.forEach(
             context.dirs.filter(
-              ({ provider }) =>
+              ({ provider, account }) =>
                 (input.quotaIntervals === undefined ||
-                  provider === (input.quotaProvider ?? "codex")) &&
+                  (account === localAccount && provider === (input.quotaProvider ?? "codex"))) &&
                 (input.providers === undefined || input.providers.includes(provider)),
             ),
-            Effect.fnUntraced(function* ({ provider, dir }) {
+            Effect.fnUntraced(function* ({ provider, dir, machine }) {
               const volumeId = yield* Effect.promise(() => readDirectoryVolumeId(dir));
               const exists = yield* fileSystem.exists(dir).pipe(Effect.orElseSucceed(() => false));
               return {
@@ -2640,6 +2782,7 @@ export const make = Effect.gen(function* () {
                   provider,
                   resolvedHomePath: dir,
                   volumeId,
+                  machine,
                 },
                 status: exists ? ("partial" as const) : ("missing" as const),
                 scannedFiles: 0,
@@ -2729,6 +2872,7 @@ export const make = Effect.gen(function* () {
             context.settings.usageModelAliases,
             ratesRevision,
             context.dirs,
+            [...context.workerAccounts],
           ]);
           let shared = inFlightSummaries.get(batchKey);
           if (shared?.started) {
@@ -3005,13 +3149,17 @@ export const make = Effect.gen(function* () {
         ? {}
         : input.quotaIntervals === undefined
           ? { quotaHistoryOnly: true }
-          : { includeQuotaHistory: true, quotaIntervals: input.quotaIntervals }),
+          : input.accounts !== undefined && !input.accounts.includes(localAccount)
+            ? { quotaHistoryOnly: true }
+            : { includeQuotaHistory: true, quotaIntervals: input.quotaIntervals }),
     };
     const summary = yield* readSummary(summaryInput, input.mode !== "quota");
     const report = projectUsageReport(
       summary,
       input,
       makeUsageReportCalculation(summary.pricing, settings.usagePriceOverrides),
+      localAccount,
+      hostname,
     );
     if (report.mode !== "runs" || (report.runs.length === 0 && report.dailyRuns.length === 0))
       return report;

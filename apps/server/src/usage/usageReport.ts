@@ -2,6 +2,7 @@ import type {
   UsageBucket,
   UsageDay,
   UsageQuotaCost,
+  UsageQuotaSample,
   UsageQuotaCostSnapshot,
   UsageReport,
   UsageReportCalculation,
@@ -68,7 +69,41 @@ type MutableRollup = {
   sessions: number;
 };
 
+const ownership = (bucket: UsageBucket) => ({
+  account: bucket.account ?? "unknown",
+  machine: bucket.machine ?? "unknown",
+});
+
+const ownershipKey = (bucket: UsageBucket) => {
+  const { account, machine } = ownership(bucket);
+  return [account, machine].join("\u0000");
+};
+
+function accountTotals(buckets: readonly UsageBucket[]) {
+  const rollups = new Map<string, MutableRollup>();
+  const machines = new Map<string, Set<string>>();
+  for (const bucket of buckets) {
+    const { account, machine } = ownership(bucket);
+    addToMap(rollups, account, bucket);
+    const known = machines.get(account) ?? new Set<string>();
+    known.add(machine);
+    machines.set(account, known);
+  }
+  return [...rollups.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([account, rollup]) => {
+      const known = machines.get(account)!;
+      return {
+        account,
+        machine: known.size === 1 ? [...known][0]! : "multiple",
+        ...toTotals(rollup),
+      };
+    });
+}
+
 type MutableRunRollup = {
+  readonly account: string;
+  readonly machine: string;
   readonly provider: UsageProviderKind;
   readonly runId: string;
   readonly rollup: MutableRollup;
@@ -78,6 +113,8 @@ type MutableRunRollup = {
 };
 
 type MutableUnattributedRollup = {
+  readonly account: string;
+  readonly machine: string;
   readonly provider: UsageProviderKind;
   readonly rollup: MutableRollup;
   firstActivityAt: string | null;
@@ -169,35 +206,39 @@ function runRows(summary: UsageSummary): {
   const runs = new Map<string, MutableRunRollup>();
   const dailyRuns = new Map<string, MutableRollup>();
   const dailyUnattributed = new Map<string, MutableRollup>();
-  const unattributed = new Map<UsageProviderKind, MutableUnattributedRollup>();
+  const unattributed = new Map<string, MutableUnattributedRollup>();
   let attributedRecords = 0;
   let unattributedRecords = 0;
 
   for (const bucket of summary.buckets) {
+    const owner = ownershipKey(bucket);
+    const providerOwner = [bucket.provider, owner].join("\u0000");
     const runId = bucket.runId;
     if (runId === undefined || runId.trim().length === 0 || runId.length > 512) {
-      let row = unattributed.get(bucket.provider);
+      let row = unattributed.get(providerOwner);
       if (row === undefined) {
         row = {
           provider: bucket.provider,
+          ...ownership(bucket),
           rollup: emptyRollup(),
           firstActivityAt: null,
           lastActivityAt: null,
         };
-        unattributed.set(bucket.provider, row);
+        unattributed.set(providerOwner, row);
       }
       addBucket(row.rollup, bucket);
-      addToMap(dailyUnattributed, `${bucket.day}\u0000${bucket.provider}`, bucket);
+      addToMap(dailyUnattributed, `${bucket.day}\u0000${providerOwner}`, bucket);
       updateActivityBounds(row, bucket);
       unattributedRecords += bucket.records;
       continue;
     }
 
-    const key = `${bucket.provider}\u0000${runId}`;
+    const key = `${providerOwner}\u0000${runId}`;
     let row = runs.get(key);
     if (row === undefined) {
       row = {
         provider: bucket.provider,
+        ...ownership(bucket),
         runId,
         rollup: emptyRollup(),
         models: new Set(),
@@ -207,7 +248,7 @@ function runRows(summary: UsageSummary): {
       runs.set(key, row);
     }
     addBucket(row.rollup, bucket);
-    addToMap(dailyRuns, `${bucket.day}\u0000${bucket.provider}\u0000${runId}`, bucket);
+    addToMap(dailyRuns, `${bucket.day}\u0000${providerOwner}\u0000${runId}`, bucket);
     row.models.add(bucket.model);
     updateActivityBounds(row, bucket);
     attributedRecords += bucket.records;
@@ -220,6 +261,8 @@ function runRows(summary: UsageSummary): {
       const totals = toTotals(rollup);
       return {
         provider: row.provider,
+        account: row.account,
+        machine: row.machine,
         runId: row.runId,
         threadId: null,
         threadMapping: "unavailable",
@@ -247,19 +290,26 @@ function runRows(summary: UsageSummary): {
     );
 
   const unattributedRows = [...unattributed.values()]
-    .map((row): UsageReportUnattributedRun => ({
-      provider: row.provider,
-      firstActivityAt: row.firstActivityAt,
-      lastActivityAt: row.lastActivityAt,
-      ...toTotals(row.rollup),
-    }))
+    .map(
+      (row): UsageReportUnattributedRun => ({
+        provider: row.provider,
+        account: row.account,
+        machine: row.machine,
+        firstActivityAt: row.firstActivityAt,
+        lastActivityAt: row.lastActivityAt,
+        ...toTotals(row.rollup),
+      }),
+    )
     .sort((left, right) => left.provider.localeCompare(right.provider));
 
   const dailyRunRows = [...dailyRuns.entries()]
     .map(([key, rollup]): UsageReportDailyRunRow => {
-      const [day = "", provider = "", runId = ""] = key.split("\u0000");
+      const [day = "", provider = "", account = "unknown", machine = "unknown", runId = ""] =
+        key.split("\u0000");
       return {
         day: day as UsageDay,
+        account,
+        machine,
         provider: provider as UsageProviderKind,
         runId,
         threadId: null,
@@ -276,8 +326,15 @@ function runRows(summary: UsageSummary): {
     );
   const dailyUnattributedRows = [...dailyUnattributed.entries()]
     .map(([key, rollup]): UsageReportDailyUnattributedRow => {
-      const [day = "", provider = ""] = key.split("\u0000");
-      return { day: day as UsageDay, provider: provider as UsageProviderKind, ...toTotals(rollup) };
+      const [day = "", provider = "", account = "unknown", machine = "unknown"] =
+        key.split("\u0000");
+      return {
+        day: day as UsageDay,
+        provider: provider as UsageProviderKind,
+        account,
+        machine,
+        ...toTotals(rollup),
+      };
     })
     .sort(
       (left, right) =>
@@ -355,6 +412,7 @@ function calculationEnvelope(
   return {
     contractVersion: 1 as const,
     mode: input.mode,
+    ...(input.accounts === undefined ? {} : { accounts: input.accounts }),
     readAt: summary.readAt,
     timeZone: summary.timeZone,
     sinceDay: summary.sinceDay,
@@ -379,13 +437,16 @@ function compareRollups(
 function modelRows(summary: UsageSummary): UsageReportModelRow[] {
   const rows = new Map<string, MutableRollup>();
   for (const bucket of summary.buckets)
-    addToMap(rows, `${bucket.provider}\u0000${bucket.model}`, bucket);
+    addToMap(rows, `${bucket.provider}\u0000${bucket.model}\u0000${ownershipKey(bucket)}`, bucket);
   return [...rows.entries()]
     .map(([key, rollup]) => {
-      const [provider = "", model = ""] = key.split("\u0000");
+      const [provider = "", model = "", account = "unknown", machine = "unknown"] =
+        key.split("\u0000");
       return {
         provider: provider as UsageProviderKind,
         model,
+        account,
+        machine,
         ...toTotals(rollup),
       } as UsageReportModelRow;
     })
@@ -399,12 +460,13 @@ function modelRows(summary: UsageSummary): UsageReportModelRow[] {
 
 function providerRows(summary: UsageSummary) {
   const rows = new Map<string, MutableRollup>();
-  for (const bucket of summary.buckets) addToMap(rows, bucket.provider, bucket);
+  for (const bucket of summary.buckets)
+    addToMap(rows, [bucket.provider, ownershipKey(bucket)].join("\u0000"), bucket);
   return [...rows.entries()]
-    .map(([provider, rollup]) => ({
-      provider: provider as UsageProviderKind,
-      ...toTotals(rollup),
-    }))
+    .map(([key, rollup]) => {
+      const [provider = "", account = "unknown", machine = "unknown"] = key.split("\u0000");
+      return { provider: provider as UsageProviderKind, account, machine, ...toTotals(rollup) };
+    })
     .sort((left, right) =>
       compareRollups({ key: left.provider, rollup: left }, { key: right.provider, rollup: right }),
     );
@@ -416,14 +478,17 @@ function seriesPoints(
 ): UsageReportSeriesPoint[] {
   const rows = new Map<string, MutableRollup>();
   for (const bucket of summary.buckets) {
-    const key = `${bucket.day}\u0000${resolution === "hour" ? (bucket.hourStart ?? "") : ""}`;
+    const key = `${bucket.day}\u0000${resolution === "hour" ? (bucket.hourStart ?? "") : ""}\u0000${ownershipKey(bucket)}`;
     addToMap(rows, key, bucket);
   }
   return [...rows.entries()]
     .map(([key, rollup]) => {
-      const [day = "", hourStart = ""] = key.split("\u0000");
+      const [day = "", hourStart = "", account = "unknown", machine = "unknown"] =
+        key.split("\u0000");
       return {
         day,
+        account,
+        machine,
         ...(hourStart === "" ? {} : { hourStart }),
         ...toTotals(rollup),
       } as UsageReportSeriesPoint;
@@ -436,6 +501,9 @@ function seriesPoints(
 }
 
 function quotaModels(
+  provider: UsageProviderKind,
+  account: string,
+  machine: string,
   models: readonly {
     readonly model: string;
     readonly totals: UsageTokenTotals;
@@ -445,17 +513,21 @@ function quotaModels(
   }[],
 ): UsageReportModelRow[] {
   return models
-    .map((model): UsageReportModelRow => ({
-      provider: "codex",
-      model: model.model,
-      totals: model.totals,
-      costUsd: model.costUsd,
-      cacheSavingsUsd: 0,
-      records: model.records,
-      pricedRecords: Math.max(0, model.records - model.unpricedRecords),
-      unpricedRecords: model.unpricedRecords,
-      sessions: 0,
-    }))
+    .map(
+      (model): UsageReportModelRow => ({
+        provider,
+        account,
+        machine,
+        model: model.model,
+        totals: model.totals,
+        costUsd: model.costUsd,
+        cacheSavingsUsd: 0,
+        records: model.records,
+        pricedRecords: Math.max(0, model.records - model.unpricedRecords),
+        unpricedRecords: model.unpricedRecords,
+        sessions: 0,
+      }),
+    )
     .sort(
       (left, right) =>
         right.costUsd - left.costUsd ||
@@ -466,6 +538,7 @@ function quotaModels(
 
 function quotaCost(
   row: UsageQuotaCost | UsageQuotaCostSnapshot,
+  account: string,
   limit: number,
   history: UsageSummary["quotaHistory"],
   intervals: readonly UsageQuotaInterval[],
@@ -479,10 +552,13 @@ function quotaCost(
   const last = interval
     ? history?.samples.find((sample) => sample.observedAt === interval.untilTime)
     : undefined;
-  const models = quotaModels(row.models ?? []);
+  const machine = row.fingerprint.machine ?? row.fingerprint.hostId;
+  const models = quotaModels(row.fingerprint.provider, account, machine, row.models ?? []);
   const source = "complete" in row ? row.complete : true;
   const unpricedRecords = "unpricedRecords" in row ? row.unpricedRecords : 0;
   return {
+    account,
+    machine,
     intervalId: row.intervalId,
     fingerprint: row.fingerprint,
     sinceTime: interval.sinceTime,
@@ -507,6 +583,7 @@ function quotaCost(
 
 function quotaCosts(
   summary: UsageSummary,
+  account: string,
   limit: number,
   intervals: readonly UsageQuotaInterval[],
 ): UsageReportQuotaCost[] {
@@ -518,7 +595,7 @@ function quotaCosts(
     deduped.set(key, row);
   }
   return [...deduped.values()]
-    .map((row) => quotaCost(row, limit, summary.quotaHistory, intervals))
+    .map((row) => quotaCost(row, account, limit, summary.quotaHistory, intervals))
     .filter((row): row is UsageReportQuotaCost => row !== null)
     .sort(
       (left, right) =>
@@ -529,10 +606,26 @@ function quotaCosts(
 
 /** Projects a provider-backed summary into one bounded agent response. */
 export function projectUsageReport(
-  summary: UsageSummary,
+  unfiltered: UsageSummary,
   input: UsageReportInput,
   calculation: UsageReportCalculation,
+  quotaAccount = "jared",
+  quotaMachine = "unknown",
 ): Exclude<UsageReport, { readonly mode: "prompts" }> {
+  const accounts = input.accounts === undefined ? undefined : new Set(input.accounts);
+  const runIds =
+    input.mode === "runs" && input.runIds !== undefined ? new Set(input.runIds) : undefined;
+  const summary =
+    accounts === undefined && runIds === undefined
+      ? unfiltered
+      : {
+          ...unfiltered,
+          buckets: unfiltered.buckets.filter(
+            (bucket) =>
+              (accounts?.has(ownership(bucket).account) ?? true) &&
+              (runIds === undefined || (bucket.runId !== undefined && runIds.has(bucket.runId))),
+          ),
+        };
   const coverage = projectCoverage(summary, input.mode);
   const envelope = calculationEnvelope(summary, input, calculation, coverage);
 
@@ -547,10 +640,15 @@ export function projectUsageReport(
       // Source-level distinct sessions do not double-count a session that spans
       // days or models; use the bucket sum only for summaries without sources.
       total.sessions =
-        summary.sources.length === 0
+        accounts !== undefined || summary.sources.length === 0
           ? total.sessions
           : summary.sources.reduce((sum, source) => sum + source.distinctSessions, 0);
-      return { ...envelope, mode: "overview", totals: toTotals(total) };
+      return {
+        ...envelope,
+        mode: "overview",
+        totals: toTotals(total),
+        accountTotals: accountTotals(summary.buckets),
+      };
     }
     case "providers": {
       const rows = providerRows(summary);
@@ -558,6 +656,7 @@ export function projectUsageReport(
       return {
         ...envelope,
         mode: "providers",
+        accountTotals: accountTotals(summary.buckets),
         rows: rows.slice(0, limit),
         totalRows: rows.length,
         truncated: rows.length > limit,
@@ -588,20 +687,36 @@ export function projectUsageReport(
     }
     case "quota": {
       const limit = reportLimit(input);
-      const history = summary.quotaHistory ?? {
+      const includeQuota = accounts?.has(quotaAccount) ?? true;
+      const history = (includeQuota ? summary.quotaHistory : undefined) ?? {
         status: "missing" as const,
         source: "Not requested",
         samples: [],
         message: "Quota history was not returned by the server.",
       };
+      const sampleWithUsage = (sample: UsageQuotaSample) => ({
+        ...sample,
+        account: quotaAccount,
+        machine: quotaMachine,
+      });
       const samples = history.samples;
-      const costs = quotaCosts(summary, limit, input.quotaIntervals ?? []);
+      const costs = includeQuota
+        ? quotaCosts(summary, quotaAccount, limit, input.quotaIntervals ?? [])
+        : [];
       return {
         ...envelope,
         mode: "quota",
+        ...(includeQuota && summary.providerQuotaHistories !== undefined
+          ? { providerQuotaHistories: summary.providerQuotaHistories.map(window => ({
+              ...window,
+              account: quotaAccount,
+              machine: quotaMachine,
+              samples: window.samples.slice(-limit).map(sampleWithUsage),
+            })) }
+          : {}),
         quotaHistory: {
           ...history,
-          samples: samples.slice(-limit),
+          samples: samples.slice(-limit).map(sampleWithUsage),
         },
         samplesTruncated: samples.length > limit,
         totalSamples: samples.length,
@@ -614,22 +729,16 @@ export function projectUsageReport(
       return { ...envelope, mode: "pricing" };
     case "runs": {
       const projected = runRows(summary);
-      const filtered = input.runIds !== undefined;
-      const runs = filtered
-        ? projected.runs.filter((run) => input.runIds!.includes(run.runId))
-        : projected.runs;
-      const dailyRuns = filtered
-        ? projected.dailyRuns.filter((row) => input.runIds!.includes(row.runId))
-        : projected.dailyRuns;
+      const filtered = runIds !== undefined;
+      const { runs, dailyRuns } = projected;
       const limit = reportLimit(input);
       const unattributed = filtered ? [] : projected.unattributed;
-      const attributedRecords = filtered
-        ? runs.reduce((total, run) => total + run.records, 0)
-        : projected.attributedRecords;
+      const { attributedRecords } = projected;
       const unattributedRecords = filtered ? 0 : projected.unattributedRecords;
       const report: UsageReportRuns = {
         ...envelope,
         mode: "runs",
+        accountTotals: accountTotals(summary.buckets),
         runs: runs.slice(0, limit),
         totalRuns: runs.length,
         truncated: runs.length > limit,

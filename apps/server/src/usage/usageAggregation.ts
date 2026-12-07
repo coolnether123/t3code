@@ -23,7 +23,7 @@ import {
 } from "./usageRecordIndex.ts";
 
 /** The record fields that pick a bucket; shared by raw records and indexed groups. */
-type BucketDimensions = Pick<
+export type BucketDimensions = Pick<
   UsageRecord,
   | "provider"
   | "sourcePath"
@@ -186,6 +186,10 @@ export interface AggregateOptions {
   readonly turnIds?: readonly string[];
   readonly modelAliases?: ReadonlyMap<string, string>;
   readonly rateModel?: (provider: UsageProviderKind, model: string) => string | undefined;
+  readonly ownership?: (record: BucketDimensions) => {
+    readonly account: string;
+    readonly machine: string;
+  };
   readonly groupBy?: "model" | "session" | "turn" | "run";
 }
 
@@ -494,7 +498,8 @@ export class UsageAggregator {
       this.#options.groupBy === "session" || this.#options.groupBy === "turn" ? safeSessionId : "";
     const turnId = this.#options.groupBy === "turn" ? (record.turnId ?? "") : "";
     const runId = this.#options.groupBy === "run" ? safeRunId : "";
-    const key = `${day}\u0000${hourStart}\u0000${record.provider}\u0000${record.model}\u0000${record.serviceTier ?? "unknown"}\u0000${record.serviceTierSource ?? "unknown"}\u0000${sessionId}\u0000${turnId}\u0000${runId}\u0000${record.sourcePath ?? ""}`;
+    const { account, machine } = this.#options.ownership?.(record) ?? {};
+    const key = `${day}\u0000${hourStart}\u0000${record.provider}\u0000${record.model}\u0000${record.serviceTier ?? "unknown"}\u0000${record.serviceTierSource ?? "unknown"}\u0000${sessionId}\u0000${turnId}\u0000${runId}\u0000${record.sourcePath ?? ""}\u0000${account ?? ""}\u0000${machine ?? ""}`;
     let bucket = this.#buckets.get(key);
     if (bucket === undefined) {
       bucket = {
@@ -549,6 +554,8 @@ export class UsageAggregator {
         turnId = "",
         runId = "",
         sourcePath = "",
+        account = "",
+        machine = "",
       ] = key.split("\u0000");
       buckets.push({
         day: day as UsageDay,
@@ -571,6 +578,8 @@ export class UsageAggregator {
             }
           : {}),
         ...(sourcePath === "" ? {} : { sourcePath }),
+        ...(account === "" ? {} : { account }),
+        ...(machine === "" ? {} : { machine }),
         categoryCostUsd: bucket.categoryCostUsd,
         fastCostUsd: bucket.fastCostUsd,
         ultrafastCostUsd: bucket.ultrafastCostUsd,

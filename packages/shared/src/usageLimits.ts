@@ -177,6 +177,7 @@ export type LimitPresentations = ReadonlyMap<
     readonly serverConfig: {
       readonly providers: readonly ServerProvider[];
       readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
+      readonly usageAccount?: string | undefined;
     } | null;
   }
 >;
@@ -294,6 +295,14 @@ export interface LimitAccount {
 }
 
 export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
+  const hasJaredEnvironment = [...presentations.values()].some(
+    ({ serverConfig }) => serverConfig?.usageAccount === "jared",
+  );
+  const scoped = hasJaredEnvironment
+    ? new Map(
+        [...presentations].filter(([, { serverConfig }]) => serverConfig?.usageAccount === "jared"),
+      )
+    : presentations;
   const accounts = new Map<string, LimitAccount>();
   const creditSources = new Map<string, LimitAccount>();
   const hubRedeems = new Map<string, LimitAccount>();
@@ -367,14 +376,14 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     });
   };
   const resolveKey = accountKeyResolver(
-    [...presentations.values()].flatMap((presentation) => [
+    [...scoped.values()].flatMap((presentation) => [
       ...(presentation.serverConfig?.providers ?? [])
         .filter((provider) => provider.enabled)
         .map(nativeReport),
       ...(presentation.serverConfig?.usageLimitSources ?? []).flatMap((source) => source.accounts),
     ]),
   );
-  for (const [environmentId, presentation] of presentations) {
+  for (const [environmentId, presentation] of scoped) {
     const label = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
@@ -392,8 +401,8 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       });
     }
   }
-  const labelEnvironment = presentations.size > 1;
-  for (const [environmentId, presentation] of presentations) {
+  const labelEnvironment = scoped.size > 1;
+  for (const [environmentId, presentation] of scoped) {
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       const sourceLabel = labelEnvironment
         ? `${presentation.entry.target.label} · ${source.label}`
