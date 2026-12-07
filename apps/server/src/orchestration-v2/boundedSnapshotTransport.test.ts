@@ -3,12 +3,9 @@ import * as ServerConfig from "../config.ts";
 import { assert, describe, it } from "@effect/vitest";
 import {
   AuthOrchestrationReadScope,
-  AuthSessionId,
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
-  EnvironmentAuthenticatedAuth,
-  EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
   EnvironmentId,
   EventId,
@@ -34,6 +31,7 @@ import {
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -44,10 +42,15 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { Etag, HttpRouter } from "effect/http";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as EnvironmentAuthHttp from "../auth/http.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import { DocumentText } from "../provider/DocumentText.ts";
 import * as OrchestrationHttp from "./http.ts";
@@ -106,15 +109,14 @@ const management = Layer.unwrap(
 class OrchestrationApi extends HttpApi.make("environment").add(
   EnvironmentHttpApi.groups.orchestration,
 ) {}
-const auth = Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
-  effect.pipe(
-    Effect.provideService(EnvironmentAuthenticatedPrincipal, {
-      sessionId: AuthSessionId.make("compact-transport"),
-      subject: "compact-transport",
-      method: "browser-session-cookie",
-      scopes: new Set([AuthOrchestrationReadScope]),
-    }),
-  ),
+const httpConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-orchestration-http-test-" });
+const auth = EnvironmentAuth.layer.pipe(
+  Layer.provide(ManagedPolicy.layerTest()),
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(ServerEnvironment.layerIdentity),
+  Layer.provide(httpConfig),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
 function threadCreated(id: ThreadId, at: DateTime.Utc, forkOf?: RunId): OrchestrationV2DomainEvent {
@@ -410,9 +412,16 @@ const TestLayer = Layer.mergeAll(
   Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({}),
 ).pipe(Layer.provideMerge(store));
 
-const withHttp = <A>(use: (get: (path: string) => Promise<Response>) => Promise<A>) =>
+const withHttp = <A>(
+  use: (
+    get: (path: string, headers?: Readonly<Record<string, string>>) => Promise<Response>,
+  ) => Promise<A>,
+) =>
   Effect.gen(function* () {
     const context = yield* Effect.context<Layer.Success<typeof TestLayer>>();
+    const authContext = yield* Layer.build(auth);
+    const sessions = Context.get(authContext, SessionStore.SessionStore);
+    const session = yield* sessions.issue({ scopes: [AuthOrchestrationReadScope] });
     const appLayer = HttpApiBuilder.layer(OrchestrationApi).pipe(
       Layer.provide(OrchestrationHttp.layer),
       Layer.provide(McpSessionRegistryTestkit.layer),
@@ -422,10 +431,9 @@ const withHttp = <A>(use: (get: (path: string) => Promise<Response>) => Promise<
           enqueueCommand: (effect) => effect,
         }),
       ),
-      Layer.provide(
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-orchestration-http-test-" }),
-      ),
-      Layer.provide(auth),
+      Layer.provide(httpConfig),
+      Layer.provide(EnvironmentAuthHttp.layerAuthenticatedAuth),
+      Layer.provide(Layer.succeedContext(authContext)),
       Layer.provide(Layer.succeedContext(context)),
       Layer.provide(NodeHttpPlatform.layer),
       Layer.provide(Etag.layerWeak),
@@ -435,11 +443,13 @@ const withHttp = <A>(use: (get: (path: string) => Promise<Response>) => Promise<
       Effect.sync(() => HttpRouter.toWebHandler(appLayer, { disableLogger: true })),
       ({ handler }) =>
         Effect.promise(() =>
-          use((path) =>
+          use((path, headers) =>
             handler(
               new Request(`http://environment.test${path}`, {
                 headers: {
                   [ORCHESTRATION_PROTOCOL_HEADER]: String(ORCHESTRATION_PROTOCOL_VERSION),
+                  cookie: `${sessions.cookieName}=${session.token}`,
+                  ...headers,
                 },
               }),
             ),
@@ -465,6 +475,26 @@ function itemIds(projection: OrchestrationV2ThreadProjection): string[] {
 }
 
 it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
+  it.effect("HTTP: browser cookies preserve bounded snapshot cache validation", () =>
+    withHttp(async (get) => {
+      const path = `/api/orchestration/threads/${encodeURIComponent(FORK)}/bounded`;
+      const response = await get(path);
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(response.headers.get("cache-control"), "private, no-cache");
+      assert.strictEqual(response.headers.get("pragma"), null);
+      assert.strictEqual(response.headers.has("set-cookie"), false);
+      const etag = response.headers.get("etag");
+      assert.ok(etag);
+      await response.arrayBuffer();
+
+      const cached = await get(path, { "if-none-match": etag });
+      assert.strictEqual(cached.status, 304);
+      assert.strictEqual(cached.headers.get("etag"), etag);
+      assert.strictEqual(cached.headers.get("cache-control"), "private, no-cache");
+      assert.strictEqual(cached.headers.has("set-cookie"), false);
+    }),
+  );
+
   describe.each([
     ["fork", FORK],
     ["long run with a retained interrupt request", LONG],

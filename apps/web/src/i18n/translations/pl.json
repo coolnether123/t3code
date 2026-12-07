@@ -11478,7 +11478,6 @@
   "1c528b5b00db717f": ["Dostępne: ", ["available"]],
   "2a38ecc77815d9a8": "Agenci ciągle czekają, aż system zwolni pamięć.",
   "b4d3e3d43fd03323": "Dysk",
-  "8ab1235557b08956": "Wybierz, co pokazywać",
   "f3e7ef7251a8e6f4": "Dodano do kompozytora",
   "14f9582ca9470f21": "Zadanie jest w kompozytorze. Przejrzyj je i wyślij.",
   "3ea879ebf405b05e": [
@@ -24668,17 +24667,6 @@
   "466fedece1f482ae": "Model",
   "b04d07a7e53f477b": "Model OpenRouter, który transkrybuje Twoje dyktowanie.",
   "e7099a2abf7a2773": "tts text to speech synteza mowy czytanie na głos czytaj mów głos odtwarzanie Grok OpenRouter ElevenLabs",
-  "a3bf51268bc1a6eb": "Historia konwersacji",
-  "5b0a41a3a0a0caba": "Zamień klucz API",
-  "5b2c6347bde9c5e5": [
-    "Każdy z dostępem do dyktowania w ",
-    ["environment"],
-    " może generować opłaty na tym kluczu."
-  ],
-  "e22c03de4e764460": "Zarządzaj dyktowaniem OpenRouter",
-  "0be9c94f32dd62cd": "np. Aurora",
-  "b12c91a8ad1a965e": "Zarządzaj OpenRouter",
-  "53e3445f40979e50": "Odczytuje historię konwersacji.",
   "af4e22854a5466f9": "Codex desktop",
   "bb51cc638d157ff8": "Codex CLI",
   "22169848bd7da05c": "plans",

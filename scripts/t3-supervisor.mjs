@@ -37,6 +37,67 @@ export const shouldRestartChild = (paused, child) =>
 export const shouldRestartAfterHealthMiss = (mode, ready, inStartupGrace, failedChecks) =>
   mode === "web" && (ready ? failedChecks >= 6 : !inStartupGrace);
 
+// Task Scheduler starts this tree at below-normal CPU with low disk and memory priority.
+// Children inherit all three, so provider processes starve whenever the disk is busy.
+const normalPriorityScript = (pid) => `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class T3SupervisorPriority {
+  [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetPriorityClass(IntPtr handle, uint priorityClass);
+  [DllImport("ntdll.dll")] static extern int NtSetInformationProcess(IntPtr handle, int kind, ref int value, int length);
+  public static string Normal(int pid) {
+    IntPtr handle = OpenProcess(0x0200, false, pid);
+    if (handle == IntPtr.Zero) throw new Exception("open failed " + Marshal.GetLastWin32Error());
+    try {
+      int disk = 2, memory = 5;
+      if (!SetPriorityClass(handle, 0x20)) throw new Exception("cpu failed " + Marshal.GetLastWin32Error());
+      int diskStatus = NtSetInformationProcess(handle, 33, ref disk, 4);
+      int memoryStatus = NtSetInformationProcess(handle, 39, ref memory, 4);
+      if (diskStatus != 0 || memoryStatus != 0)
+        throw new Exception(String.Format("disk 0x{0:X} memory 0x{1:X}", diskStatus, memoryStatus));
+      return "normal";
+    } finally { CloseHandle(handle); }
+  }
+}
+"@
+[T3SupervisorPriority]::Normal(${pid})
+`;
+
+export async function raiseOwnPriority(log) {
+  try {
+    const helper = NodeChildProcess.spawn(
+      "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        Buffer.from(normalPriorityScript(process.pid), "utf16le").toString("base64"),
+      ],
+      { windowsHide: true, stdio: "ignore" },
+    );
+    const deadline = new AbortController();
+    try {
+      const [code] = await Promise.race([
+        NodeEvents.once(helper, "exit"),
+        NodeTimersPromises.setTimeout(60000, undefined, { signal: deadline.signal }).then(() => {
+          helper.kill();
+          return ["timed out"];
+        }),
+      ]);
+      if (code === 0) return true;
+      log("priority-raise-failed", { code });
+    } finally {
+      deadline.abort();
+    }
+  } catch (error) {
+    log("priority-raise-failed", { error: String(error) });
+  }
+  return false;
+}
+
 export async function recoverStartup(config, recover, start, waitForLock = true) {
   try {
     await recover();
@@ -88,6 +149,7 @@ async function supervise(configFile, mode) {
   let startupDeadline = 0;
   let lastProbe = 0;
   let failedChecks = 0;
+  let normalPriority = false;
   let serial = Promise.resolve();
   const logs = NodePath.join(config.releaseRoot, "supervisor-logs");
   const logSupervisor = (event, details) => {
@@ -132,6 +194,7 @@ async function supervise(configFile, mode) {
   };
   const launch = async (selected) => {
     await stop();
+    if (!config.fixtureLaunch) normalPriority ||= await raiseOwnPriority(logSupervisor);
     release = selected;
     const root = NodePath.resolve(release);
     const args =

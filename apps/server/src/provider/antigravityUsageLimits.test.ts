@@ -3,6 +3,9 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { makeAntigravityUsageProbe } from "./antigravityUsageLimits.ts";
@@ -88,6 +91,110 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
 // The fake agy is a POSIX shell script.
 describe("Antigravity usage limits", () => {
   it.layer(NodeServices.layer)((it) => {
+    it.effect.each([
+      { storage: "keyring", name: "reads the weekly window without a token file", exit: 0 },
+      {
+        storage: "keyring",
+        name: "requests an update for an older CLI without a token file",
+        exit: 2,
+      },
+      { storage: "profile", name: "reads the weekly window using the copied token", exit: 0 },
+    ] as const)("$storage sign-in $name", ({ storage, exit }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const profileDirectory = yield* fs.makeTempDirectoryScoped();
+        const path = yield* Path.Path;
+        const usageHome = path.join(profileDirectory, "usage-home");
+        const copiedToken = path.join(
+          usageHome,
+          ".gemini",
+          "antigravity-cli",
+          "antigravity-oauth-token",
+        );
+        if (storage === "profile") {
+          const tokenDirectory = path.join(profileDirectory, "antigravity-acp");
+          yield* fs.makeDirectory(tokenDirectory);
+          yield* fs.writeFileString(
+            path.join(tokenDirectory, "antigravity-oauth-token"),
+            "test-only",
+          );
+        }
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (command._tag !== "StandardCommand") return Effect.die("expected an agy command");
+          expect(command.args).toEqual(["usage", "--json"]);
+          expect(command.options.extendEnv).toBe(false);
+          if (storage === "keyring") {
+            expect(command.options.env).toMatchObject({
+              HOME: "host-home",
+              USERPROFILE: "host-profile",
+            });
+            for (const key of [
+              "SSH_CONNECTION",
+              "SSH_CLIENT",
+              "SSH_TTY",
+              "AGY_ACP_FORCE_FILE_STORAGE",
+            ]) {
+              expect(command.options.env).not.toHaveProperty(key);
+            }
+          } else {
+            expect(command.options.env).toMatchObject({
+              HOME: usageHome,
+              USERPROFILE: usageHome,
+              SSH_CONNECTION: "inherited",
+              AGY_ACP_FORCE_FILE_STORAGE: "1",
+            });
+          }
+          const code = ChildProcessSpawner.ExitCode(exit);
+          return Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(1000),
+              stdin: Sink.drain,
+              stdout: Stream.make(new TextEncoder().encode(JSON.stringify(USAGE_OUTPUT))),
+              stderr: Stream.make(
+                new TextEncoder().encode(exit ? 'unexpected argument "usage"' : ""),
+              ),
+              all: Stream.empty,
+              exitCode: Effect.succeed(code),
+              exitStatus: Effect.succeed({ _tag: "Exited", code }),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            }),
+          );
+        });
+        const usage = yield* makeAntigravityUsageProbe({
+          profileDirectory,
+          authMethod: "oauth-personal",
+          oauthPersonalStorage: storage,
+          environment: {
+            HOME: "host-home",
+            USERPROFILE: "host-profile",
+            SSH_CONNECTION: "inherited",
+            AGY_ACP_FORCE_FILE_STORAGE: "1",
+          },
+          executable: Effect.succeed({ executablePath: "agy.exe", version: null }),
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+        const limits = yield* usage.probe;
+        if (storage === "profile") {
+          expect(yield* fs.readFileString(copiedToken)).toBe("test-only");
+        } else {
+          expect(yield* fs.exists(usageHome)).toBe(false);
+        }
+        if (exit === 0) {
+          expect(limits.windows).toContainEqual(
+            expect.objectContaining({ id: "gemini-weekly", usedPercent: expect.closeTo(56.72, 2) }),
+          );
+        } else {
+          expect(limits.unavailable).toMatchObject({
+            reason: "unsupported",
+            message: "Update Antigravity to 1.5.22 or newer to see limits.",
+          });
+        }
+      }).pipe(Effect.scoped),
+    );
+
     it.effect("reads `agy usage --json` with the instance's sign-in", () =>
       Effect.gen(function* () {
         if (yield* HostProcess.isWindows) return;

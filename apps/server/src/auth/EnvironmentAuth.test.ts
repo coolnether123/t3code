@@ -426,7 +426,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
 
         yield* TestClock.adjust("15 days");
         yield* TestClock.adjust("1 hour");
-        const state = yield* auth.getSessionState(request);
+        const { state } = yield* auth.getSessionState(request);
         expect(state.authenticated).toBe(true);
         expect(state.expiresAt?.epochMilliseconds).toBe(issuedAt + 75 * day);
         expect((yield* writes)[0]?.count).toBe(2);
@@ -444,7 +444,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           const desktop = yield* sessions.issue({ subject: "desktop-bootstrap" });
           const bearer = yield* sessions.issue({ method: "bearer-access-token" });
           const state = (token: string) =>
-            auth.getSessionState(makeCookieRequest(sessions.cookieName, token));
+            auth
+              .getSessionState(makeCookieRequest(sessions.cookieName, token))
+              .pipe(Effect.map((result) => result.state));
           yield* TestClock.adjust("10 days");
           expect(yield* auth.revokeSession(revoked.sessionId)).toBe(true);
           yield* TestClock.adjust("19 days");
@@ -980,7 +982,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         yield* post({ origin: "http://192.168.1.50:5733", "sec-fetch-site": "same-origin" });
         const session = yield* post({ origin: "http://localhost:13773" });
         // A client learns which session is its own, to tell its answers from another client's.
-        const own = yield* serverAuth.getSessionState({
+        const { state: own } = yield* serverAuth.getSessionState({
           cookies: { [sessions.cookieName]: exchanged.sessionToken },
           headers: { host: "localhost:13773", origin: "http://localhost:13773" },
         } as never);
@@ -990,7 +992,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           post({ origin: "http://localhost:3000", "sec-fetch-site": "same-site" }),
         );
         expect(otherPort._tag).toBe("ServerAuthInvalidCredentialError");
-        const state = yield* serverAuth.getSessionState({
+        const { state } = yield* serverAuth.getSessionState({
           cookies: { [sessions.cookieName]: exchanged.sessionToken },
           headers: { host: "localhost:13773", origin: "http://localhost:3000" },
         } as never);

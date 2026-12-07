@@ -10558,7 +10558,6 @@
   "1c528b5b00db717f": [["available"], " disponibles"],
   "2a38ecc77815d9a8": "Les agents attendent sans cesse que le système libère de la mémoire.",
   "b4d3e3d43fd03323": "Disque",
-  "8ab1235557b08956": "Choisir ce qui s’affiche",
   "f3e7ef7251a8e6f4": "Ajouté à la zone de saisie",
   "14f9582ca9470f21": "La tâche est dans la zone de saisie. Relisez-la, puis envoyez.",
   "3ea879ebf405b05e": [
@@ -23138,17 +23137,6 @@
   "466fedece1f482ae": "Modèle",
   "b04d07a7e53f477b": "Le modèle OpenRouter qui transcrit votre dictée.",
   "e7099a2abf7a2773": "tts synthèse vocale parler lecture à voix haute voix lecture Grok OpenRouter ElevenLabs",
-  "a3bf51268bc1a6eb": "Historique de conversations",
-  "5b0a41a3a0a0caba": "Remplacer la clé API",
-  "5b2c6347bde9c5e5": [
-    "Toute personne ayant accès à la dictée sur ",
-    ["environment"],
-    " peut facturer cette clé."
-  ],
-  "e22c03de4e764460": "Gérer la dictée OpenRouter",
-  "0be9c94f32dd62cd": "ex. Aurora",
-  "b12c91a8ad1a965e": "Gérer OpenRouter",
-  "53e3445f40979e50": "Lit son historique de conversations.",
   "af4e22854a5466f9": "Codex pour ordinateur",
   "bb51cc638d157ff8": "CLI Codex",
   "22169848bd7da05c": "abonnements",

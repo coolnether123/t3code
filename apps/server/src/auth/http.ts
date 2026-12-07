@@ -244,10 +244,11 @@ const appendSessionCookie = (...args: Parameters<typeof makeSessionCookie>) =>
 
 const refreshSessionCookie = Effect.fnUntraced(function* (
   sessions: SessionStore.SessionStore["Service"],
-  method: EnvironmentAuth.AuthenticatedSession["method"] | undefined,
-  expiresAt: DateTime.DateTime | undefined,
+  session:
+    | Pick<EnvironmentAuth.AuthenticatedSession, "method" | "subject" | "expiresAt">
+    | undefined,
 ) {
-  if (method !== "browser-session-cookie" || expiresAt === undefined) return;
+  if (!session || !SessionStore.isSlidingBrowserSession(session) || !session.expiresAt) return;
   const request = yield* HttpServerRequest.HttpServerRequest;
   const credential = EnvironmentAuth.selectRequestCredential(
     request,
@@ -256,7 +257,7 @@ const refreshSessionCookie = Effect.fnUntraced(function* (
   );
   if (credential?.source !== "cookie" && credential?.source !== "legacy-cookie") return;
   // Another request may have renewed the row first, including a WebSocket upgrade.
-  yield* appendSessionCookie(request, sessions.cookieName, credential.token, expiresAt);
+  yield* appendSessionCookie(request, sessions.cookieName, credential.token, session.expiresAt);
   yield* appendCredentialResponseHeaders;
 });
 
@@ -274,7 +275,6 @@ export const layerAuthenticatedAuth = Layer.effect(
   EnvironmentAuthenticatedAuth,
   Effect.gen(function* () {
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-    const sessions = yield* SessionStore.SessionStore;
     return (httpEffect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
@@ -291,9 +291,6 @@ export const layerAuthenticatedAuth = Layer.effect(
           ),
         );
         const endTime = yield* Clock.currentTimeNanos;
-        if (SessionStore.isSlidingBrowserSession(session)) {
-          yield* refreshSessionCookie(sessions, session.method, session.expiresAt);
-        }
         const handler = httpEffect.pipe(
           Effect.provideService(EnvironmentAuthenticatedPrincipal, {
             ...session,
@@ -321,11 +318,9 @@ export const layer = HttpApiBuilder.group(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.name);
             const request = yield* HttpServerRequest.HttpServerRequest;
-            const result = yield* serverAuth.getSessionState(request);
-            if (result.authenticated) {
-              yield* refreshSessionCookie(sessions, result.sessionMethod, result.expiresAt);
-            }
-            return result;
+            const { state, session } = yield* serverAuth.getSessionState(request);
+            yield* refreshSessionCookie(sessions, session);
+            return state;
           },
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
             failEnvironmentInternal("internal_error", error),
@@ -481,6 +476,7 @@ export const layer = HttpApiBuilder.group(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.name);
             const session = yield* EnvironmentAuthenticatedPrincipal;
+            yield* refreshSessionCookie(sessions, session);
             yield* appendCredentialResponseHeaders;
             return yield* serverAuth.issueWebSocketTicket(session);
           },
@@ -495,6 +491,7 @@ export const layer = HttpApiBuilder.group(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.name);
             const session = yield* EnvironmentAuthenticatedPrincipal;
+            yield* refreshSessionCookie(sessions, session);
             yield* appendCredentialResponseHeaders;
             return yield* serverAuth.issueWebSocketTicket(session, { use: args.params.use });
           },
