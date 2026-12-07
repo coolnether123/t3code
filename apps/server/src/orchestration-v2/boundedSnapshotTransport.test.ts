@@ -51,6 +51,7 @@ import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.t
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import { DocumentText } from "../provider/DocumentText.ts";
 import * as OrchestrationHttp from "./http.ts";
+import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -414,6 +415,7 @@ const withHttp = <A>(use: (get: (path: string) => Promise<Response>) => Promise<
     const context = yield* Effect.context<Layer.Success<typeof TestLayer>>();
     const appLayer = HttpApiBuilder.layer(OrchestrationApi).pipe(
       Layer.provide(OrchestrationHttp.layer),
+      Layer.provide(McpSessionRegistryTestkit.layer),
       Layer.provide(Layer.mock(DocumentText)({})),
       Layer.provide(
         Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({

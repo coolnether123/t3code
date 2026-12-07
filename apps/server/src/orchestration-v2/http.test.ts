@@ -43,16 +43,22 @@ import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as Etag from "effect/http/Etag";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import * as NetAddress from "effect/net/NetAddress";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
+import * as ServerRuntimeState from "../serverRuntimeState.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
@@ -154,6 +160,7 @@ const serveOrchestrationHttp = (
   allowed: () => boolean,
   getThreadSnapshot?: ThreadManagementService.ThreadManagementServiceShape["getThreadSnapshot"],
   voice = false,
+  mcpRegistry?: McpSessionRegistry.McpSessionRegistryShape,
 ) =>
   Effect.gen(function* () {
     const runtime = ProviderReplayHarness.layerWithRegistry(
@@ -185,8 +192,28 @@ const serveOrchestrationHttp = (
         },
       ],
     });
+    const configLayer = ServerConfig.layerTest(process.cwd(), {
+      prefix: "t3-orchestration-http-test-",
+    });
+    const configContext = yield* Layer.build(configLayer.pipe(Layer.provide(NodeServices.layer)));
+    const config = Context.get(configContext, ServerConfig.ServerConfig);
+    const runtimeState = yield* ServerRuntimeState.makePersistedServerRuntimeState({
+      config,
+      port: 43123,
+    });
+    if (mcpRegistry !== undefined) {
+      yield* ServerRuntimeState.persistServerRuntimeState({
+        path: config.serverRuntimeStatePath,
+        state: runtimeState,
+      }).pipe(Effect.provide(NodeServices.layer));
+    }
     const routes = HttpApiBuilder.layer(TranscriptTestApi).pipe(
       Layer.provide(OrchestrationHttp.layer),
+      Layer.provide(
+        mcpRegistry === undefined
+          ? McpSessionRegistryTestkit.layer
+          : Layer.succeed(McpSessionRegistry.McpSessionRegistry, mcpRegistry),
+      ),
       Layer.provide(Layer.mock(DocumentText)({})),
       Layer.provide(
         voice
@@ -207,9 +234,7 @@ const serveOrchestrationHttp = (
           enqueueCommand: (effect) => effect,
         }),
       ),
-      Layer.provide(
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-orchestration-http-test-" }),
-      ),
+      Layer.provide(Layer.succeedContext(configContext)),
       Layer.provide(
         Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(environmentId),
@@ -246,8 +271,81 @@ const serveOrchestrationHttp = (
     );
     const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
     yield* Effect.addFinalizer(() => Effect.promise(dispose));
-    return { services, eventSink, handler };
+    return { services, eventSink, handler, runtimeState };
   });
+
+it.live(
+  "attests a live thread through authenticated HTTP and refuses archived and missing threads",
+  () =>
+    Effect.gen(function* () {
+      const registry = yield* McpSessionRegistry.__testing.make({}).pipe(
+        Effect.provideService(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(environmentId),
+          getDescriptor: Effect.die("unused"),
+        }),
+        Effect.provideService(HttpServer.HttpServer, {
+          address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
+          serve: () => Effect.void,
+        } as HttpServer.HttpServer["Service"]),
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+      let allowed = true;
+      const { eventSink, handler, runtimeState } = yield* serveOrchestrationHttp(
+        () => allowed,
+        undefined,
+        false,
+        registry,
+      );
+      const issue = (threadId: ThreadId) =>
+        registry.issue({
+          threadId,
+          providerInstanceId: thread.providerInstanceId,
+          otisCallerMcpServer: "otis",
+        });
+      const issued = yield* issue(thread.id);
+      const attest = (issued: McpSessionRegistry.McpIssuedCredential) =>
+        Effect.promise(() =>
+          handler(
+            new Request("http://localhost/api/orchestration/otis-caller", {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+              },
+              body: JSON.stringify({
+                thread: issued.config.threadId,
+                token: Redacted.value(issued.config.otisCaller!.token),
+              }),
+            }),
+          ),
+        );
+      const response = yield* attest(issued);
+      expect(response.status).toBe(200);
+      expect(yield* Effect.promise(() => response.json())).toEqual({
+        environmentId,
+        runtime: { pid: runtimeState.pid, startedAt: runtimeState.startedAt },
+        threadId: thread.id,
+        providerInstanceId: thread.providerInstanceId,
+        status: "vouched",
+      });
+      allowed = false;
+      expect((yield* attest(issued)).status).toBe(403);
+      allowed = true;
+      expect((yield* attest(yield* issue(ThreadId.make("missing-thread")))).status).toBe(404);
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("archive-otis-caller"),
+            type: "thread.archived",
+            threadId: thread.id,
+            occurredAt: now,
+            payload: { ...thread, archivedAt: now },
+          },
+        ],
+      });
+      expect((yield* attest(issued)).status).toBe(404);
+    }),
+);
 
 it.effect("exports full history with size, scope, and missing-thread checks", () =>
   Effect.gen(function* () {

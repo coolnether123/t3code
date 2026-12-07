@@ -63,6 +63,7 @@ import {
 import {
   DpopFailureReason,
   AuthSessionId,
+  EnvironmentId,
   NonNegativeInt,
   ThreadId,
   TrimmedNonEmptyString,
@@ -302,7 +303,10 @@ export class EnvironmentInternalError extends Schema.TaggedError<EnvironmentInte
   }
 }
 
-export const EnvironmentResourceNotFoundReason = Schema.Literals(["thread_not_found"]);
+export const EnvironmentResourceNotFoundReason = Schema.Literals([
+  "thread_not_found",
+  "otis_caller_not_vouched",
+]);
 export type EnvironmentResourceNotFoundReason = typeof EnvironmentResourceNotFoundReason.Type;
 
 export class EnvironmentResourceNotFoundError extends Schema.TaggedError<EnvironmentResourceNotFoundError>()(
@@ -869,6 +873,23 @@ const EnvironmentOrchestrationThreadHistoryErrors = [
 ] as const;
 
 class EnvironmentOrchestrationHttpApi extends HttpApiGroup.make("orchestration")
+  .add(
+    HttpApiEndpoint.post("verifyOtisCaller", "/api/orchestration/otis-caller", {
+      headers: OrchestrationProtocolHeaders,
+      payload: Schema.Struct({
+        thread: ThreadId,
+        token: Schema.RedactedFromValue(Schema.String),
+      }),
+      success: Schema.Struct({
+        environmentId: EnvironmentId,
+        runtime: Schema.Struct({ pid: Schema.Int, startedAt: Schema.String }),
+        threadId: ThreadId,
+        providerInstanceId: ProviderInstanceId,
+        status: Schema.Literal("vouched"),
+      }),
+      error: EnvironmentOrchestrationThreadSnapshotErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
   .add(
     HttpApiEndpoint.post("dispatch", "/api/orchestration/dispatch", {
       headers: OrchestrationProtocolHeaders,

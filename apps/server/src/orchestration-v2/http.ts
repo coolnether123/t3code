@@ -6,6 +6,8 @@ import * as VoiceThreadService from "../speech/VoiceThreadService.ts";
 import * as ServerConfig from "../config.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
+import { readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import {
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
@@ -16,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 import { dedupeHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as Digest from "effect/crypto/Digest";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -92,6 +95,7 @@ export const layer = HttpApiBuilder.group(
     const sql = yield* SqlClient.SqlClient;
     const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+    const mcpSessions = yield* McpSessionRegistry.McpSessionRegistry;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
@@ -239,6 +243,34 @@ export const layer = HttpApiBuilder.group(
     );
 
     return handlers
+      .handle(
+        "verifyOtisCaller",
+        Effect.fn("environment.orchestration.verifyOtisCaller")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const refuse = failEnvironmentNotFound("otis_caller_not_vouched");
+          const { thread: threadId, token } = args.payload;
+          const caller = yield* mcpSessions.verifyOtisCaller(threadId, token);
+          if (caller === undefined) return yield* refuse;
+          const thread = yield* threadManagement
+            .getThreadShell(threadId)
+            .pipe(Effect.catch(() => refuse));
+          if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null)
+            return yield* refuse;
+          const config = Context.get(dispatchContext, ServerConfig.ServerConfig);
+          const runtime = yield* readPersistedServerRuntimeState(
+            config.serverRuntimeStatePath,
+          ).pipe(Effect.provide(dispatchContext));
+          if (Option.isNone(runtime) || runtime.value.pid !== process.pid) return yield* refuse;
+          return {
+            environmentId: caller.environmentId,
+            runtime: { pid: runtime.value.pid, startedAt: runtime.value.startedAt },
+            threadId,
+            providerInstanceId: caller.thread.providerInstanceId,
+            status: "vouched" as const,
+          };
+        }),
+      )
       .handle(
         "dispatch",
         Effect.fn("environment.orchestration.dispatch")(function* (args) {

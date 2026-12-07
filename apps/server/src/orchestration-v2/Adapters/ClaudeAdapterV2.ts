@@ -851,6 +851,7 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 } & ClaudeAgentSdkThreadIdentity;
 
 export interface ClaudeAgentSdkQueryOpenInput {
+  readonly otisCaller?: McpProviderSession.McpProviderSessionConfig["otisCaller"];
   readonly resume?: true;
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
@@ -2032,13 +2033,53 @@ export const layerQueryRunner: Layer.Layer<
                   );
                   const onStartupPhase = input.onStartupPhase ?? (() => Effect.void);
                   yield* onStartupPhase("mcp");
+                  const otisCaller = input.otisCaller;
+                  const bridge =
+                    otisCaller === undefined
+                      ? undefined
+                      : Object.hasOwn(mcpServers, otisCaller.serverName)
+                        ? mcpServers[otisCaller.serverName]
+                        : yield* Effect.tryPromise({
+                            try: () => queryRuntime.mcpServerStatus(),
+                            catch: (cause) => queryRunnerError(cause, "mcpServerStatus"),
+                          }).pipe(
+                            Effect.timeoutOption("5 seconds"),
+                            Effect.map(
+                              Option.flatMap((statuses) =>
+                                Option.fromNullishOr(
+                                  statuses.find(
+                                    (server) =>
+                                      server.name === otisCaller.serverName &&
+                                      (server.source ?? server.scope) === "user" &&
+                                      server.status !== "disabled",
+                                  )?.config,
+                                ),
+                              ),
+                            ),
+                            Effect.map(Option.getOrUndefined),
+                            Effect.orElseSucceed(() => undefined),
+                          );
+                  const servers =
+                    otisCaller !== undefined && bridge !== undefined && "command" in bridge
+                      ? {
+                          ...mcpServers,
+                          [otisCaller.serverName]: {
+                            ...bridge,
+                            env: McpProviderSession.withOtisCallerEnvironment(
+                              bridge.env ?? {},
+                              { threadId: input.threadId, otisCaller },
+                              otisCaller.serverName,
+                            ),
+                          },
+                        }
+                      : mcpServers;
                   // Errors and mcp_status can echo headers; log only server names.
                   const failed = yield* Effect.tryPromise({
-                    try: () => queryRuntime.setMcpServers(mcpServers),
+                    try: () => queryRuntime.setMcpServers(servers),
                     catch: (cause) => queryRunnerError(cause, "setMcpServers"),
                   }).pipe(
                     Effect.map((result) => Object.keys(result.errors)),
-                    Effect.orElseSucceed(() => Object.keys(mcpServers)),
+                    Effect.orElseSucceed(() => Object.keys(servers)),
                     Effect.timeoutOrElse({
                       duration: CLAUDE_MCP_REGISTRATION_TIMEOUT,
                       orElse: timedOut("setMcpServers"),
@@ -15166,6 +15207,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   threadId: turnInput.threadId,
                   providerSessionId: input.providerSessionId,
                   options: queryOptions,
+                  ...(turnInput.runtimePolicy.toolMode === "none" ||
+                  mcpSession?.otisCaller === undefined
+                    ? {}
+                    : { otisCaller: mcpSession.otisCaller }),
                   ...(turnInput.resume ? { resume: true } : {}),
                   onStartupPhase: reportStartupPhase,
                 })

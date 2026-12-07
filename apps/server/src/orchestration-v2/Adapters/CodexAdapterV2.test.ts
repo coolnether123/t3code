@@ -50,6 +50,7 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -463,6 +464,23 @@ describe("CodexAdapterV2 native protocol logging", () => {
           },
         },
       });
+      const fixture = "t3oc1." + "x".repeat(43);
+      yield* protocolLogger({
+        direction: "outgoing",
+        stage: "decoded",
+        payload: {
+          id: 5,
+          method: "thread/start",
+          params: {
+            config: {
+              "mcp_servers.otis.env.T3_OTIS_CALLER_TOKEN": fixture,
+              "mcp_servers.managed": { env: { T3_OTIS_CALLER_TOKEN: fixture } },
+            },
+            diagnostic: `fixture diagnostic (${fixture})`,
+          },
+        },
+      });
+      assert.equal(JSON.stringify(writes[1]?.event).includes(fixture), false);
     }),
   );
 });
@@ -1580,6 +1598,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const clientFactory: CodexAdapterV2.CodexAppServerClientFactoryShape = {
         open: (openInput) =>
           Layer.build(CodexReplay.layerReplayWithDriver(driver)).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => assert.notProperty(openInput.environment, "T3_OTIS_CALLER_TOKEN")),
+            ),
             Effect.mapError(
               (cause) =>
                 new ProviderAdapter.ProviderAdapterOpenSessionError({
@@ -2772,9 +2793,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
-  it.effect("adds the session MCP server and gives stdio servers the thread id", () =>
+  const nativeMcpSources = ["off", "user", "project"] as const;
+  it.effect.each(nativeMcpSources)("scopes identity to the native stdio bridge (%s)", (source) =>
     Effect.gen(function* () {
       const scenario = "launch-mcp-servers";
+      const fixture = "fixture-otis-credential";
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
         environmentId: EnvironmentId.make("environment-codex-mcp"),
         threadId: ThreadId.make(`thread-${scenario}`),
@@ -2783,6 +2806,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-codex-token",
         browserToolsAvailable: true,
+        ...(source === "off"
+          ? {}
+          : { otisCaller: { serverName: "envprobe", token: Redacted.make(fixture) } }),
       });
       const requests: Array<unknown> = [];
       const preamble = codexReplayPreamble({
@@ -2809,11 +2835,25 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   config: {
                     mcp_servers: {
                       envprobe: { command: "python3", env: { FOO: "bar" } },
+                      other: { command: "node" },
                       remote: { url: "https://example.com/mcp" },
                       "dotted.name": { command: "node" },
                     },
                   },
-                  origins: {},
+                  origins: {
+                    "mcp_servers.envprobe.command": {
+                      name: { type: "user", file: "/home/user/.codex/config.toml" },
+                      version: "fixture",
+                    },
+                    ...(source === "project"
+                      ? {
+                          "mcp_servers.envprobe.args": {
+                            name: { type: "project", dotCodexFolder: "/workspace/.codex" },
+                            version: "fixture",
+                          },
+                        }
+                      : {}),
+                  },
                 },
               },
             },
@@ -2837,6 +2877,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             "features.concurrent_reasoning_summaries": true,
             "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
             "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
+            "mcp_servers.other.env.T3CODE_THREAD_ID": `thread-${scenario}`,
+            ...(source === "user"
+              ? { "mcp_servers.envprobe.env.T3_OTIS_CALLER_TOKEN": fixture }
+              : {}),
             "mcp_servers.t3-code": {
               url: "http://127.0.0.1:43123/mcp",
               tool_timeout_sec: 3_900,
@@ -2869,9 +2913,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect("adds the user's MCP servers and skill switches as their own config keys", () =>
+  it.effect("scopes identity to one T3-managed stdio bridge", () =>
     Effect.gen(function* () {
       const scenario = "user-mcp-servers";
+      const fixture = "fixture-otis-credential";
+      const stdio = { type: "stdio" as const, command: "bridge", args: [], env: [] };
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
         environmentId: EnvironmentId.make("environment-codex-user-tools"),
         threadId: ThreadId.make(`thread-${scenario}`),
@@ -2880,8 +2926,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-codex-token",
         browserToolsAvailable: true,
+        otisCaller: { serverName: "otis", token: Redacted.make(fixture) },
         tools: {
           servers: [
+            { name: "otis", transport: stdio },
+            { name: "other", transport: stdio },
             {
               name: "linear",
               transport: {
@@ -2945,6 +2994,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           }),
       );
       const config = requests[0]?.config ?? {};
+      assert.deepEqual(config["mcp_servers.otis"], {
+        command: "bridge",
+        args: [],
+        env: { T3CODE_THREAD_ID: `thread-${scenario}`, T3_OTIS_CALLER_TOKEN: fixture },
+      });
+      const { ["mcp_servers.otis"]: _bridge, ...otherConfig } = config;
+      assert.notInclude(JSON.stringify(otherConfig), "T3_OTIS_CALLER_TOKEN");
       // One key per server, so launch-argument servers survive like with t3-code.
       assert.deepEqual(config["mcp_servers.linear"], {
         url: "https://mcp.linear.app/mcp",

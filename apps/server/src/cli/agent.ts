@@ -194,6 +194,23 @@ export const executeAgentRequest = Effect.fn("executeAgentRequest")(function* (
           authorization: `Bearer ${token}`,
           [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
         } as const;
+        if (request.kind === "otis-caller") {
+          const refusal = "T3 could not vouch for this caller, so start a new turn in the thread.";
+          const answer = yield* boundedHttp(
+            client.orchestration.verifyOtisCaller({
+              headers,
+              payload: { thread: request.threadId, token: request.token },
+            }),
+          ).pipe(Effect.mapError(() => new AgentCliError({ message: refusal })));
+          if (
+            answer.environmentId !== target.environmentId ||
+            answer.runtime.pid !== target.runtime.pid ||
+            answer.runtime.startedAt !== target.runtime.startedAt
+          ) {
+            return yield* fail(refusal);
+          }
+          return answer;
+        }
         const readShell = Effect.fn("agent.readShell")(function* () {
           const response = yield* boundedHttp(
             client.orchestration.shellSnapshot({ headers, query: {} }),

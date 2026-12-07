@@ -13,6 +13,7 @@ import {
   type OrchestrationV2ThreadDetailSnapshot as OrchestrationThreadDetailSnapshot,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+import * as Redacted from "effect/Redacted";
 
 export const AGENT_ACTION_MAX_BYTES = 256 * 1024;
 export const AGENT_REQUEST_MAX_BYTES = 256 * 1024;
@@ -60,6 +61,11 @@ export type AgentRequest =
       readonly beforeCursor?: string;
     }
   | { readonly kind: "providers"; readonly instanceId?: ProviderInstanceId }
+  | {
+      readonly kind: "otis-caller";
+      readonly threadId: ThreadId;
+      readonly token: Redacted.Redacted<string>;
+    }
   | { readonly kind: "act"; readonly action: AgentAction };
 
 export class AgentCliError extends Schema.TaggedError<AgentCliError>()("AgentCliError", {
@@ -168,6 +174,13 @@ export function decodeAgentRequest(json: string): AgentRequest {
   }
   const object = requestObject(value);
   switch (object.kind) {
+    case "otis-caller": {
+      allowRequestFields(object, ["kind", "thread", "token"]);
+      if (!isAgentThreadId(object.thread) || typeof object.token !== "string") {
+        return reject("T3 could not vouch for this caller, so start a new turn in the thread.");
+      }
+      return { kind: "otis-caller", threadId: object.thread, token: Redacted.make(object.token) };
+    }
     case "capabilities": {
       allowRequestFields(object, ["kind", "command"]);
       if (object.command === undefined) return { kind: "capabilities" };

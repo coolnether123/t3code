@@ -4,6 +4,9 @@ import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId, TurnId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Logger from "effect/Logger";
+import * as Redacted from "effect/Redacted";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 import * as TestClock from "effect/testing/TestClock";
@@ -24,7 +27,11 @@ const fakeEnvironment = ServerEnvironment.ServerEnvironment.of({
 });
 
 // Without `now`, the registry reads the Effect Clock (TestClock in these tests).
-const makeRegistry = (now: (() => number) | undefined, httpServer = fakeHttpServer) =>
+const makeRegistry = (
+  now: (() => number) | undefined,
+  httpServer = fakeHttpServer,
+  environment = fakeEnvironment,
+) =>
   McpSessionRegistry.__testing
     .make({
       ...(now ? { now } : {}),
@@ -32,9 +39,69 @@ const makeRegistry = (now: (() => number) | undefined, httpServer = fakeHttpServ
     })
     .pipe(
       Effect.provideService(HttpServer.HttpServer, httpServer),
-      Effect.provideService(ServerEnvironment.ServerEnvironment, fakeEnvironment),
+      Effect.provideService(ServerEnvironment.ServerEnvironment, environment),
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
+
+it.effect("vouches only for its own live UUID and delegated thread credentials", () =>
+  Effect.gen(function* () {
+    let timestamp = 1_000;
+    const registry = yield* makeRegistry(() => timestamp);
+    const restarted = yield* makeRegistry(() => timestamp);
+    const otherEnvironment = yield* makeRegistry(() => timestamp, fakeHttpServer, {
+      ...fakeEnvironment,
+      getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-2")),
+    });
+    const threadId = ThreadId.make("25950cb7-2b85-41c1-90b3-3222ea476e4f");
+    const delegatedId = ThreadId.make("thread:delegated-task:task-1");
+    const providerInstanceId = ProviderInstanceId.make("codex");
+    const issue = (threadId: ThreadId) =>
+      registry.issue({ threadId, providerInstanceId, otisCallerMcpServer: "otis" });
+    const parent = yield* issue(threadId);
+    const delegated = yield* issue(delegatedId);
+    const foreign = yield* otherEnvironment.issue({
+      threadId,
+      providerInstanceId,
+      otisCallerMcpServer: "otis",
+    });
+    const parentToken = parent.config.otisCaller!.token;
+    const delegatedToken = delegated.config.otisCaller!.token;
+    const token = Redacted.value(parentToken);
+    expect(token.startsWith("t3oc1.")).toBe(true);
+    expect(Redacted.value(delegatedToken) === token).toBe(false);
+    expect(yield* registry.verifyOtisCaller(threadId, parentToken)).toMatchObject({
+      environmentId,
+      thread: { threadId, providerInstanceId },
+    });
+    expect(yield* registry.verifyOtisCaller(delegatedId, delegatedToken)).toMatchObject({
+      thread: { threadId: delegatedId },
+    });
+    expect(yield* registry.verifyOtisCaller(delegatedId, parentToken)).toBeUndefined();
+    expect(yield* registry.verifyOtisCaller(threadId, delegatedToken)).toBeUndefined();
+    expect(yield* registry.verifyOtisCaller(ThreadId.make("unknown"), parentToken)).toBeUndefined();
+    const tampered = Redacted.make(token.slice(0, -1) + (token.endsWith("A") ? "B" : "A"));
+    expect(yield* registry.verifyOtisCaller(threadId, tampered)).toBeUndefined();
+    expect(
+      yield* registry.verifyOtisCaller(threadId, Redacted.make("t3oc2" + token.slice(5))),
+    ).toBeUndefined();
+    expect(yield* restarted.verifyOtisCaller(threadId, parentToken)).toBeUndefined();
+    expect(
+      yield* otherEnvironment.verifyOtisCaller(threadId, foreign.config.otisCaller!.token),
+    ).toMatchObject({ environmentId: EnvironmentId.make("environment-2") });
+    expect(yield* otherEnvironment.verifyOtisCaller(threadId, parentToken)).toBeUndefined();
+    expect(yield* registry.resolve(token)).toBeUndefined();
+    timestamp += 75;
+    expect(yield* registry.verifyOtisCaller(threadId, parentToken)).toBeDefined();
+    timestamp += 26;
+    expect(yield* registry.verifyOtisCaller(threadId, parentToken)).toBeUndefined();
+    const off = yield* restarted.issue({ threadId, providerInstanceId });
+    expect(off.config.otisCaller).toBeUndefined();
+    expect(yield* restarted.verifyOtisCaller(threadId, parentToken)).toBeUndefined();
+    yield* registry.touch(delegatedId);
+    yield* registry.revokeThread(delegatedId);
+    expect(yield* registry.verifyOtisCaller(delegatedId, delegatedToken)).toBeUndefined();
+  }),
+);
 
 it.effect("stores only a token hash, resolves the bearer token, and revokes by thread", () =>
   Effect.gen(function* () {
@@ -62,6 +129,50 @@ it.effect("stores only a token hash, resolves the bearer token, and revokes by t
     timestamp += 2_000;
   }),
 );
+
+it.effect("warns safely and keeps the ordinary MCP session when Otis caller entropy fails", () => {
+  const warnings: Array<unknown> = [];
+  const logger = Logger.make(({ logLevel, message }) => {
+    if (logLevel === "Warn") warnings.push(message);
+  });
+  return Effect.gen(function* () {
+    const random = yield* SecureRandom.SecureRandom;
+    let draws = 0;
+    const registry = yield* McpSessionRegistry.__testing.make({}).pipe(
+      Effect.provideService(HttpServer.HttpServer, fakeHttpServer),
+      Effect.provideService(ServerEnvironment.ServerEnvironment, fakeEnvironment),
+      Effect.provideService(SecureRandom.SecureRandom, {
+        ...random,
+        randomBytes: (size) =>
+          ++draws === 2
+            ? Effect.die(new Error("fixture entropy failure"))
+            : random.randomBytes(size),
+      }),
+    );
+    const threadId = ThreadId.make("thread-entropy");
+    const { config } = yield* registry.issue({
+      threadId,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      otisCallerMcpServer: "otis",
+    });
+    expect(draws).toBe(2);
+    expect(config.otisCaller).toBeUndefined();
+    expect(
+      yield* registry.resolve(config.authorizationHeader.slice("Bearer ".length)),
+    ).toMatchObject({
+      thread: { threadId },
+    });
+    expect(warnings).toEqual([["Could not issue an Otis caller credential"]]);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Logger.layer([logger], { mergeWithExisting: false }),
+      ),
+    ),
+  );
+});
 
 it.effect("always grants pull-requests and gates browser and device access independently", () =>
   Effect.gen(function* () {

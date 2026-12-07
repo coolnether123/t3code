@@ -94,6 +94,68 @@ const mockFetch = (
 ): typeof fetch => Object.assign(handler, { preconnect: () => {} });
 
 describe("agent authentication", () => {
+  it.effect("relays an Otis caller request and returns only the server vouch", () =>
+    Effect.gen(function* () {
+      const fixture = "fixture-otis-credential";
+      const answer = {
+        environmentId: "env-a",
+        runtime: { pid: runtime.pid, startedAt: runtime.startedAt },
+        threadId: "thread:delegated-task:task-1",
+        providerInstanceId: "codex",
+        status: "vouched",
+      };
+      const state = fakeAuth();
+      const requests: string[] = [];
+      let vouched = true;
+      const run = Effect.gen(function* () {
+        const target = yield* resolveAgentTarget("/sandbox");
+        return yield* executeAgentRequest(
+          target,
+          decodeAgentRequest(
+            json({
+              kind: "otis-caller",
+              thread: answer.threadId,
+              token: fixture,
+            }),
+          ),
+          state.auth,
+        );
+      }).pipe(
+        Effect.provide(testLayer),
+        Effect.provideService(
+          FetchHttpClient.Fetch,
+          mockFetch(async (url, options) => {
+            const path = new URL(String(url)).pathname;
+            requests.push(path);
+            if (path !== "/api/orchestration/otis-caller") return Response.json(descriptor);
+            expect(options?.method).toBe("POST");
+            expect(new Headers(options?.headers).has("authorization")).toBe(true);
+            const forwarded = (await new Response(options?.body).json()) as {
+              thread: string;
+              token: string;
+            };
+            expect(forwarded.thread).toBe(answer.threadId);
+            expect(forwarded.token === fixture).toBe(true);
+            return vouched
+              ? Response.json(answer)
+              : Response.json(
+                  { code: "not_found", reason: "otis_caller_not_vouched", traceId: null },
+                  { status: 404 },
+                );
+          }),
+        ),
+      );
+      expect(yield* run).toEqual(answer);
+      expect(requests).toEqual(["/.well-known/t3/environment", "/api/orchestration/otis-caller"]);
+      expect(state.issued[0]?.scopes).toEqual([AuthOrchestrationReadScope]);
+      vouched = false;
+      expect((yield* Effect.flip(run)).message).toBe(
+        "T3 could not vouch for this caller, so start a new turn in the thread.",
+      );
+      expect(state.revoked).toEqual(["session-a", "session-a"]);
+    }),
+  );
+
   it.effect("checks the descriptor without transmitting a token", () =>
     Effect.gen(function* () {
       const requests: Array<RequestInit | undefined> = [];

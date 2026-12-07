@@ -723,6 +723,12 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.mcpGatewayEnabled),
             Effect.orElseSucceed(() => false),
           );
+      const otisCallerMcpServer = Option.isNone(serverSettings)
+        ? Effect.undefined
+        : serverSettings.value.getSettings.pipe(
+            Effect.map((settings) => settings.otisCallerMcpServer),
+            Effect.orElseSucceed(() => undefined),
+          );
       /** Labs: points servers T3 signed in to at /mcp/up/<name>; anything else is unchanged. */
       const routeThroughGateway = Effect.fn("ProviderSessionManagerV2.routeThroughGateway")(
         function* (
@@ -875,6 +881,7 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  otisCallerMcpServer: yield* otisCallerMcpServer,
                 });
                 yield* mcpSessions.set({
                   ...credential.config,

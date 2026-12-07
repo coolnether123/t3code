@@ -5,6 +5,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 
 /**
  * Sent by MCP clients that cannot defer tools themselves. `"deferred"` lists a core set plus
@@ -72,6 +73,38 @@ export interface McpProviderSessionConfig {
    * Its failed startup then gets a Sign in card, which a plain gateway refusal never shows.
    */
   readonly gatewaySignInRequired?: (server: string) => Effect.Effect<boolean>;
+  /** In-memory credential delivered to the named Otis stdio bridge. */
+  readonly otisCaller?: {
+    readonly serverName: string;
+    readonly token: Redacted.Redacted<string>;
+  };
+}
+
+export function otisCallerEnvironment(
+  config: Pick<McpProviderSessionConfig, "threadId" | "otisCaller"> | undefined,
+  serverName: string,
+): Readonly<Record<string, string>> {
+  return config?.otisCaller?.serverName === serverName
+    ? {
+        T3CODE_THREAD_ID: config.threadId,
+        T3_OTIS_CALLER_TOKEN: Redacted.value(config.otisCaller.token),
+      }
+    : {};
+}
+
+export function withOtisCallerEnvironment(
+  env: Readonly<Record<string, string>>,
+  config: Pick<McpProviderSessionConfig, "threadId" | "otisCaller"> | undefined,
+  serverName: string,
+): Record<string, string> {
+  const identity = otisCallerEnvironment(config, serverName);
+  if (Object.keys(identity).length === 0) return { ...env };
+  return {
+    ...Object.fromEntries(
+      Object.entries(env).filter(([key]) => !Object.hasOwn(identity, key.toUpperCase())),
+    ),
+    ...identity,
+  };
 }
 
 export function withAgentDeviceEnvironment(
