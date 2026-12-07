@@ -109,6 +109,7 @@ it("deployment proof uses the real agent protocol and archives its labelled repl
     ["thread.create", "message.dispatch", "thread.archive"],
   );
   NodeAssert.match(commands[0].title, /Deployment verification deploy-proof-/);
+  NodeAssert.equal(commands[0].runtimeMode, "full-access");
   NodeAssert.equal(result.solReply.archived, true);
   NodeAssert.equal(commands.at(-1).threadId, commands[0].threadId);
 });

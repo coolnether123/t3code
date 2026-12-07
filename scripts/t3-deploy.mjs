@@ -423,7 +423,7 @@ export function productionAdapter(config, io = {}) {
         projectId: config.projectId,
         title: `Deployment verification ${nonce}`,
         modelSelection: config.modelSelection,
-        runtimeMode: "approval-required",
+        runtimeMode: "full-access",
         interactionMode: "default",
         branch: null,
         worktreePath: null,
