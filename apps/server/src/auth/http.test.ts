@@ -32,6 +32,7 @@ import * as AuthHttp from "./http.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
 const DEV_TOKEN = "reusable-dev-auth-token-that-is-long-enough";
+const DESKTOP_TOKEN = "desktop-bootstrap-token";
 class AuthTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.auth) {}
 
 const layerConfig = Layer.effect(
@@ -43,6 +44,7 @@ const layerConfig = Layer.effect(
       mode: "web",
       devUrl: new URL("http://127.0.0.1:5173"),
       devAuthToken: Redacted.make(DEV_TOKEN),
+      desktopBootstrapToken: DESKTOP_TOKEN,
     } satisfies ServerConfig.ServerConfig["Service"];
   }),
 ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-auth-http-test-" })));
@@ -76,16 +78,17 @@ const postJson = (path: string, body: unknown, headers?: Readonly<Record<string,
     body: encodeJson(body),
   });
 
+const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
+  get: () => Effect.succeedNone,
+  set: () => Effect.void,
+  create: () => Effect.void,
+  getOrCreateRandom: () => Effect.die("Not used by these routes."),
+  remove: () => Effect.void,
+});
+
 it.effect("sets the selected browser session cookies through the HTTP route", () =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
-    const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
-      get: () => Effect.succeedNone,
-      set: () => Effect.void,
-      create: () => Effect.void,
-      getOrCreateRandom: () => Effect.die("Not used by these routes."),
-      remove: () => Effect.void,
-    });
     const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
       Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
     );
@@ -211,13 +214,6 @@ it.effect("refreshes browser cookies on session and WebSocket ticket responses",
   Effect.gen(function* () {
     const clock = yield* Clock.Clock;
     const random = yield* SecureRandom.SecureRandom;
-    const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
-      get: () => Effect.succeedNone,
-      set: () => Effect.void,
-      create: () => Effect.void,
-      getOrCreateRandom: () => Effect.die("Not used by these routes."),
-      remove: () => Effect.void,
-    });
     const requestContext = Context.make(Clock.Clock, clock).pipe(
       Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
       Context.add(SecureRandom.SecureRandom, random),
@@ -296,6 +292,44 @@ it.effect("refreshes browser cookies on session and WebSocket ticket responses",
       (environmentA) => Effect.promise(() => environmentA.dispose()),
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("keeps desktop bootstrap cookies off session and WebSocket ticket responses", () =>
+  Effect.gen(function* () {
+    const random = yield* SecureRandom.SecureRandom;
+    const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
+      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
+    );
+    yield* Effect.acquireUseRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
+      ({ handler }) =>
+        Effect.promise(async () => {
+          const signIn = await handler(
+            postJson("/api/auth/browser-session", { credential: DESKTOP_TOKEN }),
+            requestContext,
+          );
+          expect(signIn.status).toBe(200);
+          const [issued] = signIn.headers.getSetCookie();
+          expect(issued !== undefined).toBe(true);
+          const headers = { cookie: issued!.split(";", 1)[0]! };
+
+          const session = await handler(
+            new Request("http://127.0.0.1/api/auth/session", { headers }),
+            requestContext,
+          );
+          expect(session.status).toBe(200);
+          expect(await session.json()).toMatchObject({ authenticated: true });
+          expect(session.headers.has("set-cookie")).toBe(false);
+
+          for (const path of ["/api/auth/websocket-ticket", "/api/auth/websocket-ticket/rpc"]) {
+            const ticket = await handler(postJson(path, {}, headers), requestContext);
+            expect(ticket.status).toBe(200);
+            expect(ticket.headers.has("set-cookie")).toBe(false);
+          }
+        }),
+      ({ dispose }) => Effect.promise(() => dispose()),
+    );
+  }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
 // The web handler runs on its own runtime, so proofs need wall-clock time.

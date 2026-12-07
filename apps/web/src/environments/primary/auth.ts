@@ -197,14 +197,22 @@ export async function fetchSessionState(): Promise<AuthSessionState> {
 export function watchBrowserSessionActivity(): () => void {
   // limit-justified: Match the server's daily renewal step. An idle tab sends no request.
   const checkInterval = 24 * 60 * 60 * 1000;
+  // limit-justified: Avoid repeated offline requests from tap and key events.
+  const retryInterval = 60 * 1000;
   let nextCheckAt = Date.now() + checkInterval;
+  let checking = false;
   const check = () => {
     const now = Date.now();
-    if (now < nextCheckAt) return;
+    if (checking || (now < nextCheckAt && nextCheckAt - now <= checkInterval)) return;
+    checking = true;
     nextCheckAt = now + checkInterval;
-    void fetchSessionState().catch(() => {
-      nextCheckAt = 0;
-    });
+    void fetchSessionState()
+      .catch(() => {
+        nextCheckAt = Date.now() + retryInterval;
+      })
+      .finally(() => {
+        checking = false;
+      });
   };
   window.addEventListener("pointerdown", check, { capture: true, passive: true });
   window.addEventListener("keydown", check, { capture: true, passive: true });
