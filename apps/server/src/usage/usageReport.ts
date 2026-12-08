@@ -656,7 +656,7 @@ export function projectUsageReport(
   input: UsageReportInput,
   calculation: UsageReportCalculation,
   quotaAccount = "jared",
-  quotaMachine = "unknown",
+  quotaMachine?: string,
 ): Exclude<UsageReport, { readonly mode: "prompts" }> {
   const accounts = input.accounts === undefined ? undefined : new Set(input.accounts);
   const runIds =
@@ -740,12 +740,17 @@ export function projectUsageReport(
         samples: [],
         message: "Quota history was not returned by the server.",
       };
-      const sampleWithUsage = (sample: UsageQuotaSample) => ({
-        ...sample,
-        percentLeft: sample.remainingPercent,
-        account: sample.account ?? quotaAccount,
-        machine: sample.machine ?? quotaMachine,
-      });
+      const attribution = (row: Pick<UsageQuotaSample, "account" | "machine">) =>
+        quotaMachine === undefined
+          ? {}
+          : {
+              account: row.account ?? quotaAccount,
+              machine: row.machine ?? quotaMachine,
+            };
+      const sampleWithUsage = (sample: UsageQuotaSample) =>
+        quotaMachine === undefined
+          ? sample
+          : { ...sample, ...attribution(sample), percentLeft: sample.remainingPercent };
       const samples = history.samples;
       const costs = includeQuota
         ? quotaCosts(summary, quotaAccount, limit, input.quotaIntervals ?? [])
@@ -759,8 +764,7 @@ export function projectUsageReport(
                 .filter((window) => accounts?.has(window.account ?? quotaAccount) ?? true)
                 .map((window) => ({
                   ...window,
-                  account: window.account ?? quotaAccount,
-                  machine: window.machine ?? quotaMachine,
+                  ...attribution(window),
                   samples: window.samples.slice(-limit).map(sampleWithUsage),
                 })),
             }
@@ -776,8 +780,7 @@ export function projectUsageReport(
                 .filter((window) => accounts?.has(window.account ?? quotaAccount) ?? true)
                 .map((window) => ({
                   ...window,
-                  account: window.account ?? quotaAccount,
-                  machine: window.machine ?? quotaMachine,
+                  ...attribution(window),
                   samples: window.samples.slice(-limit).map(sampleWithUsage),
                 })),
             }),

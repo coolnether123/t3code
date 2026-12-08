@@ -22212,7 +22212,12 @@
   "5d2cd9137b7cbfa9": [["points"], " points"],
   "2e9c99dc792c373c": [["rate"], "% left per hour"],
   "5050d02bde9c371f": "Växla synlighet för kontoetikett",
-  "c5b8b6369d9c08fe": ["Refills in ", ["time"]],
+  "79dc57b3b1a40f91": [
+    { "t": "span", "i": 1, "c": ["↻ +", { "i": 2, "v": "v" }, "%"] },
+    " ",
+    "om ",
+    { "i": 3, "v": "v" }
+  ],
   "82f94ffdb2c10992": "Använda en återställningskredit?",
   "2ddc8e12899a5f25": "Använd kredit",
   "b3f11f03195b5d6b": "Weekly",

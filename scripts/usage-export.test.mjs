@@ -1,8 +1,8 @@
 import * as NodeAssert from "node:assert/strict";
-import * as NodeTest from "node:test";
+import { test } from "vite-plus/test";
 import { projectText } from "./usage-export.mjs";
 
-NodeTest.test("exports usage and launch provenance by native session ID", () => {
+test("exports usage and launch provenance by native session ID", () => {
   const codex = [
     {
       type: "session_meta",

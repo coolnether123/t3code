@@ -12,7 +12,7 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import type { ResetCreditChoice } from "@t3tools/shared/usageLimits";
 import { formatDuration, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
-import { msg, T, useGT, useLocale, useMessages } from "gt-react";
+import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
 import { ensureLocalApi } from "../../localApi";
@@ -289,11 +289,14 @@ export function SubscriptionQuotaList({
                 {row.label} · <SubscriptionWindowStatus row={row} />
               </div>
             ))}
-            {nextRefill?.resetAt ? (
-              <p className="text-muted-foreground">
-                {gt({
-                  context: "usage limit refill",
-                })`Refills in ${{ time: formatDuration(Date.parse(nextRefill.resetAt) - readTime, m) }}`}
+            {nextRefill?.resetAt && nextRefill.percentLeft !== null ? (
+              <p className="text-muted-foreground tabular-nums">
+                <T context="usage limit refill">
+                  <span className="font-medium text-foreground">
+                    ↻ +<Var>{100 - nextRefill.percentLeft}</Var>%
+                  </span>{" "}
+                  in <Var>{formatDuration(Date.parse(nextRefill.resetAt) - readTime, m)}</Var>
+                </T>
               </p>
             ) : null}
             {subscription.message &&

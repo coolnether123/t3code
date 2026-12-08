@@ -11,7 +11,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Playwright loads its runtime files outside the executable bundle.
 import * as NodeModule from "node:module";
 import type { ElementHandle, Locator, Page } from "playwright-core";
 
