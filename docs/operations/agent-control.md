@@ -46,6 +46,31 @@ and skill counts, along with the environment and runtime identity. For Codex,
 `desktopBacked` is currently `null` because the provider snapshot does not
 expose `useDesktopAppDaemon`; treat that value as unknown, not as `false`.
 
+## Enable Otis caller verification
+
+In the server's settings, set **otisCallerMcpServer** to the exact name of the
+Otis stdio MCP bridge entry. Define the entry in the environment's MCP settings
+or the provider's native user configuration. Project-defined replacements are
+ineligible, even if they reuse that name. Omit the setting to turn off
+verification.
+
+The operator changes the selection and its MCP entry in T3 settings. After
+changing the selection or restarting T3, start a turn once existing work
+finishes if the provider can resume. If the current provider session cannot
+resume, start a new provider session or a new T3 thread. T3 issues each thread
+a fresh credential and provides it only to the selected bridge.
+
+Run **t3 agent capabilities --base-dir /path/to/t3-home** and check the
+**otisCaller** field. **bridge** shows the selected name, or **null** when off.
+**recentVerifications** counts vouched and refused requests separately in the
+current five-minute window on this server. Each vouch applies only to the
+thread that requested it.
+
+The 4,096-character thread ID bound accommodates every supported delegation
+depth. The allocator uses a new provider session UUID and the request ID for
+each child, so parent IDs never accumulate. Its longest output with a valid
+256-code-unit request ID is 3,933 characters. A UUID request ID yields 129.
+
 ## Inspect a thread before acting
 
 Use the thread ID from the snapshot, not its title or sidebar position.
@@ -95,13 +120,15 @@ printf '%s' '{"kind":"providers","instance":"codex"}' |
   t3 agent request --base-dir /path/to/worktree/.t3
 ```
 
-The supported request kinds are `capabilities` (optional `command`), `snapshot`
+The request kinds for general agent control are `capabilities` (optional `command`), `snapshot`
 (`thread`, `turnLimit`, `offset`, and `beforeCursor`), `providers` (optional
 `instance`), and `act` (`confirm`, `environmentId`, `runtime`, and `command`).
 For `act`, put the same environment/runtime/action fields used by an action file
 at the top level beside `kind` and `confirm`. Request validation does not
 weaken the scopes: reads use orchestration-read and actions use
-orchestration-read plus orchestration-operate.
+orchestration-read plus orchestration-operate. The Otis bridge uses
+**otis-caller** to relay the exact thread ID and its in-memory credential over
+the authenticated loopback connection.
 
 ## Submit an explicit action
 

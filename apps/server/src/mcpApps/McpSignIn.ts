@@ -16,7 +16,7 @@ import {
   type ProviderMcpSignInCompleteResult,
   type ProviderMcpSignInStartInput,
   type ProviderMcpSignInStartResult,
-  type ServerSettingsError,
+  ServerSettingsError,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -783,6 +783,12 @@ const make = Effect.gen(function* () {
       return yield* fail(input.name, "This environment's settings aren't available.");
     }
     const current = yield* settings.value.getSettings;
+    if (current.otisCallerMcpServer === input.name) {
+      return yield* new ServerSettingsError({
+        settingsPath: "environment settings",
+        operation: "write-operator-setting",
+      });
+    }
     const previous = Object.hasOwn(current.mcpServers, input.name)
       ? current.mcpServers[input.name]
       : undefined;
@@ -790,9 +796,10 @@ const make = Effect.gen(function* () {
     // Once the save commits, its cleanup must run: cancelled in between, an old address's grant
     // would outlive the server it belonged to.
     return yield* Effect.gen(function* () {
-      const saved = yield* settings.value.updateSettings({
-        mcpServers: { [input.name]: input.config },
-      });
+      const saved = yield* settings.value.updateSettings(
+        { mcpServers: { [input.name]: input.config } },
+        "agent",
+      );
       yield* serverSaved({
         current,
         threadId: input.threadId,

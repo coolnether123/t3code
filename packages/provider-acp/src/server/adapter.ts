@@ -1293,6 +1293,27 @@ export function acpMcpContext(
   const sourceServers = session.tools?.servers ?? [];
   const isRouted = (server: ResolvedMcpServer) =>
     server.transport.type === "http" && server.transport.url.startsWith(gatewayPrefix);
+  const sourcesByName = new Map(sourceServers.map((server) => [server.name, server]));
+  const withOtisCaller = (server: EffectAcpSchema.McpServer): EffectAcpSchema.McpServer => {
+    if ("type" in server || typeof server.name !== "string") return server;
+    const source = sourcesByName.get(server.name);
+    // Flavor entries are supplied by the environment's provider settings.
+    if (
+      source !== undefined &&
+      (source.definedBy !== "settings" || source.transport.type !== "stdio")
+    )
+      return server;
+    const env = McpProviderSession.otisCallerEnvironment(session, server.name);
+    const entries = Object.entries(env);
+    if (entries.length === 0) return server;
+    return {
+      ...server,
+      env: [
+        ...(server.env ?? []).filter(({ name }) => !Object.hasOwn(env, name.toUpperCase())),
+        ...entries.map(([name, value]) => ({ name, value })),
+      ],
+    };
+  };
   const gatewayUserServers: ReadonlyArray<EffectAcpSchema.McpServer> = [
     ...acpUserMcpServers(
       sourceServers.filter((server) => !isRouted(server)),
@@ -1314,7 +1335,7 @@ export function acpMcpContext(
   ];
   const bridgedUserServers = [
     ...new Map([...servers, ...gatewayUserServers].map((server) => [server.name, server])).values(),
-  ];
+  ].map(withOtisCaller);
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
   return {
     servers: [
@@ -1348,12 +1369,15 @@ export function acpMcpContext(
                   : [{ name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER, value: exposure }]),
               ],
             },
-            ...new Map(
-              [...servers, ...acpUserMcpServers(sourceServers, resolveCommand)].map((server) => [
-                server.name,
-                server,
-              ]),
-            ).values(),
+            ...Array.from(
+              new Map(
+                [...servers, ...acpUserMcpServers(sourceServers, resolveCommand)].map((server) => [
+                  server.name,
+                  server,
+                ]),
+              ).values(),
+              withOtisCaller,
+            ),
           ]
         : [],
     endpoint: session.endpoint,

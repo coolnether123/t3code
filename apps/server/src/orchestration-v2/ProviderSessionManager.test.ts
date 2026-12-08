@@ -5,6 +5,7 @@ import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   EnvironmentId,
+  McpServerName,
   MessageId,
   type ModelSelection,
   type OrchestrationV2AppThread,
@@ -2721,6 +2722,7 @@ it.effect(
       assert.deepEqual(captured?.tools?.servers, [
         {
           name: "linear",
+          definedBy: "settings",
           transport: {
             type: "http",
             url: "https://mcp.linear.app/mcp",
@@ -5126,6 +5128,106 @@ it.effect(
             state,
             idleTimeoutMs: 1000,
             hasPendingBackgroundWork: Effect.succeed(true),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect.each(["exclusive", "shared"] as const)(
+  "refreshes a %s runtime on the next turn after an Otis bridge selection changes",
+  (kind) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const settings = yield* ServerSettings.ServerSettingsService.pipe(
+        Effect.provide(ServerSettings.layerTest()),
+      );
+      const bridgeSelection = yield* Ref.make<McpServerName | undefined>(undefined);
+      const getSettings = Effect.gen(function* () {
+        const current = yield* settings.getSettings;
+        const selected = yield* Ref.get(bridgeSelection);
+        return selected === undefined ? current : { ...current, otisCallerMcpServer: selected };
+      });
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const now = yield* DateTime.now;
+        const projectId = ProjectId.make("project-otis-bridge-refresh");
+        const threadId = ThreadId.make("thread-otis-bridge-refresh");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now, projectId }),
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              driver: CODEX_DRIVER,
+              occurredAt: now,
+              payload: providerThread,
+            },
+          ],
+        });
+        const nextTurn = Effect.gen(function* () {
+          const runtime = yield* manager.open({
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy,
+          });
+          yield* runtime.resumeThread({ threadId, providerThread, modelSelection, runtimePolicy });
+          return (yield* sessions.read(threadId))?.otisCaller;
+        });
+        assert.isUndefined(yield* nextTurn);
+
+        const firstBridge = McpServerName.make("first-bridge");
+        const replacement = McpServerName.make("second-bridge");
+        yield* Ref.set(bridgeSelection, firstBridge);
+        const first = yield* nextTurn;
+        assert.equal(first?.serverName, firstBridge);
+        assert.isDefined(yield* registry.verifyOtisCaller(threadId, first!.token));
+        const retained = yield* nextTurn;
+        assert.isTrue(retained?.token === first?.token);
+        assert.equal((yield* Ref.get(state)).openCount, kind === "exclusive" ? 2 : 1);
+
+        yield* Ref.set(bridgeSelection, replacement);
+        const second = yield* nextTurn;
+        assert.equal(second?.serverName, replacement);
+        assert.isUndefined(yield* registry.verifyOtisCaller(threadId, first!.token));
+        assert.isDefined(yield* registry.verifyOtisCaller(threadId, second!.token));
+        assert.equal((yield* Ref.get(state)).openCount, kind === "exclusive" ? 3 : 1);
+        assert.lengthOf((yield* Ref.get(state)).unloadedNativeThreadIds, kind === "shared" ? 2 : 0);
+
+        // A disabled project replacement still shadows any native entry under this name.
+        yield* settings.updateProjectMcpServer(projectId, replacement, {
+          enabled: false,
+          transport: { type: "stdio", command: "project-mcp", args: [], env: [] },
+        });
+        assert.isUndefined(yield* nextTurn);
+        assert.isUndefined(yield* registry.verifyOtisCaller(threadId, second!.token));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1_000,
+            capabilities:
+              kind === "exclusive" ? ExclusiveCapabilities : CodexProviderCapabilitiesV2,
+            serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, {
+              ...settings,
+              getSettings,
+            }),
           }),
         ),
       );

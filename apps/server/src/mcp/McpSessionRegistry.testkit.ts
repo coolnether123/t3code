@@ -20,6 +20,8 @@ export const layer = Layer.succeed(
         },
       }),
     resolve: () => Effect.undefined,
+    verifyOtisCaller: () => Effect.undefined,
+    revokeOtisCaller: () => Effect.void,
     touch: () => Effect.void,
     revokeProviderSession: () => Effect.void,
     revokeThread: () => Effect.void,

@@ -851,6 +851,8 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 } & ClaudeAgentSdkThreadIdentity;
 
 export interface ClaudeAgentSdkQueryOpenInput {
+  readonly otisCaller?: McpProviderSession.McpProviderSessionConfig["otisCaller"];
+  readonly otisCallerManagedOrigin?: ResolvedMcpServer["definedBy"];
   readonly resume?: true;
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
@@ -2032,13 +2034,55 @@ export const layerQueryRunner: Layer.Layer<
                   );
                   const onStartupPhase = input.onStartupPhase ?? (() => Effect.void);
                   yield* onStartupPhase("mcp");
+                  const otisCaller = input.otisCaller;
+                  const bridge =
+                    otisCaller === undefined
+                      ? undefined
+                      : Object.hasOwn(mcpServers, otisCaller.serverName)
+                        ? input.otisCallerManagedOrigin === "settings"
+                          ? mcpServers[otisCaller.serverName]
+                          : undefined
+                        : yield* Effect.tryPromise({
+                            try: () => queryRuntime.mcpServerStatus(),
+                            catch: (cause) => queryRunnerError(cause, "mcpServerStatus"),
+                          }).pipe(
+                            Effect.timeoutOption("5 seconds"),
+                            Effect.map(
+                              Option.flatMap((statuses) =>
+                                Option.fromNullishOr(
+                                  statuses.find(
+                                    (server) =>
+                                      server.name === otisCaller.serverName &&
+                                      (server.source ?? server.scope) === "user" &&
+                                      server.status !== "disabled",
+                                  )?.config,
+                                ),
+                              ),
+                            ),
+                            Effect.map(Option.getOrUndefined),
+                            Effect.orElseSucceed(() => undefined),
+                          );
+                  const servers =
+                    otisCaller !== undefined && bridge !== undefined && "command" in bridge
+                      ? {
+                          ...mcpServers,
+                          [otisCaller.serverName]: {
+                            ...bridge,
+                            env: McpProviderSession.withOtisCallerEnvironment(
+                              bridge.env ?? {},
+                              { threadId: input.threadId, otisCaller },
+                              otisCaller.serverName,
+                            ),
+                          },
+                        }
+                      : mcpServers;
                   // Errors and mcp_status can echo headers; log only server names.
                   const failed = yield* Effect.tryPromise({
-                    try: () => queryRuntime.setMcpServers(mcpServers),
+                    try: () => queryRuntime.setMcpServers(servers),
                     catch: (cause) => queryRunnerError(cause, "setMcpServers"),
                   }).pipe(
                     Effect.map((result) => Object.keys(result.errors)),
-                    Effect.orElseSucceed(() => Object.keys(mcpServers)),
+                    Effect.orElseSucceed(() => Object.keys(servers)),
                     Effect.timeoutOrElse({
                       duration: CLAUDE_MCP_REGISTRATION_TIMEOUT,
                       orElse: timedOut("setMcpServers"),
@@ -3030,6 +3074,7 @@ export function claudeMcpQueryOverrides(input: {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly sdkSettings?: ClaudeSdkSettings;
+  readonly otisCallerManagedOrigin?: ResolvedMcpServer["definedBy"];
 } {
   const session = input.mcpSession;
   if (session === undefined) {
@@ -3039,10 +3084,14 @@ export function claudeMcpQueryOverrides(input: {
   const mcpAllowedTools = input.readOnlySandbox
     ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
+  const otisCallerManagedOrigin = tools.servers.find(
+    (server) => server.name === session.otisCaller?.serverName,
+  )?.definedBy;
   // The user's servers are not pre-approved: full access already skips the
   // prompt, so an allow rule would only bypass the modes that ask to approve.
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
+    ...(otisCallerManagedOrigin === undefined ? {} : { otisCallerManagedOrigin }),
     mcpServers: {
       ...claudeUserMcpServers(tools.servers),
       [CLAUDE_T3_MCP_SERVER]: {
@@ -15174,6 +15223,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   threadId: turnInput.threadId,
                   providerSessionId: input.providerSessionId,
                   options: queryOptions,
+                  ...(turnInput.runtimePolicy.toolMode === "none" ||
+                  mcpSession?.otisCaller === undefined
+                    ? {}
+                    : {
+                        otisCaller: mcpSession.otisCaller,
+                        otisCallerManagedOrigin: mcpOverrides.otisCallerManagedOrigin,
+                      }),
                   ...(turnInput.resume ? { resume: true } : {}),
                   onStartupPhase: (phase) => reportStartupPhase(phase ?? openPhase),
                 })

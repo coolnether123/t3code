@@ -9,10 +9,12 @@ type ProjectMutations = Pick<ProjectService["Service"], "create" | "delete" | "u
 export const projectMutationOperation = Effect.fn("projectMutationOperation")(function* (
   projects: ProjectMutations,
   mutation: ProjectMutation,
+  source?: "agent",
 ) {
   switch (mutation.type) {
     case "project.create":
       return yield* projects.create({
+        ...(source === undefined ? {} : { source }),
         commandId: mutation.commandId,
         projectId: mutation.projectId,
         title: mutation.title,
@@ -31,6 +33,7 @@ export const projectMutationOperation = Effect.fn("projectMutationOperation")(fu
 
     case "project.update":
       return yield* projects.update({
+        ...(source === undefined ? {} : { source }),
         commandId: mutation.commandId,
         projectId: mutation.projectId,
         ...(mutation.title === undefined ? {} : { title: mutation.title }),
@@ -58,6 +61,7 @@ export const projectMutationOperation = Effect.fn("projectMutationOperation")(fu
 
     case "project.delete":
       return yield* projects.delete({
+        ...(source === undefined ? {} : { source }),
         commandId: mutation.commandId,
         projectId: mutation.projectId,
         ...(mutation.force === undefined ? {} : { force: mutation.force }),
@@ -70,10 +74,11 @@ export const mutateProjectWithClone = Effect.fn("mutateProjectWithClone")(functi
   projects: ProjectMutations,
   clones: Pick<ProjectCloneTracker["Service"], "discard">,
   mutation: ProjectMutation,
+  source?: "agent",
 ) {
   if (mutation.type !== "project.delete")
-    return yield* projectMutationOperation(projects, mutation);
-  return yield* projectMutationOperation(projects, mutation).pipe(
+    return yield* projectMutationOperation(projects, mutation, source);
+  return yield* projectMutationOperation(projects, mutation, source).pipe(
     Effect.tap(() => clones.discard(mutation.projectId)),
     Effect.uninterruptible,
   );

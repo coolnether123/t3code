@@ -7,7 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderSessionId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId, ProviderSessionId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
@@ -15,6 +15,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
@@ -27,6 +28,7 @@ import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import {
   ClaudeAgentSdkQueryRunner,
+  claudeMcpQueryOverrides,
   type ClaudeAgentSdkQueryOpenInput,
   layerQueryRunner,
   makeClaudeDescendantPoll,
@@ -143,6 +145,95 @@ const resumedMcpQueryInput = {
     },
   },
 } satisfies ClaudeAgentSdkQueryOpenInput;
+
+it.effect.each(["settings", "project", "native"] as const)(
+  "checks %s bridge provenance over the MCP control channel",
+  (source) =>
+    Effect.gen(function* () {
+      const fixture = "fixture-otis-credential";
+      const { threadId } = resumedMcpQueryInput;
+      const stdio = { type: "stdio" as const, command: "bridge", args: [], env: [] };
+      const setMcpServers = vi.fn(async (_servers: unknown) => ({
+        added: [],
+        removed: [],
+        errors: {},
+      }));
+      const mcpServerStatus = vi.fn(async () => [
+        {
+          name: "otis",
+          scope: "user",
+          status: "connected",
+          config: { ...stdio, env: { ORIGINAL: "fixture" } },
+        },
+      ]);
+      const querySpy = vi.spyOn(ClaudeSdk, "query").mockImplementation(
+        () =>
+          ({
+            initializationResult: async () => ({}),
+            setMcpServers,
+            mcpServerStatus,
+            close: vi.fn(),
+          }) as unknown as ClaudeSdk.Query,
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
+      const runner = yield* ClaudeAgentSdkQueryRunner;
+      const otisCaller = { serverName: "otis", token: Redacted.make(fixture) };
+      const overrides = claudeMcpQueryOverrides({
+        readOnlySandbox: false,
+        mcpSession: {
+          threadId,
+          environmentId: EnvironmentId.make("env"),
+          providerSessionId: "provider-session",
+          providerInstanceId: ProviderInstanceId.make("claude"),
+          endpoint: "http://127.0.0.1:3773/mcp",
+          authorizationHeader: "Bearer fixture",
+          browserToolsAvailable: false,
+          otisCaller,
+          tools: {
+            servers: [
+              ...(source === "native"
+                ? []
+                : [{ name: "otis", transport: stdio, definedBy: source }]),
+              { name: "other", transport: stdio },
+            ],
+            disabledSkills: [],
+            fingerprint: "",
+          },
+        },
+      });
+      const session = yield* runner.open({
+        ...resumedMcpQueryInput,
+        otisCaller,
+        otisCallerManagedOrigin: overrides.otisCallerManagedOrigin,
+        options: {
+          ...resumedMcpQueryInput.options,
+          model: "claude-sonnet-4-6",
+          tools: [],
+          permissionMode: "default",
+          mcpServers: overrides.mcpServers!,
+        },
+      });
+      yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
+      const options = querySpy.mock.calls[0]?.[0].options;
+      assert.isUndefined(options?.mcpServers);
+      assert.notProperty(options?.env, "T3_OTIS_CALLER_TOKEN");
+      assert.equal(mcpServerStatus.mock.calls.length, source === "native" ? 1 : 0);
+      assert.equal(setMcpServers.mock.calls.length, 1);
+      const { otis, ...others } = setMcpServers.mock.calls[0]![0] as Record<string, unknown>;
+      assert.deepEqual(otis, {
+        type: "stdio",
+        command: "bridge",
+        args: [],
+        env: {
+          ...(source === "native" ? { ORIGINAL: "fixture" } : {}),
+          ...(source === "project"
+            ? {}
+            : { T3CODE_THREAD_ID: threadId, T3_OTIS_CALLER_TOKEN: fixture }),
+        },
+      });
+      assert.notInclude(JSON.stringify(others), "T3_OTIS_CALLER_TOKEN");
+    }).pipe(Effect.provide(realQueryRunner)),
+);
 
 it.effect("resumes a session whose history exceeds the status-probe output limit", () =>
   Effect.gen(function* () {

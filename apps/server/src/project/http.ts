@@ -1,5 +1,7 @@
 import {
   AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
+  EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
   requiredScopesForProjectMutation,
 } from "@t3tools/contracts";
@@ -59,7 +61,13 @@ export const layer = HttpApiBuilder.group(
           for (const scope of requiredScopesForProjectMutation(args.payload)) {
             yield* requireEnvironmentScope(scope);
           }
-          const operation = mutateProjectWithClone(projects, projectClones, args.payload);
+          const { scopes } = yield* EnvironmentAuthenticatedPrincipal;
+          const operation = mutateProjectWithClone(
+            projects,
+            projectClones,
+            args.payload,
+            scopes.has(AuthSettingsWriteScope) ? undefined : "agent",
+          );
           return yield* startup
             .enqueueCommand(operation)
             .pipe(traceLocalHandlerWork, Effect.catch(failProjectMutation));

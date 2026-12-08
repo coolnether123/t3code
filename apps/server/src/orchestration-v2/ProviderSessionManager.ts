@@ -64,7 +64,11 @@ import {
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as McpGateway from "../mcp/McpGateway.ts";
-import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import {
+  agentTools,
+  resolveAgentTools,
+  selectedOtisCallerMcpServer,
+} from "../mcp/resolveAgentTools.ts";
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -354,6 +358,11 @@ export class ProviderSessionManagerV2 extends Context.Service<
   ProviderSessionManagerV2Shape
 >()("t3/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2") {}
 
+interface LoadedThreadMcpConfiguration {
+  readonly linkedEnvironments: boolean | null | undefined;
+  readonly otisCallerCredentialId: string | undefined;
+}
+
 interface LiveSessionEntry {
   readonly isolatedThreadId: ThreadId | null;
   readonly owningThreadId: ThreadId | undefined;
@@ -361,7 +370,7 @@ interface LiveSessionEntry {
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** null marks an unknown catalog; undefined means MCP refresh is not configured. */
   readonly openedWithLinkedEnvironments: boolean | null | undefined;
-  readonly linkedEnvironmentsByThread: ReadonlyMap<ThreadId, boolean | null>;
+  readonly loadedMcpByThread: ReadonlyMap<ThreadId, LoadedThreadMcpConfiguration>;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
   readonly supportsMultipleProviderThreads: boolean;
@@ -724,6 +733,25 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.mcpGatewayEnabled),
             Effect.orElseSucceed(() => false),
           );
+      const readOtisCallerSelection = Effect.fn("ProviderSessionManagerV2.readOtisCallerSelection")(
+        function* (threadId: ThreadId) {
+          if (options.configureMcp === false || Option.isNone(serverSettings)) return {};
+          return yield* Effect.gen(function* () {
+            const settings = yield* serverSettings.value.getSettings;
+            if (settings.otisCallerMcpServer === undefined) return {};
+            const thread = yield* projectionStore.getThread(threadId);
+            return selectedOtisCallerMcpServer(settings, thread.projectId, thread.toolOverrides);
+          }).pipe(Effect.orElseSucceed(() => ({})));
+        },
+      );
+      const otisCallerCredentialId = (threadId: ThreadId) =>
+        mcpSessions
+          .read(threadId)
+          .pipe(
+            Effect.map((session) =>
+              session?.otisCaller === undefined ? undefined : session.providerSessionId,
+            ),
+          );
       /** Labs: points servers T3 signed in to at /mcp/up/<name>; anything else is unchanged. */
       const routeThroughGateway = Effect.fn("ProviderSessionManagerV2.routeThroughGateway")(
         function* (
@@ -796,6 +824,19 @@ export const layerWithOptions = (
                   Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
                   Effect.orElseSucceed(() => false),
                 );
+                const otisSelection = yield* readOtisCallerSelection(
+                  metadata?.owningThreadId ?? threadId,
+                );
+                if ("projectShadow" in otisSelection && otisSelection.projectShadow !== undefined) {
+                  yield* Effect.logInfo(
+                    "Skipping Otis caller identity for a project-defined MCP bridge",
+                    {
+                      threadId,
+                      bridge: otisSelection.projectShadow,
+                    },
+                  );
+                }
+                const selectedBridge = "name" in otisSelection ? otisSelection.name : undefined;
                 const existing = yield* mcpSessions.read(threadId);
                 if (existing !== undefined) {
                   // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -821,7 +862,9 @@ export const layerWithOptions = (
                     (Option.isNone(backgroundWait) ||
                       resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                     // A credential issued while the lineage read failed is replaced once it works.
-                    (resolved.thread.subagent === true) === subagent
+                    (resolved.thread.subagent === true) === subagent &&
+                    existing.otisCaller?.revoked !== true &&
+                    existing.otisCaller?.serverName === selectedBridge
                   ) {
                     // The credential stays; the user's tools are re-read on
                     // every prepare so a reopened process picks up an edit. Routing reads the
@@ -876,6 +919,7 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  otisCallerMcpServer: selectedBridge,
                 });
                 yield* mcpSessions.set({
                   ...credential.config,
@@ -2109,14 +2153,14 @@ export const layerWithOptions = (
           attachedThreadIds.delete(input.threadId);
           const loadedProviderThreadKeyByThread = new Map(entry.loadedProviderThreadKeyByThread);
           loadedProviderThreadKeyByThread.delete(input.threadId);
-          const linkedEnvironmentsByThread = new Map(entry.linkedEnvironmentsByThread);
-          linkedEnvironmentsByThread.delete(input.threadId);
+          const loadedMcpByThread = new Map(entry.loadedMcpByThread);
+          loadedMcpByThread.delete(input.threadId);
           const updated = new Map(current);
           updated.set(key, {
             ...entry,
             attachedThreadIds,
             loadedProviderThreadKeyByThread,
-            linkedEnvironmentsByThread,
+            loadedMcpByThread,
           });
           return updated;
         });
@@ -2159,7 +2203,7 @@ export const layerWithOptions = (
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
         readonly providerThreadKey: string;
-        readonly linkedEnvironments: boolean | null | undefined;
+        readonly loadedMcp: LoadedThreadMcpConfiguration | undefined;
       }) =>
         Ref.update(sessions, (current) => {
           const key = sessionKey(input.providerSessionId);
@@ -2169,33 +2213,37 @@ export const layerWithOptions = (
           }
           const loadedProviderThreadKeyByThread = new Map(entry.loadedProviderThreadKeyByThread);
           loadedProviderThreadKeyByThread.set(input.threadId, input.providerThreadKey);
-          const linkedEnvironmentsByThread = new Map(entry.linkedEnvironmentsByThread);
-          if (
-            input.linkedEnvironments !== undefined &&
-            !linkedEnvironmentsByThread.has(input.threadId)
-          ) {
-            linkedEnvironmentsByThread.set(input.threadId, input.linkedEnvironments);
+          const loadedMcpByThread = new Map(entry.loadedMcpByThread);
+          if (input.loadedMcp !== undefined) {
+            loadedMcpByThread.set(input.threadId, input.loadedMcp);
           }
           const updated = new Map(current);
           updated.set(key, {
             ...entry,
             loadedProviderThreadKeyByThread,
-            linkedEnvironmentsByThread,
+            loadedMcpByThread,
           });
           return updated;
         });
 
-      const loadNatively = <A, E>(load: Effect.Effect<A, E>) =>
-        readLinkedEnvironments.pipe(
-          Effect.flatMap((linkedEnvironments) =>
-            load.pipe(Effect.map((loaded) => ({ loaded, linkedEnvironments }))),
-          ),
-        );
+      const loadNatively = Effect.fn("ProviderSessionManager.loadNatively")(function* <A, E>(
+        threadId: ThreadId,
+        load: Effect.Effect<A, E>,
+      ) {
+        const linkedEnvironments = yield* readLinkedEnvironments;
+        const credentialId = yield* otisCallerCredentialId(threadId);
+        const loaded = yield* load;
+        return {
+          loaded,
+          loadedMcp: { linkedEnvironments, otisCallerCredentialId: credentialId },
+        };
+      });
 
       const ensureThreadAttached = (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
         readonly providerInstanceId: ProviderInstanceId;
+        readonly refreshOtisCaller?: boolean;
       }) =>
         Effect.suspend(() => {
           let attachedTo: ProviderAdapter.ProviderAdapterV2SessionRuntime | undefined;
@@ -2214,7 +2262,7 @@ export const layerWithOptions = (
               Effect.tap((runtime) => Effect.sync(() => (attachedTo = runtime))),
               Effect.uninterruptible,
             );
-            if (attached !== undefined) {
+            if (attached !== undefined || input.refreshOtisCaller === true) {
               const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
@@ -2237,7 +2285,7 @@ export const layerWithOptions = (
                 }
               }
               const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
-              if (entry !== undefined) {
+              if (entry !== undefined && attached !== undefined) {
                 yield* withActivityError(
                   input.providerSessionId,
                   writeProviderSessionEvents({
@@ -2649,8 +2697,8 @@ export const layerWithOptions = (
                     if (latest?.runtime !== entry.runtime || !unloadsLoadedThread) {
                       return [false, current] as const;
                     }
-                    const linkedEnvironmentsByThread = new Map(latest.linkedEnvironmentsByThread);
-                    linkedEnvironmentsByThread.delete(input.threadId);
+                    const loadedMcpByThread = new Map(latest.loadedMcpByThread);
+                    loadedMcpByThread.delete(input.threadId);
                     // Session updates go to every attached thread, so a shared process that kept
                     // its finished threads attached wrote each update once per thread ever run.
                     const detach =
@@ -2666,7 +2714,7 @@ export const layerWithOptions = (
                       new Map(current).set(key, {
                         ...latest,
                         attachedThreadIds,
-                        linkedEnvironmentsByThread,
+                        loadedMcpByThread,
                       }),
                     ] as const;
                   }),
@@ -2722,8 +2770,8 @@ export const layerWithOptions = (
       );
 
       /** A shared runtime reloads only this idle thread so the others keep their processes. */
-      const unloadForLinkedEnvironments = Effect.fn(
-        "ProviderSessionManager.unloadForLinkedEnvironments",
+      const unloadForMcpConfiguration = Effect.fn(
+        "ProviderSessionManager.unloadForMcpConfiguration",
       )(function* (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
@@ -2731,7 +2779,7 @@ export const layerWithOptions = (
       }) {
         const key = sessionKey(input.providerSessionId);
         const entry = (yield* Ref.get(sessions)).get(key);
-        const loadedWith = entry?.linkedEnvironmentsByThread.get(input.threadId);
+        const loadedWith = entry?.loadedMcpByThread.get(input.threadId);
         const unloadThread = entry?.runtime.unloadThread;
         if (
           entry === undefined ||
@@ -2743,7 +2791,13 @@ export const layerWithOptions = (
           return;
         }
         const linkedEnvironments = yield* readLinkedEnvironments;
-        if (typeof linkedEnvironments !== "boolean" || linkedEnvironments === loadedWith) return;
+        const credentialId = yield* otisCallerCredentialId(input.threadId);
+        if (
+          credentialId === loadedWith.otisCallerCredentialId &&
+          (typeof linkedEnvironments !== "boolean" ||
+            linkedEnvironments === loadedWith.linkedEnvironments)
+        )
+          return;
         yield* threadAttachment.withLock(
           threadAttachmentKey(input),
           Effect.gen(function* () {
@@ -2764,7 +2818,7 @@ export const layerWithOptions = (
               const latest = current.get(key);
               if (
                 latest?.runtime !== entry.runtime ||
-                latest.linkedEnvironmentsByThread.get(input.threadId) !== loadedWith ||
+                latest.loadedMcpByThread.get(input.threadId) !== loadedWith ||
                 hasBusyTurn(latest, input.providerThread.id)
               ) {
                 return [false, current] as const;
@@ -2785,9 +2839,9 @@ export const layerWithOptions = (
                 Ref.update(sessions, (current) => {
                   const latest = current.get(key);
                   if (latest?.runtime !== entry.runtime) return current;
-                  const linkedEnvironmentsByThread = new Map(latest.linkedEnvironmentsByThread);
-                  linkedEnvironmentsByThread.delete(input.threadId);
-                  return new Map(current).set(key, { ...latest, linkedEnvironmentsByThread });
+                  const loadedMcpByThread = new Map(latest.loadedMcpByThread);
+                  loadedMcpByThread.delete(input.threadId);
+                  return new Map(current).set(key, { ...latest, loadedMcpByThread });
                 }),
               ),
               Effect.catchCause((cause) =>
@@ -2803,21 +2857,22 @@ export const layerWithOptions = (
       });
 
       /** An exclusive runtime configures MCP at open, so it reopens once nothing would be lost. */
-      const releaseForLinkedEnvironments = Effect.fn(
-        "ProviderSessionManager.releaseForLinkedEnvironments",
-      )(function* (entry: LiveSessionEntry) {
+      const releaseForMcpConfiguration = Effect.fn(
+        "ProviderSessionManager.releaseForMcpConfiguration",
+      )(function* (entry: LiveSessionEntry, otisCallerChanged: boolean) {
         if (
           entry.supportsMultipleProviderThreads ||
           entry.runtime.canResumeAfterRestart === false ||
-          entry.openedWithLinkedEnvironments === undefined ||
+          (!otisCallerChanged && entry.openedWithLinkedEnvironments === undefined) ||
           entry.busyTurns.size > 0
         ) {
           return;
         }
         const linkedEnvironments = yield* readLinkedEnvironments;
         if (
-          typeof linkedEnvironments !== "boolean" ||
-          linkedEnvironments === entry.openedWithLinkedEnvironments
+          !otisCallerChanged &&
+          (typeof linkedEnvironments !== "boolean" ||
+            linkedEnvironments === entry.openedWithLinkedEnvironments)
         ) {
           return;
         }
@@ -2857,7 +2912,9 @@ export const layerWithOptions = (
         yield* releaseEntry({
           providerSessionId,
           reason: "idle_timeout",
-          detail: "Linked environments changed; reopening the provider session.",
+          detail: otisCallerChanged
+            ? "The Otis MCP bridge selection changed; reopening the provider session."
+            : "Linked environments changed; reopening the provider session.",
           onlyIfIdleGeneration: generation,
           keepIf: hasUnfinishedRecords,
         }).pipe(logReleaseFailure(providerSessionId));
@@ -3034,8 +3091,8 @@ export const layerWithOptions = (
                 providerInstanceId: runtime.instanceId,
               }),
             ).pipe(
-              Effect.andThen(loadNatively(runtime.ensureThread(input))),
-              Effect.tap(({ loaded: providerThread, linkedEnvironments }) =>
+              Effect.andThen(loadNatively(input.threadId, runtime.ensureThread(input))),
+              Effect.tap(({ loaded: providerThread, loadedMcp }) =>
                 markProviderThreadLoaded({
                   providerSessionId,
                   threadId: input.threadId,
@@ -3045,7 +3102,7 @@ export const layerWithOptions = (
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
                   }),
-                  linkedEnvironments,
+                  loadedMcp,
                 }),
               ),
               Effect.map(({ loaded }) => loaded),
@@ -3079,7 +3136,7 @@ export const layerWithOptions = (
                 }),
               ),
               Effect.andThen(
-                unloadForLinkedEnvironments({
+                unloadForMcpConfiguration({
                   providerSessionId,
                   threadId,
                   providerThread: input.providerThread,
@@ -3089,14 +3146,12 @@ export const layerWithOptions = (
                 isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
               ),
               Effect.flatMap((loaded) =>
-                loaded
-                  ? Effect.succeed({
-                      loaded: input.providerThread,
-                      linkedEnvironments: undefined,
-                    })
-                  : loadNatively(runtime.resumeThread(input)),
+                Effect.gen(function* () {
+                  if (loaded) return { loaded: input.providerThread, loadedMcp: undefined };
+                  return yield* loadNatively(threadId, runtime.resumeThread(input));
+                }),
               ),
-              Effect.tap(({ loaded: providerThread, linkedEnvironments }) =>
+              Effect.tap(({ loaded: providerThread, loadedMcp }) =>
                 markProviderThreadLoaded({
                   providerSessionId,
                   threadId,
@@ -3110,7 +3165,7 @@ export const layerWithOptions = (
                       ? {}
                       : { runtimePolicy: input.runtimePolicy }),
                   }),
-                  linkedEnvironments,
+                  loadedMcp,
                 }),
               ),
               Effect.map(({ loaded }) => loaded),
@@ -3125,8 +3180,8 @@ export const layerWithOptions = (
                 providerInstanceId: runtime.instanceId,
               }),
             ).pipe(
-              Effect.andThen(loadNatively(runtime.forkThread(input))),
-              Effect.tap(({ loaded: providerThread, linkedEnvironments }) =>
+              Effect.andThen(loadNatively(input.targetThreadId, runtime.forkThread(input))),
+              Effect.tap(({ loaded: providerThread, loadedMcp }) =>
                 markProviderThreadLoaded({
                   providerSessionId,
                   threadId: input.targetThreadId,
@@ -3140,7 +3195,7 @@ export const layerWithOptions = (
                       ? {}
                       : { runtimePolicy: input.runtimePolicy }),
                   }),
-                  linkedEnvironments,
+                  loadedMcp,
                 }),
               ),
               Effect.map(({ loaded }) => loaded),
@@ -3743,7 +3798,29 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               const live = (yield* Ref.get(sessions)).get(key);
-              if (live !== undefined) yield* releaseForLinkedEnvironments(live);
+              let otisCallerChanged = false;
+              if (live?.attachedThreadIds.has(input.threadId)) {
+                const selection = yield* readOtisCallerSelection(
+                  input.owningThreadId ?? input.threadId,
+                );
+                const selected = "name" in selection ? selection.name : undefined;
+                otisCallerChanged = yield* mcpPrepareLock.withLock(
+                  input.threadId,
+                  Effect.gen(function* () {
+                    const current = yield* mcpSessions.read(input.threadId);
+                    const old = current?.otisCaller;
+                    const changed =
+                      current !== undefined &&
+                      (old?.serverName !== selected || old?.revoked === true);
+                    if (changed && old !== undefined && old.revoked !== true) {
+                      yield* mcpSessionRegistry.revokeOtisCaller(current.providerSessionId);
+                      yield* mcpSessions.set({ ...current, otisCaller: { ...old, revoked: true } });
+                    }
+                    return changed;
+                  }).pipe(Effect.uninterruptible),
+                );
+                yield* releaseForMcpConfiguration(live, otisCallerChanged);
+              }
               const existing = (yield* Ref.get(sessions)).get(key);
               const target = {
                 providerSessionId: input.providerSessionId,
@@ -3775,6 +3852,8 @@ export const layerWithOptions = (
                   providerSessionId: input.providerSessionId,
                   threadId: input.threadId,
                   providerInstanceId: existing.runtime.instanceId,
+                  refreshOtisCaller:
+                    attached && existing.supportsMultipleProviderThreads && otisCallerChanged,
                 });
                 yield* touchActivity(input.providerSessionId);
                 return existing.exposedRuntime;
@@ -3873,7 +3952,7 @@ export const layerWithOptions = (
                 ]),
                 loadedProviderThreadKeyByThread: new Map(),
                 openedWithLinkedEnvironments,
-                linkedEnvironmentsByThread: new Map(),
+                loadedMcpByThread: new Map(),
                 mcpCredentialIdByThread:
                   mcpCredentialId === undefined
                     ? new Map()
@@ -4167,8 +4246,8 @@ export const layerWithOptions = (
                 entry.loadedProviderThreadKeyByThread,
               );
               loadedProviderThreadKeyByThread.delete(input.threadId);
-              const linkedEnvironmentsByThread = new Map(entry.linkedEnvironmentsByThread);
-              linkedEnvironmentsByThread.delete(input.threadId);
+              const loadedMcpByThread = new Map(entry.loadedMcpByThread);
+              loadedMcpByThread.delete(input.threadId);
               const mcpCredentialIdByThread =
                 input.revokeMcpCredential === true
                   ? (() => {
@@ -4188,7 +4267,7 @@ export const layerWithOptions = (
                 ...entry,
                 attachedThreadIds,
                 loadedProviderThreadKeyByThread,
-                linkedEnvironmentsByThread,
+                loadedMcpByThread,
                 mcpCredentialIdByThread,
                 idleThreadUnloads,
               };

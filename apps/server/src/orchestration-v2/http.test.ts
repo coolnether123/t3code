@@ -1,4 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Bind a real loopback socket to test transport peer addresses.
+import * as NodeHttp from "node:http";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as ServerConfig from "../config.ts";
 import {
@@ -7,6 +10,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  CommandId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
@@ -43,16 +47,23 @@ import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as Etag from "effect/http/Etag";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import * as NetAddress from "effect/net/NetAddress";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
+import * as ServerRuntimeState from "../serverRuntimeState.ts";
+import wake from "../cli/otis-wake-contract-fixture.json" with { type: "json" };
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
@@ -154,6 +165,8 @@ const serveOrchestrationHttp = (
   allowed: () => boolean,
   getThreadSnapshot?: ThreadManagementService.ThreadManagementServiceShape["getThreadSnapshot"],
   voice = false,
+  mcpRegistry?: McpSessionRegistry.McpSessionRegistryShape,
+  serveLoopback = mcpRegistry !== undefined,
 ) =>
   Effect.gen(function* () {
     const runtime = ProviderReplayHarness.layerWithRegistry(
@@ -170,6 +183,7 @@ const serveOrchestrationHttp = (
           ),
         ),
         OrchestrationEventStore.layer,
+        CommandReceiptStore.layer,
         ProjectStore.layer,
       ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
     );
@@ -185,8 +199,28 @@ const serveOrchestrationHttp = (
         },
       ],
     });
+    const configLayer = ServerConfig.layerTest(process.cwd(), {
+      prefix: "t3-orchestration-http-test-",
+    });
+    const configContext = yield* Layer.build(configLayer.pipe(Layer.provide(NodeServices.layer)));
+    const config = Context.get(configContext, ServerConfig.ServerConfig);
+    const runtimeState = yield* ServerRuntimeState.makePersistedServerRuntimeState({
+      config,
+      port: 43123,
+    });
+    if (mcpRegistry !== undefined) {
+      yield* ServerRuntimeState.persistServerRuntimeState({
+        path: config.serverRuntimeStatePath,
+        state: runtimeState,
+      }).pipe(Effect.provide(NodeServices.layer));
+    }
     const routes = HttpApiBuilder.layer(TranscriptTestApi).pipe(
       Layer.provide(OrchestrationHttp.layer),
+      Layer.provide(
+        mcpRegistry === undefined
+          ? McpSessionRegistryTestkit.layer
+          : Layer.succeed(McpSessionRegistry.McpSessionRegistry, mcpRegistry),
+      ),
       Layer.provide(Layer.mock(DocumentText)({})),
       Layer.provide(
         voice
@@ -207,9 +241,7 @@ const serveOrchestrationHttp = (
           enqueueCommand: (effect) => effect,
         }),
       ),
-      Layer.provide(
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-orchestration-http-test-" }),
-      ),
+      Layer.provide(Layer.succeedContext(configContext)),
       Layer.provide(
         Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(environmentId),
@@ -223,7 +255,9 @@ const serveOrchestrationHttp = (
                 sessionId: AuthSessionId.make("test-session"),
                 subject: "test",
                 method: "bearer-access-token",
-                scopes: new Set<AuthEnvironmentScope>(allowed() ? ["orchestration:read"] : []),
+                scopes: new Set<AuthEnvironmentScope>(
+                  allowed() ? ["orchestration:read", "orchestration:operate"] : [],
+                ),
               }),
             ),
           ),
@@ -240,14 +274,188 @@ const serveOrchestrationHttp = (
         ),
       ),
       Layer.provide(Layer.mock(ProjectEnrichmentService)({})),
+      Layer.provide(
+        ServerSettings.layerTest(mcpRegistry === undefined ? {} : { otisCallerMcpServer: "otis" }),
+      ),
       Layer.provide(HttpPlatform.layer),
       Layer.provide(Etag.layerWeak),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
     const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
     yield* Effect.addFinalizer(() => Effect.promise(dispose));
-    return { services, eventSink, handler };
+    const origin = !serveLoopback
+      ? undefined
+      : yield* Layer.build(
+          HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }).pipe(
+            Layer.provideMerge(
+              NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
+            ),
+          ),
+        ).pipe(
+          Effect.map((context) =>
+            HttpServer.formatAddress(Context.get(context, HttpServer.HttpServer).address),
+          ),
+        );
+    return {
+      services,
+      eventSink,
+      handler,
+      runtimeState,
+      runtimeStatePath: config.serverRuntimeStatePath,
+      origin,
+    };
   });
+
+it.live(
+  "attests loopback threads, refuses forwarded and unknown peers, and reports verification status",
+  () =>
+    Effect.gen(function* () {
+      const registry = yield* McpSessionRegistry.__testing.make({}).pipe(
+        Effect.provideService(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(environmentId),
+          getDescriptor: Effect.die("unused"),
+        }),
+        Effect.provideService(HttpServer.HttpServer, {
+          address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
+          serve: () => Effect.void,
+        } as HttpServer.HttpServer["Service"]),
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+      let allowed = true;
+      const { eventSink, handler, runtimeState, origin } = yield* serveOrchestrationHttp(
+        () => allowed,
+        undefined,
+        false,
+        registry,
+      );
+      const issue = (threadId: ThreadId) =>
+        registry.issue({
+          threadId,
+          providerInstanceId: thread.providerInstanceId,
+          otisCallerMcpServer: "otis",
+        });
+      const issued = yield* issue(thread.id);
+      const headers = { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT };
+      const attest = (
+        issued: McpSessionRegistry.McpIssuedCredential,
+        mode?: "forwarded" | "no-peer",
+      ) =>
+        Effect.promise(() => {
+          const request = new Request(new URL("/api/orchestration/otis-caller", origin), {
+            method: "POST",
+            headers: {
+              ...headers,
+              "content-type": "application/json",
+              ...(mode === "forwarded" ? { "x-forwarded-for": "192.0.2.1" } : {}),
+            },
+            body: JSON.stringify({
+              thread: issued.config.threadId,
+              token: Redacted.value(issued.config.otisCaller!.token),
+            }),
+          });
+          // @effect-diagnostics-next-line globalFetchInEffect:off -- Exercise the Web handler and the loopback socket with the same Request.
+          return mode === "no-peer" ? handler(request) : fetch(request);
+        });
+      const status = Effect.promise(async () => {
+        // @effect-diagnostics-next-line globalFetchInEffect:off -- Read status over the same loopback socket.
+        const response = await fetch(new URL("/api/orchestration/otis-caller/status", origin), {
+          headers,
+        });
+        expect(response.status).toBe(200);
+        return response.json();
+      });
+      expect((yield* attest(issued, "forwarded")).status).toBe(404);
+      expect((yield* attest(issued, "no-peer")).status).toBe(404);
+      expect(yield* status).toEqual({
+        bridge: "otis",
+        recentVerifications: { vouched: 0, refused: 0 },
+      });
+      const response = yield* attest(issued);
+      expect(response.status).toBe(200);
+      expect(yield* Effect.promise(() => response.json())).toEqual({
+        environmentId,
+        runtime: { pid: runtimeState.pid, startedAt: runtimeState.startedAt },
+        threadId: thread.id,
+        providerInstanceId: thread.providerInstanceId,
+        status: "vouched",
+      });
+      expect(yield* status).toEqual({
+        bridge: "otis",
+        recentVerifications: { vouched: 1, refused: 0 },
+      });
+      allowed = false;
+      expect((yield* attest(issued)).status).toBe(403);
+      allowed = true;
+      const otherThread = ThreadId.make("other-thread");
+      const stale = yield* issue(otherThread);
+      yield* registry.revokeThread(otherThread);
+      expect((yield* attest(stale)).status).toBe(404);
+      expect(yield* status).toEqual({
+        bridge: "otis",
+        recentVerifications: { vouched: 1, refused: 1 },
+      });
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("archive-otis-caller"),
+            type: "thread.archived",
+            threadId: thread.id,
+            occurredAt: now,
+            payload: { ...thread, archivedAt: now },
+          },
+        ],
+      });
+      expect((yield* attest(issued)).status).toBe(404);
+      expect(yield* status).toEqual({
+        bridge: "otis",
+        recentVerifications: { vouched: 1, refused: 2 },
+      });
+    }),
+);
+
+it.effect("returns only the receipt sequence for a replayed message dispatch", () =>
+  Effect.gen(function* () {
+    const { handler, services } = yield* serveOrchestrationHttp(() => true);
+    const receiptStore = Context.get(services, CommandReceiptStore.CommandReceiptStoreV2);
+    const commandId = CommandId.make(wake.dispatch.replayed.commandId);
+    const sequence = wake.dispatch.replayed.sequence;
+    yield* receiptStore.upsert({
+      commandId,
+      threadId: thread.id,
+      commandType: "message.dispatch",
+      acceptedAt: now,
+      resultSequence: sequence,
+      status: "accepted",
+      error: null,
+    });
+    const response = yield* Effect.promise(() =>
+      handler(
+        new Request("http://localhost/api/orchestration/dispatch", {
+          method: "POST",
+          headers: {
+            [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            type: "message.dispatch",
+            commandId,
+            messageId: wake.dispatch.replayed.target.messageId,
+            threadId: thread.id,
+            createdBy: "agent",
+            creationSource: "mcp",
+            text: "Completed the assigned task.",
+            attachments: [],
+            modelSelection: thread.modelSelection,
+            dispatchMode: { type: "queue_after_active" },
+          }),
+        }),
+      ),
+    );
+    const answer = yield* Effect.promise(() => response.json());
+    expect(response.status, JSON.stringify(answer)).toBe(200);
+    expect(answer).toEqual({ sequence });
+  }),
+);
 
 it.effect("exports full history with size, scope, and missing-thread checks", () =>
   Effect.gen(function* () {
@@ -613,6 +821,79 @@ it.effect("leaves older settled threads out of the HTTP shell only when asked", 
 
 const decodeBoundedThreadSnapshot = Schema.decodeUnknownSync(
   Schema.toCodecJson(OrchestrationV2ThreadBoundedSnapshot),
+);
+
+it.live("identifies confirmed absence and preserves archived and deleted agent snapshots", () =>
+  Effect.gen(function* () {
+    let allowed = true;
+    const { eventSink, origin, runtimeState, runtimeStatePath } = yield* serveOrchestrationHttp(
+      () => allowed,
+      undefined,
+      false,
+      undefined,
+      true,
+    );
+    const read = (id: ThreadId, agent: boolean, forwarded = false) =>
+      Effect.promise(() => {
+        const path = agent
+          ? "/api/orchestration/agent/thread-snapshot"
+          : `/api/orchestration/threads/${encodeURIComponent(id)}/bounded`;
+        const url = new URL(path, origin);
+        if (agent) url.searchParams.set("threadId", id);
+        // @effect-diagnostics-next-line globalFetchInEffect:off -- Verify the direct peer check over a real loopback socket.
+        return fetch(url, {
+          headers: {
+            [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+            ...(forwarded ? { "x-forwarded-for": "192.0.2.1" } : {}),
+          },
+        });
+      });
+    const missing = ThreadId.make(`thread:delegated-task:${"command%3Amissing".repeat(65)}`);
+    const legacy = yield* read(ThreadId.make("missing-thread"), false);
+    expect(legacy.status).toBe(404);
+    expect((yield* read(missing, true)).status).toBe(404);
+    yield* ServerRuntimeState.persistServerRuntimeState({
+      path: runtimeStatePath,
+      state: runtimeState,
+    }).pipe(Effect.provide(NodeServices.layer));
+    expect((yield* read(missing, true, true)).status).toBe(404);
+    const absent = yield* read(missing, true);
+    expect(absent.status).toBe(200);
+    expect(yield* Effect.promise(() => absent.json())).toEqual({
+      status: "thread-not-found",
+      threadId: missing,
+      environmentId,
+      runtime: { pid: runtimeState.pid, startedAt: runtimeState.startedAt },
+    });
+    allowed = false;
+    const denied = yield* read(missing, true);
+    expect(denied.status).toBe(403);
+    allowed = true;
+
+    for (const type of ["thread.archived", "thread.deleted"] as const) {
+      const deletedAt = type === "thread.deleted" ? now : null;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`absence-test-${type}`),
+            type,
+            threadId: thread.id,
+            occurredAt: now,
+            payload: { ...thread, archivedAt: now, deletedAt },
+          },
+        ],
+      });
+      const found = yield* read(thread.id, true);
+      expect(found.status).toBe(200);
+      const snapshot = decodeBoundedThreadSnapshot(yield* Effect.promise(() => found.json()));
+      expect(snapshot.projection.thread).toMatchObject({
+        id: thread.id,
+        archivedAt: now,
+        deletedAt,
+      });
+    }
+    expect((yield* read(thread.id, false)).status).toBe(404);
+  }),
 );
 
 it.effect("returns weak ETag and 304 Not Modified for unchanged bounded thread snapshots", () =>

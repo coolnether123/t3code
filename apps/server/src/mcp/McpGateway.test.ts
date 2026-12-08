@@ -229,6 +229,8 @@ const registry = Layer.succeed(
   McpSessionRegistry.McpSessionRegistry.of({
     issue: () => Effect.die("unused"),
     resolve: (token) => Effect.succeed(sessions.get(token)),
+    verifyOtisCaller: () => Effect.undefined,
+    revokeOtisCaller: () => Effect.void,
     touch: () => Effect.void,
     revokeProviderSession: () => Effect.void,
     revokeThread: () => Effect.void,

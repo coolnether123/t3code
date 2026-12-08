@@ -1,0 +1,128 @@
+{
+  "snapshot": {
+    "environmentId": "env-a",
+    "runtime": {
+      "pid": 123,
+      "startedAt": "2026-08-31T04:00:00.000Z"
+    },
+    "thread": {
+      "id": "thread-a",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-5"
+      },
+      "archivedAt": null,
+      "deletedAt": null
+    },
+    "messages": []
+  },
+  "threadNotFound": {
+    "status": "thread-not-found",
+    "threadId": "thread-a",
+    "environmentId": "env-a",
+    "runtime": {
+      "pid": 123,
+      "startedAt": "2026-08-31T04:00:00.000Z"
+    }
+  },
+  "capabilities": {
+    "environmentId": "env-a",
+    "runtime": {
+      "pid": 123,
+      "startedAt": "2026-08-31T04:00:00.000Z"
+    },
+    "commands": [
+      "project.create",
+      "project.update",
+      "thread.create",
+      "thread.metadata.update",
+      "thread.pin",
+      "thread.unpin",
+      "thread.settle",
+      "thread.unsettle",
+      "thread.archive",
+      "thread.unarchive",
+      "message.dispatch",
+      "run.interrupt",
+      "runtime-request.respond"
+    ]
+  },
+  "dispatch": {
+    "accepted": {
+      "environmentId": "env-a",
+      "runtime": {
+        "pid": 123,
+        "startedAt": "2026-08-31T04:00:00.000Z"
+      },
+      "origin": "http://127.0.0.1:8282",
+      "commandId": "wake-a",
+      "commandType": "message.dispatch",
+      "target": {
+        "threadId": "thread-a",
+        "messageId": "wake-a"
+      },
+      "status": "accepted",
+      "sequence": 13,
+      "providerCompletion": "not-confirmed",
+      "projectionObserved": true
+    },
+    "replayed": {
+      "environmentId": "env-a",
+      "runtime": {
+        "pid": 123,
+        "startedAt": "2026-08-31T04:00:00.000Z"
+      },
+      "origin": "http://127.0.0.1:8282",
+      "commandId": "wake-a",
+      "commandType": "message.dispatch",
+      "target": {
+        "threadId": "thread-a",
+        "messageId": "wake-a"
+      },
+      "status": "accepted",
+      "sequence": 13,
+      "providerCompletion": "not-confirmed",
+      "projectionObserved": true
+    },
+    "rejected": {
+      "environmentId": "env-a",
+      "runtime": {
+        "pid": 123,
+        "startedAt": "2026-08-31T04:00:00.000Z"
+      },
+      "origin": "http://127.0.0.1:8282",
+      "commandId": "wake-a",
+      "commandType": "message.dispatch",
+      "target": {
+        "threadId": "thread-a",
+        "messageId": "wake-a"
+      },
+      "status": "rejected",
+      "rejection": {
+        "code": "auth_invalid",
+        "traceId": "trace-a"
+      },
+      "message": "The server rejected the request before orchestration dispatch. No action was retried."
+    },
+    "unknown": {
+      "environmentId": "env-a",
+      "runtime": {
+        "pid": 123,
+        "startedAt": "2026-08-31T04:00:00.000Z"
+      },
+      "origin": "http://127.0.0.1:8282",
+      "commandId": "wake-a",
+      "commandType": "message.dispatch",
+      "target": {
+        "threadId": "thread-a",
+        "messageId": "wake-a"
+      },
+      "status": "unknown",
+      "message": "Dispatch did not return a receipt. It may have been accepted. Inspect the target before any further action; this CLI did not retry."
+    },
+    "refused": {
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: "
+    }
+  }
+}

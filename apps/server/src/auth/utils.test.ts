@@ -1,6 +1,23 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { deriveAuthClientMetadata, resolveSessionCookieName } from "./utils.ts";
+import {
+  deriveAuthClientMetadata,
+  isDirectLoopbackRequest,
+  resolveSessionCookieName,
+} from "./utils.ts";
+
+it("checks the socket and refuses forwarded or unknown Otis verification peers", () => {
+  const request = (remoteAddress: string | undefined, headers = {}) =>
+    ({ source: { socket: { remoteAddress } }, headers }) as never;
+  expect(isDirectLoopbackRequest(request("127.1.2.3"))).toBe(true);
+  expect(isDirectLoopbackRequest(request("::1"))).toBe(true);
+  expect(isDirectLoopbackRequest(request("::ffff:127.0.0.1"))).toBe(true);
+  expect(isDirectLoopbackRequest(request("192.0.2.1", { "x-forwarded-for": "127.0.0.1" }))).toBe(
+    false,
+  );
+  expect(isDirectLoopbackRequest(request("127.0.0.1", { forwarded: "for=192.0.2.1" }))).toBe(false);
+  expect(isDirectLoopbackRequest(request(undefined, { host: "localhost" }))).toBe(false);
+});
 
 describe("deriveAuthClientMetadata", () => {
   it("records the forwarded client address of a request proxied by Tailscale Serve", () => {

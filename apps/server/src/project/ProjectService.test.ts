@@ -8,6 +8,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
+  OTIS_BRIDGE_OPERATOR_MESSAGE,
   type Project,
   ProjectId,
   type ProjectTrackedFolder,
@@ -103,19 +104,65 @@ const layerTestFor = (
     | ProjectFaviconResolver.ProjectFaviconResolver
     | RepositoryIdentityResolver.RepositoryIdentityResolver
   >,
+  settingsLayer = ServerSettings.layerTest(),
 ) =>
   RuntimeLayer.layerProjectService.pipe(
     Layer.provideMerge(ProjectEnrichmentService.layer),
     Layer.provideMerge(layerWorkspacePaths),
     Layer.provideMerge(projectMetadataLayer),
     Layer.provideMerge(SqlitePersistence.layerMemory),
-    Layer.provideMerge(ServerSettings.layerTest()),
+    Layer.provideMerge(settingsLayer),
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "project-service-test-" })),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     Layer.provideMerge(layerEnrichmentCompletions),
   );
 
 const layerTest = layerTestFor(layerMetadata);
+
+it.effect("agent project deletion refuses to remove a selected bridge override", () => {
+  const projectId = ProjectId.make("project:bridge-override");
+  const bridgeOverride = { enabled: false };
+  return Effect.gen(function* () {
+    const projects = yield* ProjectService.ProjectService;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* projects.create({
+      commandId: CommandId.make("create:bridge-override"),
+      projectId,
+      title: "Bridge override",
+      workspaceRoot: "/work/bridge-override",
+    });
+    const rejection = yield* Effect.flip(
+      projects.delete({
+        commandId: CommandId.make("agent:delete-bridge-override"),
+        projectId,
+        force: true,
+        source: "agent",
+      }),
+    );
+    assert.include(rejection.message, OTIS_BRIDGE_OPERATOR_MESSAGE);
+    assert.isTrue(Option.isSome(yield* projects.getById(projectId)));
+    assert.deepEqual(
+      (yield* settings.getSettings).projectSettingsOverrides[projectId]?.mcpServers?.otis,
+      bridgeOverride,
+    );
+    yield* projects.delete({
+      commandId: CommandId.make("operator:delete-bridge-override"),
+      projectId,
+      force: true,
+    });
+    assert.isUndefined((yield* settings.getSettings).projectSettingsOverrides[projectId]);
+  }).pipe(
+    Effect.provide(
+      layerTestFor(
+        layerMetadata,
+        ServerSettings.layerTest({
+          otisCallerMcpServer: "otis",
+          projectSettingsOverrides: { [projectId]: { mcpServers: { otis: bridgeOverride } } },
+        }),
+      ),
+    ),
+  );
+});
 
 it.effect("resolves only the requested active project page in creation order", () =>
   Effect.gen(function* () {

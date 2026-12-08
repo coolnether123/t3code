@@ -4,8 +4,12 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as VoiceThreadService from "../speech/VoiceThreadService.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { isDirectLoopbackRequest } from "../auth/utils.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
+import { readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import {
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
@@ -16,10 +20,12 @@ import {
 } from "@t3tools/contracts";
 import { dedupeHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as Digest from "effect/crypto/Digest";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+import * as Ref from "effect/Ref";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -69,11 +75,13 @@ const encodeBoundedThreadSnapshotJson = Schema.encodeEffect(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadBoundedSnapshot)),
 );
 
-function isThreadNotFound(error: unknown): boolean {
+function isThreadNotFound(error: unknown, threadId?: string): boolean {
   return (
     Predicate.hasProperty(error, "cause") &&
     Predicate.hasProperty(error.cause, "_tag") &&
-    error.cause._tag === "ProjectionStoreThreadNotFoundError"
+    error.cause._tag === "ProjectionStoreThreadNotFoundError" &&
+    (threadId === undefined ||
+      (Predicate.hasProperty(error.cause, "threadId") && error.cause.threadId === threadId))
   );
 }
 
@@ -92,6 +100,25 @@ export const layer = HttpApiBuilder.group(
     const sql = yield* SqlClient.SqlClient;
     const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+    const mcpSessions = yield* McpSessionRegistry.McpSessionRegistry;
+    const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    const selectedOtisBridge = Option.isNone(settings)
+      ? Effect.succeed(null)
+      : settings.value.getSettings.pipe(
+          Effect.map((current) => current.otisCallerMcpServer ?? null),
+          Effect.orElseSucceed(() => null),
+        );
+    const otisVerificationWindow = yield* Ref.make<
+      | {
+          readonly bridge: string;
+          readonly windowStart: number;
+          readonly vouched: number;
+          readonly refused: number;
+        }
+      | undefined
+    >(undefined);
+    const verificationTime = DateTime.now.pipe(Effect.map(DateTime.toEpochMillis));
+    const verificationWindowMs = 300_000;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
@@ -208,12 +235,14 @@ export const layer = HttpApiBuilder.group(
         >[1]["anchorThreadId"],
         deferWork: boolean | DeferredWorkMode = false,
         pruneOffWindowMessages = false,
+        includeDeleted = false,
       ) {
         return yield* threadManagement
           .getThreadSnapshotWindow(threadId, {
             rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
             deferWork,
             pruneOffWindowMessages,
+            includeDeleted,
             userTurnLimit:
               anchorItemId === undefined
                 ? THREAD_HISTORY_PAGE_POLICY.maxUserTurns
@@ -228,7 +257,7 @@ export const layer = HttpApiBuilder.group(
             })),
             Effect.catch(
               Effect.fnUntraced(function* (error) {
-                if (isThreadNotFound(error)) {
+                if (isThreadNotFound(error, includeDeleted ? threadId : undefined)) {
                   return yield* failEnvironmentNotFound("thread_not_found");
                 }
                 return yield* failEnvironmentInternal("orchestration_thread_history_failed", error);
@@ -239,6 +268,70 @@ export const layer = HttpApiBuilder.group(
     );
 
     return handlers
+      .handle(
+        "otisCallerStatus",
+        Effect.fn("environment.orchestration.otisCallerStatus")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          if (!isDirectLoopbackRequest(args.request))
+            return yield* failEnvironmentNotFound("otis_caller_not_vouched");
+          const bridge = yield* selectedOtisBridge;
+          const now = yield* verificationTime;
+          const current = yield* Ref.get(otisVerificationWindow);
+          const counts =
+            current?.bridge === bridge && now - current.windowStart < verificationWindowMs
+              ? { vouched: current.vouched, refused: current.refused }
+              : { vouched: 0, refused: 0 };
+          return { bridge, recentVerifications: counts };
+        }),
+      )
+      .handle(
+        "verifyOtisCaller",
+        Effect.fn("environment.orchestration.verifyOtisCaller")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const notVouched = failEnvironmentNotFound("otis_caller_not_vouched");
+          if (!isDirectLoopbackRequest(args.request)) return yield* notVouched;
+          const bridge = yield* selectedOtisBridge;
+          const mark = (state: "vouched" | "refused") =>
+            bridge === null
+              ? Effect.void
+              : verificationTime.pipe(
+                  Effect.flatMap((now) =>
+                    Ref.update(otisVerificationWindow, (current) => {
+                      const counts =
+                        current?.bridge === bridge &&
+                        now - current.windowStart < verificationWindowMs
+                          ? current
+                          : { bridge, windowStart: now, vouched: 0, refused: 0 };
+                      return { ...counts, [state]: counts[state] + 1 };
+                    }),
+                  ),
+                );
+          const refuse = mark("refused").pipe(Effect.andThen(notVouched));
+          const { thread: threadId, token } = args.payload;
+          const caller = yield* mcpSessions.verifyOtisCaller(threadId, token);
+          if (caller === undefined || caller.otisCallerBridge !== bridge) return yield* refuse;
+          const thread = yield* threadManagement
+            .getThreadShell(threadId)
+            .pipe(Effect.catch(() => refuse));
+          if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null)
+            return yield* refuse;
+          const config = Context.get(dispatchContext, ServerConfig.ServerConfig);
+          const runtime = yield* readPersistedServerRuntimeState(
+            config.serverRuntimeStatePath,
+          ).pipe(Effect.provide(dispatchContext));
+          if (Option.isNone(runtime) || runtime.value.pid !== process.pid) return yield* refuse;
+          yield* mark("vouched");
+          return {
+            environmentId: caller.environmentId,
+            runtime: { pid: runtime.value.pid, startedAt: runtime.value.startedAt },
+            threadId,
+            providerInstanceId: caller.thread.providerInstanceId,
+            status: "vouched" as const,
+          };
+        }),
+      )
       .handle(
         "dispatch",
         Effect.fn("environment.orchestration.dispatch")(function* (args) {
@@ -392,6 +485,57 @@ export const layer = HttpApiBuilder.group(
               "cache-control": "private, no-cache",
             },
           });
+        }),
+      )
+      .handle(
+        "agentThreadSnapshot",
+        Effect.fn("environment.orchestration.agentThreadSnapshot")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          if (!isDirectLoopbackRequest(args.request))
+            return yield* failEnvironmentNotFound("thread_not_found");
+          const { threadId } = args.query;
+          const snapshot = yield* loadThreadSnapshotWindow(
+            threadId,
+            undefined,
+            undefined,
+            false,
+            false,
+            true,
+          ).pipe(
+            traceLocalHandlerWork,
+            Effect.catchTags({
+              EnvironmentResourceNotFoundError: Effect.fnUntraced(function* (error) {
+                const config = Context.get(dispatchContext, ServerConfig.ServerConfig);
+                const runtime = yield* readPersistedServerRuntimeState(
+                  config.serverRuntimeStatePath,
+                ).pipe(
+                  Effect.provide(dispatchContext),
+                  Effect.orElseSucceed(() => Option.none()),
+                );
+                if (Option.isNone(runtime) || runtime.value.pid !== process.pid)
+                  return yield* error;
+                const { pid, startedAt } = runtime.value;
+                return {
+                  status: "thread-not-found" as const,
+                  threadId,
+                  environmentId: yield* environment.getEnvironmentId,
+                  runtime: { pid, startedAt },
+                };
+              }),
+            }),
+          );
+          if ("status" in snapshot) return snapshot;
+          const bounded = buildBoundedThreadProjection(snapshot);
+          return {
+            snapshotSequence: snapshot.snapshotSequence,
+            ...boundedSnapshotResponseFields({
+              bounded,
+              compactTurnItems: false,
+              dedupeBodies: false,
+              compactIds: false,
+            }),
+          };
         }),
       )
       .handle(

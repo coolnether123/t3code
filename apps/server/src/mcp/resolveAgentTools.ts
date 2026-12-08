@@ -15,6 +15,30 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 
+function projectMcpTransport(settings: ServerSettings, projectId: ProjectId | null, name: string) {
+  const entries =
+    projectId === null ? undefined : settings.projectSettingsOverrides[projectId]?.mcpServers;
+  return entries !== undefined && Object.hasOwn(entries, name)
+    ? entries[name]?.transport
+    : undefined;
+}
+
+export function selectedOtisCallerMcpServer(
+  settings: ServerSettings,
+  projectId: ProjectId,
+  threadOverrides: ThreadToolOverrides | undefined,
+): { name?: string; projectShadow?: string } {
+  const name = settings.otisCallerMcpServer;
+  if (name === undefined) return {};
+  if (projectMcpTransport(settings, projectId, name) !== undefined) return { projectShadow: name };
+  const effective = applyThreadToolOverrides(
+    resolveProjectSettings(settings, projectId).settings,
+    threadOverrides,
+  );
+  const entry = Object.hasOwn(effective.mcpServers, name) ? effective.mcpServers[name] : undefined;
+  return entry === undefined || (entry.enabled && entry.transport.type === "stdio") ? { name } : {};
+}
+
 /**
  * A thread's tools from secret-materialized settings: project overrides, then
  * the thread's own, disabled servers dropped. The fingerprint covers the full
@@ -31,7 +55,12 @@ export function resolveAgentTools(
   );
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
     .filter(([, server]) => server.enabled)
-    .map(([name, server]) => ({ name, transport: server.transport }))
+    .map(([name, server]): ResolvedMcpServer => ({
+      name,
+      transport: server.transport,
+      definedBy:
+        projectMcpTransport(settings, projectId, name) === undefined ? "settings" : "project",
+    }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
   return agentTools(servers, effective.disabledSkills);
 }
@@ -66,17 +95,15 @@ export function listAgentTools(input: {
 }): AgentToolsList {
   const project = resolveProjectSettings(input.settings, input.projectId).settings;
   const effective = applyThreadToolOverrides(project, input.overrides);
-  const projectEntries =
-    input.projectId === null
-      ? undefined
-      : input.settings.projectSettingsOverrides[input.projectId]?.mcpServers;
   const mcpServers = Object.entries(project.mcpServers)
     .map(([name, server]): AgentToolsMcpServer => {
-      const own = projectEntries !== undefined && Object.hasOwn(projectEntries, name);
       return {
         name,
         summary: mcpServerTransportSummary(server.transport),
-        definedBy: own && projectEntries[name]!.transport !== undefined ? "project" : "settings",
+        definedBy:
+          projectMcpTransport(input.settings, input.projectId, name) === undefined
+            ? "settings"
+            : "project",
         settingsEnabled: server.enabled,
         enabled: effective.mcpServers[name]!.enabled,
       };
