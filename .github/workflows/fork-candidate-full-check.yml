@@ -230,24 +230,37 @@ jobs:
       - name: Test release checks
         run: node --test .github/scripts/asc-next-build-number.test.mjs .github/scripts/check-nightly-release.test.cjs .github/scripts/thread-transfer-report.test.cjs .github/scripts/vercel-deployment-output.test.cjs .github/scripts/workflow-credentials.test.cjs
 
-      - name: Install browser secret helper build libraries
-        run: |
-          sudo apt-get update -o Acquire::Languages=none
-          sudo apt-get install -y libsecret-1-dev pkg-config
-
       - name: Test
         env:
           T3CODE_CLIENT_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-client-wire-benchmark.md
           T3CODE_CLIENT_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/client-wire-benchmark.json
         run: |
           set -o pipefail
-          filters=(--filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web')
-          # The runner's trace writer can crash on surrogate pairs in test output.
-          vp run --parallel --concurrency-limit 4 "${filters[@]}" test --reporter=dot 2>&1 | python3 -u -c '
+          ascii_output() {
+            # The runner's trace writer can crash on surrogate pairs in test output.
+            python3 -u -c '
           import sys
           for line in sys.stdin:
               sys.stdout.write(line.encode("ascii", "backslashreplace").decode("ascii"))
           '
+          }
+
+          # Start the longest package while Linux build dependencies install.
+          mobile_log="$RUNNER_TEMP/mobile-tests.log"
+          pnpm --filter @t3tools/mobile run test --reporter=dot > "$mobile_log" 2>&1 &
+          mobile_pid=$!
+
+          sudo apt-get update -o Acquire::Languages=none
+          sudo apt-get install -y libsecret-1-dev pkg-config
+
+          filters=(--filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' --filter '!@t3tools/mobile')
+          package_status=0
+          vp run --parallel --concurrency-limit 4 "${filters[@]}" test --reporter=dot 2>&1 | ascii_output || package_status=$?
+          mobile_status=0
+          wait "$mobile_pid" || mobile_status=$?
+          ascii_output < "$mobile_log"
+          if (( package_status != 0 )); then exit "$package_status"; fi
+          exit "$mobile_status"
 
       - name: Detect client wire benchmark report
         id: client_wire_benchmark

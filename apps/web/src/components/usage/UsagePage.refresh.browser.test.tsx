@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   ProviderInstanceId,
   USAGE_CONTRACT_VERSION,
+  type UsageQuotaSubscription,
   type UsageSubscriptionWindow,
 } from "@t3tools/contracts";
 import { mergeUsage } from "@t3tools/shared/usageMerge";
@@ -187,9 +188,22 @@ async function setup() {
 function snapshot(row: Partial<UsageSubscriptionWindow> = {}) {
   return {
     mode: "quota",
+    readAt: "2026-09-11T12:00:00Z",
+    quotaSubscriptions: [
+      {
+        id: "codex-subscription",
+        driver: "codex",
+        label: "Codex fixture",
+        account: "jared",
+        machine: "pc",
+        instanceIds: [ProviderInstanceId.make("codex")],
+        readAt: "2026-09-11T12:00:00Z",
+      } satisfies UsageQuotaSubscription,
+    ],
     quotaWindows: [
       {
         provider: "codex",
+        subscriptionId: "codex-subscription",
         account: "jared",
         machine: "pc",
         windowId: "weekly",
@@ -229,6 +243,7 @@ it.each([
     await expect
       .element(screen.getByText(/88% left · Resets Friday 9:00 AM CDT · Ahead of pace/))
       .toBeVisible();
+    await expect.element(screen.getByText(/\+12% in 2h 0m/)).toBeVisible();
     expect(state.readQuota).toHaveBeenCalledWith(
       expect.objectContaining({
         environmentId: fixture.environmentId,
@@ -254,6 +269,7 @@ it.each([
 
     await expect.element(screen.getByText("stale since Friday 7:15 AM CDT")).toBeVisible();
     await expect.element(screen.getByText(/88% left/)).not.toBeInTheDocument();
+    await expect.element(screen.getByText(/\+12% in/)).not.toBeInTheDocument();
     expect(state.refreshProviders).not.toHaveBeenCalled();
   },
 );

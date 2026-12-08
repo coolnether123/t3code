@@ -20,6 +20,7 @@ export function useUsageLimitsPanel(input: {
   readonly model: string | null;
   readonly account: string;
   readonly providerDriver: ServerProvider["driver"] | null;
+  readonly supported: boolean;
   readonly providers: readonly ServerProvider[];
   readonly sources: UsageLimitSourceSnapshots;
 }) {
