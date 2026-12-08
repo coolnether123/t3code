@@ -1,4 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Capture the native CLI console's exact stderr bytes.
 import * as NodeConsole from "node:console";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Capture the console's writes through a Node writable stream.
 import * as NodeStream from "node:stream";
 import { describe, expect, it } from "@effect/vitest";
 import * as Console from "effect/Console";
