@@ -73,7 +73,7 @@ export class DiscoveredRepositoryBaselineError extends Schema.TaggedError<Discov
   { cwd: Schema.String, cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return `Could not checkpoint discovered repository ${this.cwd} before the turn.`;
+    return `Could not checkpoint repository ${this.cwd} before the turn.`;
   }
 }
 
@@ -472,6 +472,7 @@ export const layer: Layer.Layer<
     // What this process knows of each repository scope's folder as of a run ordinal. With
     // `cleanHead` the folder matched that commit exactly, and no snapshot ref need exist until a
     // turn changes it; null means the ordinal's ref holds its state. Unknown after a restart.
+    // A discarded ordinal needs a fresh baseline before the next turn can edit the folder.
     const repositoryStates = new Map<
       CheckpointScopeId,
       {
@@ -479,7 +480,7 @@ export const layer: Layer.Layer<
         readonly cleanHead: string | null;
         /** Epoch seconds. */
         readonly seenAt: number;
-      }
+      } | null
     >();
     const noteRepositoryState = Effect.fnUntraced(function* (
       scopeId: CheckpointScopeId,
@@ -1080,7 +1081,11 @@ export const layer: Layer.Layer<
         readonly ordinalWithinScope: number;
         readonly nested: NestedScopePaths;
       }) {
-        const required = input.scopes.filter((scope) => input.discovered.has(scope.cwd));
+        const required = new Set(
+          input.scopes.filter(
+            (scope) => input.discovered.has(scope.cwd) || repositoryStates.get(scope.id) === null,
+          ),
+        );
         yield* Effect.forEach(
           required,
           (scope) =>
@@ -1096,7 +1101,7 @@ export const layer: Layer.Layer<
           { concurrency: REPOSITORY_SCOPE_CONCURRENCY, discard: true },
         );
         const captured = yield* Effect.forEach(
-          input.scopes.filter((scope) => !input.discovered.has(scope.cwd)),
+          input.scopes.filter((scope) => !required.has(scope)),
           (scope) =>
             noteRepositoryBaseline({
               scope,
@@ -1255,7 +1260,7 @@ export const layer: Layer.Layer<
             withWorkspaceLock(
               scope.cwd,
               Effect.gen(function* () {
-                repositoryStates.delete(scope.id);
+                repositoryStates.set(scope.id, null);
                 yield* checkpointStore.deleteCheckpointRefs({
                   cwd: scope.cwd,
                   checkpointRefs: yield* Effect.forEach(input.ordinals, (ordinalWithinScope) =>

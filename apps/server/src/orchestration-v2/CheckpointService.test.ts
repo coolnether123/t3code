@@ -279,7 +279,9 @@ it.effect(
       const refs = yield* Ref.make<ReadonlySet<string>>(new Set());
       const calls = yield* Ref.make<ReadonlyArray<string>>([]);
       const record = (call: string) => Ref.update(calls, (current) => [...current, call]);
-      const slow = yield* Ref.make(true);
+      const slow = yield* Ref.make<"initial" | "rewound" | null>("initial");
+      const rewoundStarted = yield* Deferred.make<void>();
+      const resumeRewound = yield* Deferred.make<void>();
       const slowStarted = yield* Deferred.make<void>();
       const othersSeen = yield* Deferred.make<void>();
       const layerTest = CheckpointService.layer.pipe(
@@ -309,9 +311,15 @@ it.effect(
               resolveCleanHead: (cwd) =>
                 Effect.gen(function* () {
                   // One repository is too slow for the turn to wait on.
-                  if (cwd === slowRepository && (yield* Ref.get(slow))) {
-                    yield* Deferred.succeed(slowStarted, undefined);
-                    yield* Effect.sleep("1 minute");
+                  if (cwd === slowRepository) {
+                    const phase = yield* Ref.get(slow);
+                    if (phase === "initial") {
+                      yield* Deferred.succeed(slowStarted, undefined);
+                      yield* Effect.sleep("1 minute");
+                    } else if (phase === "rewound") {
+                      yield* Deferred.succeed(rewoundStarted, undefined);
+                      yield* Deferred.await(resumeRewound);
+                    }
                   }
                   yield* record(`status ${cwd}`);
                   if ((yield* Ref.get(calls)).length === repositories.length - 1) {
@@ -339,6 +347,7 @@ it.effect(
                       }),
                     )
                   : Effect.succeed("1\t0\tfile.ts\0"),
+              deleteCheckpointRefs: () => Effect.void,
               listAuthoredPaths: () => Effect.succeed(null),
             }),
           ),
@@ -380,7 +389,7 @@ it.effect(
         yield* Deferred.await(othersSeen);
         yield* TestClock.adjust("5 seconds");
         yield* Fiber.join(firstTurn);
-        yield* Ref.set(slow, false);
+        yield* Ref.set(slow, null);
 
         // A turn that changes nothing writes nothing and records nothing.
         assert.isTrue((yield* captureAll(1)).every(Option.isNone));
@@ -426,6 +435,19 @@ it.effect(
           (yield* Ref.get(calls)).filter((call) => call.startsWith("status")),
           repositories.length,
         );
+
+        // A rewind reuses the ordinal. Even the slow folder must be captured before edits resume.
+        yield* checkpoints.discardRepositorySnapshots({ rootScope: scope, thread, ordinals: [2] });
+        yield* Ref.set(calls, []);
+        yield* Ref.set(slow, "rewound");
+        const afterRewind = yield* checkpoints
+          .captureBaseline({ scope, ordinalWithinScope: 1, thread })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(rewoundStarted);
+        yield* TestClock.adjust("6 seconds");
+        yield* Deferred.succeed(resumeRewound, undefined);
+        yield* Fiber.join(afterRewind);
+        assert.include(yield* Ref.get(calls), `status ${slowRepository}`);
       }).pipe(Effect.provide(layerTest));
     }),
 );
