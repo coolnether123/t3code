@@ -89,6 +89,11 @@ try {
     [void](Assert-ContainedPath $ReleaseRoot $targetRoot 'immutable release')
     [IO.Directory]::Move($deployRoot, $targetRoot)
     Write-Host "Prepared $sha. Receipt: $targetRoot\release.json"
+} catch {
+    if (Test-Path -LiteralPath $deployRoot -PathType Container) {
+        [IO.File]::WriteAllText((Join-Path $deployRoot '.t3-build-failed'), '')
+    }
+    throw
 } finally {
     $env:Path = $previousPath
     if (Test-Path -LiteralPath $sourceRoot) {

@@ -106,6 +106,10 @@ const optionalNumber = (value: unknown): number | undefined =>
 function sqliteBackend(filePath: string): Backend {
   const db = new NodeSqlite.DatabaseSync(filePath);
   try {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
+      // First use can enable page reclamation without rewriting someone’s saved usage.
+      db.exec("PRAGMA auto_vacuum = INCREMENTAL");
+    }
     db.exec("PRAGMA journal_mode = WAL");
     db.exec("PRAGMA synchronous = NORMAL");
     db.exec("PRAGMA busy_timeout = 5000");
@@ -169,6 +173,10 @@ function sqliteBackend(filePath: string): Backend {
     throw error;
   }
 
+  const incrementalVacuum = db.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum === 2;
+  const pageSize = Number(db.prepare("PRAGMA page_size").get()?.page_size);
+  // Return about one MiB per completed scan so cleanup does not compete with usage reads.
+  const reclaimPages = Math.max(1, Math.floor((1024 * 1024) / pageSize));
   const selectIndex = db.prepare(
     `SELECT path, provider, size, mtime_ms, scan_cursor, scan_skipped_lines,
       scan_discarding_line, prefix_fingerprint, repeated_input_version,
@@ -350,7 +358,15 @@ function sqliteBackend(filePath: string): Backend {
     writeFlag: (key, value) => {
       upsertFlag.run(key, value);
     },
-    close: () => db.close(),
+    close: () => {
+      try {
+        if (incrementalVacuum) db.exec(`PRAGMA incremental_vacuum(${reclaimPages})`);
+      } catch {
+        // Another process can be reading or writing the cache. Retry after a later scan.
+      } finally {
+        db.close();
+      }
+    },
   };
 }
 

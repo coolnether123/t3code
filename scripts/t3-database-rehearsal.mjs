@@ -74,18 +74,20 @@ async function checkRehearsalDatabase(file) {
   return checkDatabase(file);
 }
 
-export async function rehearseDatabase({ node, server, backup }) {
+export async function rehearseDatabase({ node, server, backup, sourceDatabase }) {
   const root = NodeFS.realpathSync(backup);
   const original = NodePath.join(root, databaseName);
   const home = NodePath.join(root, "rehearsal");
   const data = NodePath.join(home, "userdata");
   const copy = NodePath.join(data, databaseName);
   NodeFS.mkdirSync(data, { recursive: true, mode: 0o700 });
-  if (NodeFS.realpathSync(data) !== data || !NodeFS.lstatSync(original).isFile()) {
+  const sourceFile = sourceDatabase ?? original;
+  if (NodeFS.realpathSync(data) !== data || !NodeFS.lstatSync(sourceFile).isFile()) {
     throw new Error("Rehearsal must use a regular database copy inside the backup directory");
   }
-  if (!NodeFS.existsSync(copy)) await copyDatabase(original, copy);
-  const source = NodeFS.statSync(original);
+  if (sourceDatabase && NodeFS.existsSync(copy)) throw new Error("Rehearsal copy already exists");
+  if (!NodeFS.existsSync(copy)) await copyDatabase(sourceFile, copy);
+  const source = NodeFS.statSync(sourceFile);
   const target = NodeFS.statSync(copy);
   if (
     !NodeFS.lstatSync(copy).isFile() ||
@@ -94,7 +96,7 @@ export async function rehearseDatabase({ node, server, backup }) {
     throw new Error("Rehearsal and backup databases must be separate files");
   }
   const before = await checkRehearsalDatabase(copy);
-  const previous = await checkRehearsalDatabase(original);
+  const previous = sourceDatabase ? before : await checkRehearsalDatabase(original);
   if (
     !before.ledger ||
     before.ledger.id !== previous.ledger?.id ||

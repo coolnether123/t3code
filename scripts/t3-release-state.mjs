@@ -105,7 +105,7 @@ export class ReleaseTransaction {
         receipt.result = "healthy";
         receipt.finishedAt = new Date().toISOString();
         this.receipt(receipt);
-        state.good = [candidate, ...state.good.filter((value) => value !== candidate)].slice(0, 3);
+        state.good = [candidate, ...state.good.filter((value) => value !== candidate)].slice(0, 2);
         state.pending = null;
         this.save(state);
       } catch (error) {
@@ -117,6 +117,13 @@ export class ReleaseTransaction {
         receipt.result = receipt.rollback.ok ? "rolled-back" : "rollback-failed";
         receipt.finishedAt = new Date().toISOString();
         this.receipt(receipt);
+      }
+      if (receipt.result === "healthy" && this.adapter.upkeep) {
+        try {
+          receipt.upkeep = await this.adapter.upkeep(candidate);
+        } catch (error) {
+          receipt.upkeep = { error: error.code ?? error.message };
+        }
       }
       return receipt;
     });

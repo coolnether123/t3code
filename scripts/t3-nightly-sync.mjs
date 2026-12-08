@@ -4,6 +4,8 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
 import * as NodeEvents from "node:events";
+import { applyStoragePlan, nightlyStoragePlan } from "./t3-storage-policy.mjs";
+import { cleanWorktrees, detachWindowsBuildLinks } from "./t3-worktree-upkeep.mjs";
 
 export function selectNightly(tags) {
   return tags
@@ -395,10 +397,12 @@ export async function runNightly(configFile, io = {}) {
     }
     if (deployment.code !== 0 || receipt.result !== "healthy")
       return skip("deploy-failed", "Deployment transaction: " + receipt.result);
+    ledger.deployUpkeep = receipt.upkeep;
     ledger.liveAfter = sha;
     ledger.result = "deployed";
     return ledger;
   };
+  let upkeepAllowed = false;
   try {
     if (configFailure) throw configFailure;
     if (deployOnly !== null) {
@@ -428,6 +432,7 @@ export async function runNightly(configFile, io = {}) {
           NodePath.resolve(config.releaseRoot, "deploy-config.json")
       )
         throw new Error("Expected Jared's PC fork, SSD worktree and native release paths");
+      upkeepAllowed = !dryRun && !io.run && !process.argv.includes("--observe");
     } else if (!["main", "feat/t3-workers-prototype"].includes(forkBranch))
       throw new Error("Unsupported fork branch");
     const forkRef = `refs/remotes/origin/${forkBranch}`;
@@ -940,14 +945,18 @@ export async function runNightly(configFile, io = {}) {
     ledger.failure = String(error);
     worker(ledger.failure);
   } finally {
-    if (ledger.baselineWorktree) {
-      const removed = run(
-        "git",
-        ["worktree", "remove", "--force", ledger.baselineWorktree],
-        config.repository,
-        true,
+    const removeOwnedTree = (tree) => {
+      try {
+        detachWindowsBuildLinks(tree);
+      } catch {
+        return false;
+      }
+      return (
+        run("git", ["worktree", "remove", "--force", tree], config.repository, true).code === 0
       );
-      if (removed.code !== 0) {
+    };
+    if (ledger.baselineWorktree) {
+      if (!removeOwnedTree(ledger.baselineWorktree)) {
         ledger.cleanupFailure = "Could not remove the owned upstream baseline worktree";
         if (!pc) worker(ledger.cleanupFailure);
       }
@@ -956,13 +965,7 @@ export async function runNightly(configFile, io = {}) {
       ownedTree &&
       (pc || ["published", "deployed", "already-synced", "dry-run-passed"].includes(ledger.result))
     ) {
-      const removed = run(
-        "git",
-        ["worktree", "remove", "--force", ledger.worktree],
-        config.repository,
-        true,
-      );
-      ledger.worktreeRemoved = removed.code === 0;
+      ledger.worktreeRemoved = removeOwnedTree(ledger.worktree);
       if (!ledger.worktreeRemoved) {
         ledger.cleanupFailure = "Could not remove the owned candidate worktree";
         if (!pc) worker(ledger.cleanupFailure);
@@ -983,6 +986,30 @@ export async function runNightly(configFile, io = {}) {
         alert();
       } catch (error) {
         ledger.alertFailure = String(error);
+      }
+    }
+    if (upkeepAllowed) {
+      try {
+        const log = NodePath.join(config.artifactRoot, "storage-upkeep.jsonl");
+        ledger.storageUpkeep = applyStoragePlan(
+          nightlyStoragePlan(config.artifactRoot, artifact),
+          log,
+        );
+        const worktreeRoots = config.storageWorktreeRoot
+          ? [config.storageWorktreeRoot]
+          : [
+              NodePath.join(NodePath.parse(config.releaseRoot).root, "Dev", "Worktrees"),
+              config.worktreeRoot,
+            ].filter(Boolean);
+        ledger.storageUpkeep.worktreesRemoved = 0;
+        for (const root of new Set(worktreeRoots.map((entry) => NodePath.resolve(entry)))) {
+          const worktrees = cleanWorktrees(root, log, {
+            protect: [config.repository, ledger.worktree, ledger.baselineWorktree],
+          });
+          ledger.storageUpkeep.worktreesRemoved += worktrees.removed.length;
+        }
+      } catch (error) {
+        ledger.storageUpkeepError = error.code ?? error.message;
       }
     }
     ledger.finishedAt = new Date().toISOString();

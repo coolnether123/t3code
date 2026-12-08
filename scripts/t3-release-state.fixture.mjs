@@ -62,7 +62,7 @@ function fixture(t) {
 }
 
 NodeTest.test(
-  "healthy candidate becomes current and preserves the last three good identities",
+  "healthy candidate becomes current and preserves the previous good identity",
   async (t) => {
     const f = fixture(t);
     for (const candidate of ["one", "two", "three"]) {
@@ -70,7 +70,7 @@ NodeTest.test(
       NodeAssert.equal(receipt.result, "healthy");
       NodeAssert.ok(receipt.checks.pid);
     }
-    NodeAssert.deepEqual(readReleaseState(f.root).good, ["three", "two", "one"]);
+    NodeAssert.deepEqual(readReleaseState(f.root).good, ["three", "two"]);
     NodeAssert.equal(readReleaseState(f.root).pending, null);
   },
 );
