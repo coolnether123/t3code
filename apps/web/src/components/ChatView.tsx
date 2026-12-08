@@ -1685,6 +1685,8 @@ export default function ChatView(props: ChatViewProps) {
     model: activeUsageModel,
     providerDriver: activeProviderStatus?.driver ?? null,
     account: serverConfig?.usageAccount ?? "jared",
+    providers: providerStatuses,
+    sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
     supported:
       activeProviderStatus?.slashCommands.some(({ name }) => name === USAGE_LIMITS_COMMAND.name) ??
       false,
