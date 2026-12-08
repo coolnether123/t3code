@@ -245,9 +245,9 @@ jobs:
           '
           }
 
-          # Start the longest package while Linux build dependencies install.
-          mobile_log="$RUNNER_TEMP/mobile-tests.log"
-          pnpm --filter @t3tools/mobile run test --reporter=dot > "$mobile_log" 2>&1 &
+          # Start mobile while Linux build dependencies install. Worker threads keep
+          # file isolation and avoid launching a Node process for every mobile file.
+          pnpm --filter @t3tools/mobile run test --reporter=dot --pool=threads 2>&1 | ascii_output &
           mobile_pid=$!
 
           sudo apt-get update -o Acquire::Languages=none
@@ -258,7 +258,6 @@ jobs:
           vp run --parallel --concurrency-limit 4 "${filters[@]}" test --reporter=dot 2>&1 | ascii_output || package_status=$?
           mobile_status=0
           wait "$mobile_pid" || mobile_status=$?
-          ascii_output < "$mobile_log"
           if (( package_status != 0 )); then exit "$package_status"; fi
           exit "$mobile_status"
 
