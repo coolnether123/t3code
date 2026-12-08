@@ -2,6 +2,7 @@ import type { ServerProviderModel } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientRequest } from "effect/http";
+import { CODEX_COMPUTER_CONTROL_OPTION_ID } from "./CodexComputerControl.ts";
 import { mapCodexModelCapabilities } from "./CodexProvider.ts";
 
 export class ChatGptCatalogError extends Schema.TaggedError<ChatGptCatalogError>()(
@@ -42,6 +43,10 @@ export const chatGptModels = Effect.fn("chatGptModels")(function* (
   );
   if (response.status !== 200) return yield* new ChatGptCatalogError({ status: response.status });
   const catalog = yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Catalog)));
+  // Browser choices describe this provider instance. The account catalog only knows its models.
+  const browserOption = nativeModels
+    .flatMap((model) => model.capabilities?.optionDescriptors ?? [])
+    .find((option) => option.id === CODEX_COMPUTER_CONTROL_OPTION_ID);
   return catalog.models
     .filter((model) => model.visibility === "list")
     .map((model): ServerProviderModel => {
@@ -49,23 +54,36 @@ export const chatGptModels = Effect.fn("chatGptModels")(function* (
       // A pinned Codex CLI can predate a model the account already has; the catalog still lists its efforts.
       const catalogCapabilities =
         model.default_reasoning_level && model.supported_reasoning_levels
-          ? mapCodexModelCapabilities({
-              id: model.slug,
-              model: model.slug,
-              displayName: model.display_name,
-              description: "",
-              hidden: false,
-              isDefault: false,
-              defaultReasoningEffort: model.default_reasoning_level,
-              supportedReasoningEfforts: model.supported_reasoning_levels.map((level) => ({
-                reasoningEffort: level.effort,
-                description: level.description ?? "",
-              })),
-            })
+          ? mapCodexModelCapabilities(
+              {
+                id: model.slug,
+                model: model.slug,
+                displayName: model.display_name,
+                description: "",
+                hidden: false,
+                isDefault: false,
+                defaultReasoningEffort: model.default_reasoning_level,
+                supportedReasoningEfforts: model.supported_reasoning_levels.map((level) => ({
+                  reasoningEffort: level.effort,
+                  description: level.description ?? "",
+                })),
+              },
+              [],
+            )
           : null;
       return {
         ...native,
-        capabilities: native?.capabilities ?? catalogCapabilities,
+        capabilities:
+          native?.capabilities ??
+          (catalogCapabilities && browserOption
+            ? {
+                ...catalogCapabilities,
+                optionDescriptors: [
+                  ...(catalogCapabilities.optionDescriptors ?? []),
+                  browserOption,
+                ],
+              }
+            : catalogCapabilities),
         slug: model.slug,
         name: model.display_name,
         isCustom: false,

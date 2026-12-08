@@ -2140,12 +2140,10 @@ function redactCodexProtocolValue(value: unknown): unknown {
     }
     const sanitized = value.replace(/t3oc1\.[A-Za-z0-9_-]{43}/g, "[REDACTED]");
     const trimmed = sanitized.trim();
-    if (
-      !(
-        (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-        (trimmed.startsWith("[") && trimmed.endsWith("]"))
-      )
-    ) {
+    if (!(
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    )) {
       return sanitized;
     }
     try {
