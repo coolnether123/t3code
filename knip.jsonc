@@ -43,6 +43,8 @@
         "lib/nightly-related-tests.mjs",
         "t3-install.mjs",
         "t3-nightly-task-links.mjs",
+        "t3-storage-report.mjs",
+        "t3-database-footprint.mjs",
         "t3-*.fixture.mjs",
         "import-codex-history.mjs",
         "otis-call-acceptance.mjs",

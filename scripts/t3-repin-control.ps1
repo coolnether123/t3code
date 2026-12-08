@@ -32,6 +32,24 @@ function Wait-T3Ports([bool]$Up) {
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Ports 3774 and 6803 did not reach requested state up=$Up"
 }
+function Get-T3Clock { [DateTime]::UtcNow }
+# The server listens before V2 recovery finishes and answers 503 until then. Across
+# 153 logged starts that gap peaked at 210 s, so 300 s matches the supervisor grace.
+function Wait-T3HttpReady([string]$Url, [int]$Seconds = 300) {
+    $deadline = (Get-T3Clock).AddSeconds($Seconds)
+    while ($true) {
+        try {
+            $status = [int](Invoke-WebRequest -UseBasicParsing -Uri $Url -TimeoutSec 15).StatusCode
+        } catch {
+            # Status 0 means no HTTP response: refused, reset or timed out.
+            $status = [int]$_.Exception.Response.StatusCode
+        }
+        if ($status -eq 200) { return }
+        if ($status -ne 503 -and $status -ne 0) { throw "Unhealthy T3 URL $Url (HTTP $status)" }
+        if ((Get-T3Clock) -ge $deadline) { throw "T3 URL $Url was not ready within $Seconds s (last HTTP $status)" }
+        Start-Sleep -Seconds 2
+    }
+}
 function Restart-T3Tasks {
     $startFailures = @()
     foreach ($name in $tasks) {
@@ -39,9 +57,7 @@ function Restart-T3Tasks {
     }
     if ($startFailures.Count) { throw "Task restart errors: $startFailures" }
     Wait-T3Ports $true
-    foreach ($url in $settings.healthUrls[0..1]) {
-        if ((Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 15).StatusCode -ne 200) { throw "Unhealthy T3 URL $url" }
-    }
+    foreach ($url in $settings.healthUrls[0..1]) { Wait-T3HttpReady $url }
 }
 function Test-T3Idle {
     $operation = if ($DryRun) { 'idle-preview' } else { 'idle' }

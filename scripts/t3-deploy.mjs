@@ -6,6 +6,7 @@ import * as NodeTimersPromises from "node:timers/promises";
 import { ReleaseTransaction, readReleaseState } from "./t3-release-state.mjs";
 import { supervisorCommand } from "./t3-supervisor.mjs";
 import { idleEvidence } from "./t3-deploy-idle.mjs";
+import { applyStoragePlan, deployStoragePlan, samePath } from "./t3-storage-policy.mjs";
 import {
   checkDatabase,
   copyDatabase,
@@ -43,89 +44,6 @@ const writeJson = (file, value) => {
   }
   NodeFS.renameSync(tmp, file);
 };
-export function retainReleases(root) {
-  const state = readReleaseState(root);
-  if (state.pending) throw new Error("Retention requires a completed transaction");
-  const keep = new Set(
-    [state.current, ...state.good].map((p) => NodePath.resolve(p).toLowerCase()),
-  );
-  const deleted = [];
-  for (const entry of NodeFS.readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !/^[a-f0-9]{40}$/.test(entry.name)) continue;
-    const target = NodePath.join(root, entry.name);
-    if (keep.has(NodePath.resolve(target).toLowerCase())) continue;
-    if (
-      NodeFS.lstatSync(target).isSymbolicLink() ||
-      NodePath.dirname(NodeFS.realpathSync(target)).toLowerCase() !==
-        NodeFS.realpathSync(root).toLowerCase()
-    )
-      throw new Error("Retention target escapes release root");
-    const receipt = readJson(NodePath.join(target, "release.json"));
-    if (receipt.commit !== entry.name) throw new Error("Retention identity mismatch");
-    NodeFS.rmSync(target, { recursive: true });
-    deleted.push(entry.name);
-  }
-  return deleted;
-}
-// Unknown and unsuccessful snapshots are retained for recovery and diagnosis.
-export function retainSnapshots(config) {
-  const state = readReleaseState(config.releaseRoot);
-  if (state.pending) return [];
-  const lastFile = NodePath.join(config.releaseRoot, "last-deploy.json");
-  if (!NodeFS.existsSync(lastFile)) return [];
-  const latest = readJson(lastFile);
-  const verifiedAt = Date.parse(latest.finishedAt);
-  if (
-    latest.result !== "healthy" ||
-    latest.candidate !== state.current ||
-    !Number.isFinite(verifiedAt)
-  )
-    return [];
-  if (!NodeFS.existsSync(config.backupRoot)) return [];
-  const root = NodePath.resolve(config.backupRoot);
-  if (
-    NodeFS.lstatSync(root).isSymbolicLink() ||
-    NodeFS.realpathSync(root).toLowerCase() !== root.toLowerCase()
-  )
-    throw new Error("Snapshot retention root escapes configured path");
-  const keep = new Set(
-    [state.current, ...state.good.slice(0, 3)].map((p) => NodePath.resolve(p).toLowerCase()),
-  );
-  const targets = [];
-  for (const entry of NodeFS.readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const target = NodePath.join(root, entry.name);
-    const receiptFile = NodePath.join(config.releaseRoot, `receipt-${entry.name}.json`);
-    if (!NodeFS.existsSync(receiptFile)) continue;
-    const receipt = readJson(receiptFile);
-    const finishedAt = Date.parse(receipt.finishedAt);
-    if (
-      receipt.result !== "healthy" ||
-      !Number.isFinite(finishedAt) ||
-      finishedAt >= verifiedAt ||
-      typeof receipt.previous !== "string"
-    )
-      continue;
-    if (keep.has(NodePath.resolve(receipt.previous).toLowerCase())) continue;
-    const manifest = readJson(NodePath.join(target, "snapshot.json"));
-    if (
-      receipt.id !== entry.name ||
-      manifest.id !== entry.name ||
-      manifest.source !== config.baseDir ||
-      manifest.offline !== true
-    )
-      throw new Error("Snapshot retention identity mismatch");
-    if (
-      NodeFS.lstatSync(target).isSymbolicLink() ||
-      NodePath.dirname(NodeFS.realpathSync(target)).toLowerCase() !== root.toLowerCase()
-    )
-      throw new Error("Snapshot retention target escapes backup root");
-    targets.push(target);
-  }
-  // Validate the complete deletion set before removing any private snapshot.
-  for (const target of targets) NodeFS.rmSync(target, { recursive: true });
-  return targets.map((target) => NodePath.basename(target));
-}
 export function productionAdapter(config, io = {}) {
   let oldRuntime;
   let switchAt;
@@ -230,12 +148,25 @@ export function productionAdapter(config, io = {}) {
         `rehearsal-${new Date().toISOString().replaceAll(/[:.]/g, "")}-${id}`,
       );
       NodeFS.mkdirSync(root, { recursive: true });
-      await copyDatabase(liveDatabase(), NodePath.join(root, databaseName));
       return await rehearseDatabase({
         node: config.node,
         server: NodePath.join(candidate, "apps/server/dist/bin.mjs"),
         backup: root,
+        sourceDatabase: liveDatabase(),
       });
+    },
+    async upkeep(candidate) {
+      const running = await owners("status");
+      if (
+        running.length !== 2 ||
+        running.some((owner) => !owner.pid || owner.paused || !samePath(owner.release, candidate))
+      ) {
+        throw new Error("Supervisor state changed before storage upkeep");
+      }
+      return applyStoragePlan(
+        deployStoragePlan(config, databaseBackupRoot()),
+        NodePath.join(config.releaseRoot, "storage-upkeep.jsonl"),
+      );
     },
     async waitForIdle() {
       const readIdle = async () => {
@@ -463,6 +394,22 @@ export function productionAdapter(config, io = {}) {
     },
   };
 }
+// The nightly runs daily, so a record older than 26 hours means a night never started.
+export function releaseStatus(root, now = Date.now()) {
+  const optional = (name) =>
+    NodeFS.existsSync(NodePath.join(root, name)) ? readJson(NodePath.join(root, name)) : null;
+  const state = readReleaseState(root);
+  const lastNightly = optional("last-nightly.json");
+  return {
+    state,
+    lastRecovery: optional("last-recovery.json"),
+    stuckPending: Boolean(state.pending),
+    lastDeploy: optional("last-deploy.json"),
+    lastNightly,
+    nightlyOverdue:
+      lastNightly === null || now - Date.parse(lastNightly.startedAt) > 26 * 60 * 60 * 1000,
+  };
+}
 async function main() {
   const [operation, configFile, candidate, proofModel, ownerOption] = process.argv.slice(2);
   const config = readJson(configFile);
@@ -559,27 +506,10 @@ async function main() {
               : operation === "deploy" || nightly
                 ? await transaction.switchTo(candidate)
                 : operation === "status"
-                  ? {
-                      state: readReleaseState(config.releaseRoot),
-                      lastRecovery: NodeFS.existsSync(
-                        NodePath.join(config.releaseRoot, "last-recovery.json"),
-                      )
-                        ? readJson(NodePath.join(config.releaseRoot, "last-recovery.json"))
-                        : null,
-                      stuckPending: Boolean(readReleaseState(config.releaseRoot).pending),
-                      lastDeploy: NodeFS.existsSync(
-                        NodePath.join(config.releaseRoot, "last-deploy.json"),
-                      )
-                        ? readJson(NodePath.join(config.releaseRoot, "last-deploy.json"))
-                        : null,
-                    }
+                  ? releaseStatus(config.releaseRoot)
                   : (() => {
                       throw new Error("Unknown operation");
                     })();
-  if (result.result === "healthy" && !nightly) {
-    result.deletedReleases = retainReleases(config.releaseRoot);
-    result.deletedSnapshots = retainSnapshots(config);
-  }
   console.log(JSON.stringify(result));
   if (result.ok === false || (result.result && result.result !== "healthy")) process.exitCode = 1;
 }

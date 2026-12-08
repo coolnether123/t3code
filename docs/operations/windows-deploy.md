@@ -33,7 +33,9 @@ holds the deployment lock, checks idle state, backs up config and both task XMLs
 pins controls with hashes, stops both existing tasks and requires ports to close.
 The installed wrapper's kill-on-close job owns the child processes. It atomically
 replaces config and restarts both tasks. Ports 3774 and 6803 have 330 seconds to
-return, followed by HTTP and owner identity checks. Failure restores the old
+return. The server listens before startup recovery finishes and answers 503 until
+then, so the HTTP checks keep retrying 503 and refused connections for up to 300
+seconds; any other status fails at once. Owner identity checks follow. Failure restores the old
 config and restarts both tasks, with another full startup wait. No task XML or
 principal is changed. Backups remain under the configured artifact root.
 
@@ -108,10 +110,21 @@ waived by an upstream baseline. Context-budget conflicts use upstream's numbers
 plus `docs/fork/agent-context-delta.json`, only when the fork's previous numbers
 match that documented delta. A mismatch requires parent attention.
 
-Every stopped run writes `repair.md` and `NEEDS-PARENT.json`, sends an urgent
-`tell_jared` notification addressed to the configured parent chat, and exits
-nonzero. The ledger records notification delivery or its failure. Failed
-candidates remain available for repair; the scheduler does not launch agents.
+Every ledger entry carries `stop`, a fixed category such as `landed`, `conflict`,
+`failed-check` or `waiting`, and `reason`, one plain sentence; conflicts list
+their files. On the Windows PC the same entry is written to
+`last-nightly.json` under the release root, first as `running` when the night
+starts, and `t3-deploy.ps1 -Status` reports it with `nightlyOverdue` when no
+night has started in 26 hours. A PC night that needs a person (conflict, failed
+check, failed deploy) exits nonzero; busy or pending nights exit zero and retry.
+A PC conflict is found by `git merge-tree` before any worktree exists, and a
+failed candidate's worktree and unpublished branch are removed.
+
+Without `pcUnattended`, every stopped run writes `repair.md` and
+`NEEDS-PARENT.json`, sends an urgent `tell_jared` notification addressed to the
+configured parent chat, and exits nonzero. The ledger records notification
+delivery or its failure. Failed candidates remain available for repair; the
+scheduler does not launch agents.
 Re-running the same night preserves an existing candidate for resumption.
 
 The production release is built and its artifact hashes verified before either
