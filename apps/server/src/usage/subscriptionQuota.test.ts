@@ -176,6 +176,42 @@ describe("subscription quota", () => {
     ]);
   });
 
+  it("uses the HTTP source read for the saved window timestamp", () => {
+    const sources: UsageLimitSourceSnapshots = [
+      {
+        id: UsageLimitSourceId.make("http-quota"),
+        kind: "http",
+        label: "Quota source",
+        checkedAt,
+        accounts: [],
+        quotaAccounts: [
+          {
+            id: "shared",
+            label: "Shared",
+            windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 27, resetsAt }],
+          },
+        ],
+      },
+    ];
+
+    const { quotaWindows } = subscriptionQuotaProjection(
+      quota([]),
+      [],
+      "jared",
+      "pc",
+      now,
+      sources,
+    );
+    expect(quotaWindows.find(({ provider }) => provider === "http")).toMatchObject({
+      account: "jared",
+      machine: "pc",
+      readAt: checkedAt,
+      percentLeft: 73,
+      resetAt: resetsAt,
+      status: "current",
+    });
+  });
+
   it("expires the old balance at reset and compares burn only inside the new cycle", () => {
     const report = quota([{ ...history, account: "jared" }]);
     const old = subscriptionQuotaProjection(report, [], "jared", "pc", reset).quotaWindows.find(

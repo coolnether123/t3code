@@ -369,7 +369,7 @@ export function subscriptionQuotaProjection(
               ? []
               : [
                   {
-                    observedAt: window.reportedAt ?? source.checkedAt,
+                    observedAt: source.checkedAt,
                     remainingPercent: 100 - window.usedPercent,
                     ...(window.resetsAt === undefined ? {} : { resetsAt: window.resetsAt }),
                   },
