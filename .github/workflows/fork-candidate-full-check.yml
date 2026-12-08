@@ -245,9 +245,9 @@ jobs:
           '
           }
 
-          # Start mobile while Linux build dependencies install. Worker threads keep
-          # file isolation and avoid launching a Node process for every mobile file.
-          pnpm --filter @t3tools/mobile run test --reporter=dot --pool=threads 2>&1 | ascii_output &
+          # Start the mobile unit project while Linux build dependencies install.
+          # The two web jobs run the mobile React project alongside their web shards.
+          (cd apps/mobile && vp test run --project unit --reporter=dot) 2>&1 | ascii_output &
           mobile_pid=$!
 
           sudo apt-get update -o Acquire::Languages=none
@@ -339,6 +339,10 @@ jobs:
 
       - name: Test
         run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Test mobile React
+        working-directory: apps/mobile
+        run: vp test run --project react --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
   test_server:
     name: Test Server ${{ matrix.shard }}
