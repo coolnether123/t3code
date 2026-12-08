@@ -217,7 +217,7 @@ export interface CheckpointServiceV2Shape {
      */
     readonly thread?: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
-  readonly releaseStartListing: (root: CheckpointScopeId, ordinal: number) => void;
+  readonly releaseStartListing: (root: CheckpointScopeId, ordinal: number) => Effect.Effect<void>;
   readonly materializeBaselineCheckpoint: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
     readonly ordinalWithinScope: number;
@@ -1355,9 +1355,10 @@ export const layer: Layer.Layer<
       repositoryScopesIfReadable,
       nestedScopePaths: resolveNestedScopePaths,
       captureBaseline,
-      releaseStartListing: (root, ordinal) => {
-        startListings.delete(listingKey(root, ordinal));
-      },
+      releaseStartListing: (root, ordinal) =>
+        Effect.sync(() => {
+          startListings.delete(listingKey(root, ordinal));
+        }),
       materializeBaselineCheckpoint,
       capture,
       capturesSoFar: (cwd: string) => Effect.sync(() => capturesSoFar(cwd)),

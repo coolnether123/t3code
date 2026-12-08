@@ -408,7 +408,7 @@ export const layer: Layer.Layer<
           });
         }),
       );
-      checkpoints.releaseStartListing(scope.id, baselineOrdinalWithinScope);
+      yield* checkpoints.releaseStartListing(scope.id, baselineOrdinalWithinScope);
     });
 
     return CheckpointCaptureServiceV2.of({

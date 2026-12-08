@@ -610,6 +610,9 @@ export class RunExecutionStartError extends Schema.TaggedError<RunExecutionStart
   }
 }
 
+const isDiscoveredRepositoryBaselineError = Schema.is(
+  CheckpointService.DiscoveredRepositoryBaselineError,
+);
 const isProviderEventStreamError = Schema.is(ProviderAdapter.ProviderAdapterEventStreamError);
 
 export class RunExecutionIngestError extends Schema.TaggedError<RunExecutionIngestError>()(
@@ -1112,8 +1115,7 @@ export const layer: Layer.Layer<
           Effect.catchCause((cause) => {
             if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
             const error = Cause.squash(cause);
-            if (error instanceof CheckpointService.DiscoveredRepositoryBaselineError)
-              return Effect.fail(error);
+            if (isDiscoveredRepositoryBaselineError(error)) return Effect.fail(error);
             return Effect.logWarning(
               "orchestration V2 checkpoint baseline capture failed; starting provider without a baseline",
               {

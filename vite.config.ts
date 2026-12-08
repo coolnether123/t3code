@@ -7,7 +7,7 @@ import * as NodeFS from "node:fs";
 import inheritedCopy from "./docs/fork/inherited-untranslated-copy.json" with { type: "json" };
 import * as NodeURL from "node:url";
 import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
-import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
+import { cachedTestInclude, cachedTestTasks } from "./scripts/lib/cached-tests.ts";
 import { checkFileBatches } from "./scripts/lib/check-file-batches.ts";
 import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
 
@@ -62,6 +62,7 @@ const ownedTestProjects = await (async () => {
   return new Set(files.map(owner));
 })();
 const includesTestProject = (project: string) => ownedTestProjects?.has(project) ?? true;
+const cachedInclude = await cachedTestInclude();
 
 const RESTRICTED_IMPORT_PATHS = [
   {
@@ -155,8 +156,9 @@ export default defineConfig({
     // Web test peers create another Vite+ instance under pnpm. Transform the
     // Effect wrapper so its test API uses this runner's module context.
     server: { deps: { inline: ["@effect/vitest"] } },
-    // Fixture subprocesses must not inherit the outer task runnerâ€™s cache policy.
-    env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "" },
+    // Fixture subprocesses must not inherit the outer task runner’s cache policy.
+    env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "", T3_CACHED_TEST_INCLUDE: "" },
+    ...(cachedInclude ? { include: cachedInclude } : {}),
     exclude: TEST_EXCLUDE,
     hookTimeout: 60_000,
     testTimeout: 60_000,
