@@ -1298,11 +1298,16 @@ export const layer: Layer.Layer<
                 directories.set(path.normalize(directory), new Set(entries.map(pathKey)));
               },
             });
-      if (repositories === null)
-        return yield* new DiscoveredRepositoryBaselineError({
-          cwd: input.scope.cwd,
-          cause: new Error("Workspace discovery failed."),
-        });
+      if (repositories === null) {
+        const [cwd] = discovered;
+        if (cwd !== undefined) {
+          return yield* new DiscoveredRepositoryBaselineError({
+            cwd,
+            cause: new Error("Workspace discovery failed after locating this repository."),
+          });
+        }
+        return yield* captureScopeBaseline({ ...input, excludePaths: undefined });
+      }
       if (directories.size > 0)
         startListings.set(listingKey(input.scope.id, input.ordinalWithinScope), directories);
       if (repositories.length === 0) {
