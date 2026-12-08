@@ -17,10 +17,6 @@ import {
 import { CircleAlertIcon, ChevronDownIcon, InfoIcon, SlidersHorizontalIcon } from "lucide-react";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
-import * as Cause from "effect/Cause";
-import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
   usageEnvironmentProgress,
@@ -41,12 +37,11 @@ import { usePrimarySettings } from "../../hooks/useSettings";
 import { resolveHour12 } from "../../timestampFormat";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
-import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
+import { primaryServerKeybindingsAtom } from "../../state/server";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
-import { useAtomCommand } from "../../state/use-atom-command";
 import {
   enumerateDays,
   enumerateHourStarts,
@@ -234,13 +229,9 @@ export function UsagePage() {
   const shownHourly = shownWindow.resolution === "hour";
   const refreshingUsage = isRefreshing && !showingLimits;
   const showingKept = shown !== null && shown.window !== window;
-  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const presentationsWithProviders = useAtomValue(
     environmentPresentations.presentationsWithProvidersAtom,
   );
-  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
-    reportFailure: false,
-  });
 
   const canReadDiagnostics = selectedEnvironments.some(
     (environment) => environment.canReadDiagnostics,
@@ -263,25 +254,6 @@ export function UsagePage() {
     if (nextMetric === "limits") setLimitsNow(Date.now());
     updatePreferences({ metric: nextMetric });
   };
-  const refreshLimits = (automatic = false) =>
-    // Settled so the timestamp still advances when a refresh throws.
-    settlePromise(() =>
-      Promise.all(
-        Array.from(presentations, ([environmentId, presentation]) => {
-          if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) return;
-          if (presentation.connection.phase === "connected" && presentation.serverConfig !== null) {
-            return refreshUsageLimits(
-              environmentId,
-              () => refreshProviders({ environmentId, input: {} }),
-              automatic,
-            );
-          }
-        }),
-      ),
-    ).then((result) => {
-      setLimitsNow(Date.now());
-      if (!AsyncResult.isSuccess(result)) throw Cause.squash(result.cause);
-    });
   const onUsageKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (
       event.defaultPrevented ||
@@ -316,12 +288,7 @@ export function UsagePage() {
     if (refreshingRef.current) return;
 
     if (showingLimits) {
-      refreshingRef.current = true;
-      setIsRefreshing(true);
-      void refreshLimits().finally(() => {
-        refreshingRef.current = false;
-        setIsRefreshing(false);
-      });
+      setLimitsNow(Date.now());
       return;
     }
     const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
@@ -340,24 +307,6 @@ export function UsagePage() {
       setIsRefreshing(false);
     });
   };
-  const connectedLimitsEnvironments = [...presentations]
-    .filter(
-      ([environmentId, presentation]) =>
-        presentation.connection.phase === "connected" &&
-        presentation.serverConfig !== null &&
-        (selectedEnvironmentIds === null || selectedEnvironmentIds.has(environmentId)),
-    )
-    .map(([environmentId]) => environmentId)
-    .sort()
-    .join(",");
-  const autoRefreshLimits = useEffectEvent(() => {
-    void refreshLimits(true);
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes provider limits from the server when the connected environment set changes
-  useEffect(() => {
-    if (showingLimits && connectedLimitsEnvironments) autoRefreshLimits();
-  }, [showingLimits, connectedLimitsEnvironments]);
-
   const days = enumerateDays(shownWindow.sinceDay, shownWindow.untilDay);
   const hours =
     shownWindow.sinceTime === undefined || shownWindow.untilTime === undefined
@@ -538,7 +487,7 @@ export function UsagePage() {
             <BirthdayGreeting />
             <div className="mb-5 flex justify-end">
               <Link to="/usage-resets" className="text-sm underline">
-                Limits &amp; resets
+                <T>Limits &amp; resets</T>
               </Link>
             </div>
             {!showingLimits ? (
@@ -559,23 +508,28 @@ export function UsagePage() {
             {!showingLimits && merged.codexServiceTiers ? (
               <div
                 className="mb-4 text-xs text-muted-foreground"
-                aria-label="Codex Fast Mode accounting"
+                aria-label={gt("Codex Fast Mode accounting")}
               >
                 <CodexUsageButton
                   onOpen={() => {
                     void navigate({ to: "/usage-resets" });
                   }}
                 >
-                  Codex Fast Mode
+                  <T>Codex Fast Mode</T>
                 </CodexUsageButton>
                 <p>
-                  {formatUsd(merged.codexServiceTiers.fastCostUsd)} across{" "}
-                  {formatCount(merged.codexServiceTiers.fastRecords)} responses.
+                  <T>
+                    <Var>{formatUsd(merged.codexServiceTiers.fastCostUsd)}</Var> across{" "}
+                    <Var>{formatCount(merged.codexServiceTiers.fastRecords)}</Var> responses.
+                  </T>
                 </p>
                 <p>
-                  {formatCount(merged.codexServiceTiers.userReportedRecords)} responses use
-                  user-reported windows. {formatCount(merged.codexServiceTiers.unknownRecords)}{" "}
-                  responses have no speed metadata.
+                  <T>
+                    <Var>{formatCount(merged.codexServiceTiers.userReportedRecords)}</Var> responses
+                    use user-reported windows.{" "}
+                    <Var>{formatCount(merged.codexServiceTiers.unknownRecords)}</Var> responses
+                    have no speed metadata.
+                  </T>
                 </p>
               </div>
             ) : null}
@@ -749,8 +703,10 @@ function UsageOverview({
       !hiddenProviders.has("codex") &&
       savedCodexValue > 0 ? (
         <p className="text-sm text-muted-foreground">
-          Saved Codex reset value: {formatUsd(savedCodexValue)} across closed windows in this range.{" "}
-          The transcript total below is still counting.
+          <T>
+            Saved Codex reset value: <Var>{formatUsd(savedCodexValue)}</Var> across closed windows
+            in this range. The transcript total below is still counting.
+          </T>
         </p>
       ) : null}
       {sourceMessages.map((message) => (

@@ -1,4 +1,6 @@
-import type { UsageQuotaSample, UsageSummary } from "@t3tools/contracts";
+import type { UsageQuotaSample, UsageSubscriptionWindow, UsageSummary } from "@t3tools/contracts";
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { QUOTA_STALE_MS, QUOTA_WEEK_MS, quotaForecast } from "@t3tools/shared/usageQuotaForecast";
 
 export type LimitProvider = "codex" | "claude";
@@ -20,6 +22,7 @@ export interface LimitWindow {
   readonly status: "ready" | "missing" | "unavailable" | "invalid";
   readonly message: string | null;
   readonly samples: readonly UsageQuotaSample[];
+  readonly canonical?: UsageSubscriptionWindow;
 }
 
 export const CODEX_WEEKLY_KEY = "codex:weekly";
@@ -32,7 +35,7 @@ export function limitWindows(summary: UsageSummary | null | undefined): readonly
       key: CODEX_WEEKLY_KEY,
       provider: "codex",
       windowId: "weekly",
-      label: "Weekly",
+      label: m(msg("Weekly", { $context: "subscription limit window" })),
       windowMs: QUOTA_WEEK_MS,
       status:
         codex === undefined || (codex.status === "ready" && codex.samples.length === 0)
@@ -41,12 +44,13 @@ export function limitWindows(summary: UsageSummary | null | undefined): readonly
       message:
         codex?.message ??
         (codex === undefined && summary !== null && summary !== undefined
-          ? "This computer's server does not report quota history."
+          ? m(msg("This computer's server does not report quota history."))
           : null),
       samples: codex?.status === "ready" ? codex.samples : [],
     },
   ];
   for (const history of summary?.providerQuotaHistories ?? []) {
+    if (history.provider !== "claude") continue;
     windows.push({
       key: `${history.provider}:${history.windowId}`,
       provider: history.provider,
@@ -64,14 +68,20 @@ export function limitWindows(summary: UsageSummary | null | undefined): readonly
       key: "claude:seven_day",
       provider: "claude",
       windowId: "seven_day",
-      label: "Weekly",
+      label: m(msg("Weekly", { $context: "subscription limit window" })),
       windowMs: QUOTA_WEEK_MS,
       status: "missing",
-      message: "Update this computer's T3 server to record Claude limits.",
+      message: m(msg("Update this computer's T3 server to record Claude limits.")),
       samples: [],
     });
   }
-  return windows;
+  if (!summary?.quotaWindows) return windows;
+  return windows.map((limit) => {
+    const canonical = summary.quotaWindows?.find(
+      (row) => row.provider === limit.provider && row.windowId === limit.windowId,
+    );
+    return canonical === undefined ? limit : { ...limit, canonical };
+  });
 }
 
 export const hasReadings = (window: LimitWindow) =>

@@ -23,6 +23,7 @@ interface SavedWindow {
 
 export interface ClaudeQuotaHistoryDocument {
   readonly version: 1;
+  readonly sampleUnit?: "percentLeft";
   readonly windows: Readonly<Record<string, SavedWindow>>;
   /** Last attempt, successful or not. */
   readonly checkedAtMs?: number;
@@ -78,6 +79,7 @@ export function decodeClaudeQuotaHistory(document: unknown): ClaudeQuotaHistoryD
   }
   return {
     version: 1,
+    sampleUnit: "percentLeft",
     windows,
     ...(isFiniteNumber(root.checkedAtMs) ? { checkedAtMs: root.checkedAtMs } : {}),
     ...(typeof root.unavailable === "string" ? { unavailable: root.unavailable } : {}),
@@ -128,7 +130,7 @@ export function appendClaudeQuotaReadings(
       samples: samples.slice(-MAX_SAMPLES_PER_WINDOW),
     };
   }
-  return { version: 1, windows, checkedAtMs: observedAtMs };
+  return { version: 1, sampleUnit: "percentLeft", windows, checkedAtMs: observedAtMs };
 }
 
 /** Records a failed attempt without discarding saved readings. */
@@ -145,6 +147,7 @@ const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 /** The summary shape: one history per window, in session-then-weekly order. */
 export function claudeQuotaHistories(
   document: ClaudeQuotaHistoryDocument,
+  provider: UsageProviderQuotaHistory["provider"] = "claude",
 ): readonly UsageProviderQuotaHistory[] {
   const order = { session: 0, weekly: 1, monthly: 2, other: 3 } as const;
   const entries = Object.entries(document.windows).sort(
@@ -156,7 +159,7 @@ export function claudeQuotaHistories(
   if (entries.length === 0) {
     return [
       {
-        provider: "claude",
+        provider,
         windowId: "seven_day",
         label: "Weekly",
         kind: "weekly",
@@ -169,7 +172,7 @@ export function claudeQuotaHistories(
     ];
   }
   return entries.map(([windowId, window]) => ({
-    provider: "claude" as const,
+    provider,
     windowId,
     label: window.label,
     kind: window.kind,
@@ -181,6 +184,7 @@ export function claudeQuotaHistories(
     samples: window.samples.map(
       ([observedAtMs, remainingPercent, resetsAtMs]): UsageQuotaSample => ({
         observedAt: iso(observedAtMs),
+        percentLeft: remainingPercent,
         remainingPercent,
         resetsAt: iso(resetsAtMs),
       }),

@@ -1,8 +1,8 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import * as NodeAssert from "node:assert/strict";
+import * as NodeTest from "node:test";
 import { projectText } from "./usage-export.mjs";
 
-test("exports usage and launch provenance by native session ID", () => {
+NodeTest.test("exports usage and launch provenance by native session ID", () => {
   const codex = [
     {
       type: "session_meta",
@@ -24,16 +24,16 @@ test("exports usage and launch provenance by native session ID", () => {
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
-  assert.equal(records.length, 3);
-  assert.deepEqual(records[1].provenance, {
+  NodeAssert.equal(records.length, 3);
+  NodeAssert.deepEqual(records[1].provenance, {
     sessionId: "codex-session",
     launcher: "runner16",
     taskId: "agenda-task:0123",
     modelSettings: { model: "gpt-6.2-sol", effort: "high", serviceTier: "fast" },
   });
-  assert.equal(records[0].payload.cwd, undefined);
-  assert.deepEqual(records[2].provenance, records[1].provenance);
-  assert.equal(records[2].payload.info.last_token_usage.input_tokens, 12);
+  NodeAssert.equal(records[0].payload.cwd, undefined);
+  NodeAssert.deepEqual(records[2].provenance, records[1].provenance);
+  NodeAssert.equal(records[2].payload.info.last_token_usage.input_tokens, 12);
 
   const claude = JSON.stringify({
     type: "assistant",
@@ -42,11 +42,11 @@ test("exports usage and launch provenance by native session ID", () => {
     message: { model: "claude-fable-5", content: ["private"], usage: { output_tokens: 2 } },
   });
   const row = JSON.parse(projectText("claude", claude));
-  assert.deepEqual(row.provenance, {
+  NodeAssert.deepEqual(row.provenance, {
     sessionId: "claude-session",
     launcher: "unknown",
     taskId: "unknown",
     modelSettings: { model: "claude-fable-5", effort: "unknown", serviceTier: "unknown" },
   });
-  assert.equal(row.message.content, undefined);
+  NodeAssert.equal(row.message.content, undefined);
 });

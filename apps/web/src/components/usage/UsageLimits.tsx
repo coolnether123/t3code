@@ -6,6 +6,7 @@ import {
   ServerProvider,
   ServerProviderResetCredits,
   ServerProviderUsageWindow,
+  UsageDay,
   UsageProviderKind,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
@@ -19,12 +20,13 @@ import {
 } from "@t3tools/shared/usageLimits";
 import { GaugeIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { Fragment, useLayoutEffect, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { observeResize } from "../../lib/observeResize";
 import { environmentPresentations } from "../../state/presentation";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
+import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
@@ -430,5 +432,128 @@ export function UsageLimitsSection({
       ];
     }),
   );
-  return <UsageLimitsPooled presentations={selected} now={now} />;
+  const primary =
+    [...selected].find(
+      ([, presentation]) => (presentation.serverConfig?.usageAccount ?? "jared") === "jared",
+    ) ?? (selectedEnvironmentIds !== null && selected.size === 1 ? [...selected][0] : undefined);
+  return (
+    <SubscriptionLimits
+      environmentId={primary?.[0]}
+      account={primary?.[1].serverConfig?.usageAccount ?? "jared"}
+      presentations={selected}
+      hiddenProviders={hiddenProviders}
+      now={now}
+    />
+  );
+}
+
+const quotaDay = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Chicago",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function SubscriptionLimits({
+  environmentId,
+  account,
+  presentations,
+  hiddenProviders,
+  now,
+}: {
+  readonly environmentId: EnvironmentId | undefined;
+  readonly account: string;
+  readonly presentations: Parameters<typeof UsageLimitsPooled>[0]["presentations"];
+  readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
+  readonly now: number;
+}) {
+  const day = UsageDay.make(quotaDay.format(now));
+  const query = useEnvironmentQuery(
+    environmentId === undefined
+      ? null
+      : serverEnvironment.usageReport({
+          environmentId,
+          input: {
+            mode: "quota",
+            sinceDay: day,
+            untilDay: day,
+            timeZone: "America/Chicago",
+            accounts: [account],
+            quotaSnapshotOnly: true,
+          },
+        }),
+  );
+  const lastRefresh = useRef(now);
+  const { refresh } = query;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The page refresh re-reads the server snapshot.
+  useEffect(() => {
+    if (lastRefresh.current === now) return;
+    lastRefresh.current = now;
+    refresh();
+  }, [now, refresh]);
+  const windows = query.data?.mode === "quota" ? query.data.quotaWindows : undefined;
+  if (windows === undefined) {
+    if (environmentId === undefined || query.isSuccess) {
+      return <UsageLimitsPooled presentations={presentations} now={now} />;
+    }
+    return query.error === null ? null : (
+      <p className="text-sm text-muted-foreground">{query.error}</p>
+    );
+  }
+
+  const visible = windows.filter(
+    (row) => !hiddenProviders.has(row.provider === "gemini" ? "antigravity" : row.provider),
+  );
+  const legacy = new Map(
+    [...presentations].map(([id, presentation]) => {
+      if (presentation.serverConfig === null) return [id, presentation] as const;
+      return [
+        id,
+        {
+          ...presentation,
+          serverConfig: {
+            ...presentation.serverConfig,
+            providers: presentation.serverConfig.providers.filter(
+              (provider) =>
+                id !== environmentId ||
+                !["claude", "codex", "gemini", "antigravity"].includes(provider.driver) ||
+                (provider.usageLimits?.resetCredits?.availableCount ?? 0) > 0,
+            ),
+          },
+        },
+      ] as const;
+    }),
+  );
+  return (
+    <div className="space-y-4">
+      <ul className="space-y-2">
+        {visible.map((row) => (
+          <li key={JSON.stringify([row.provider, row.account, row.windowId])} className="text-sm">
+            <p className="font-medium capitalize">
+              {row.provider} · {row.label}
+            </p>
+            <p className="text-muted-foreground">
+              {row.percentLeft === null
+                ? row.message
+                : [
+                    row.percentLeft.toLocaleString(undefined, { maximumFractionDigits: 1 }) +
+                      "% left",
+                    row.resetCentral && "resets " + row.resetCentral,
+                    row.pace?.verdict &&
+                      (row.pace.pointsFromPace === null
+                        ? row.pace.verdict
+                        : row.pace.verdict +
+                          " (" +
+                          Math.abs(row.pace.pointsFromPace).toFixed(1) +
+                          " points)"),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+            </p>
+          </li>
+        ))}
+      </ul>
+      <UsageLimitsPooled presentations={legacy} now={now} />
+    </div>
+  );
 }

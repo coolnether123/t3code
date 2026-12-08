@@ -164,6 +164,7 @@ export type UsageQuotaCredits = typeof UsageQuotaCredits.Type;
 
 export const UsageQuotaSample = Schema.Struct({
   observedAt: Schema.String,
+  percentLeft: Schema.optional(Schema.Number),
   remainingPercent: Schema.Number,
   account: Schema.optional(TrimmedNonEmptyString),
   machine: Schema.optional(TrimmedNonEmptyString),
@@ -190,7 +191,7 @@ export type UsageQuotaHistory = typeof UsageQuotaHistory.Type;
  * Codex shape so cycle and pace math apply unchanged.
  */
 export const UsageProviderQuotaHistory = Schema.Struct({
-  provider: Schema.Literals(["claude"]),
+  provider: Schema.Literals(["claude", "gemini"]),
   account: Schema.optional(TrimmedNonEmptyString),
   machine: Schema.optional(TrimmedNonEmptyString),
   windowId: TrimmedNonEmptyString,
@@ -467,7 +468,35 @@ export const UsageRepeatedInputSummary = Schema.Struct({
 });
 export type UsageRepeatedInputSummary = typeof UsageRepeatedInputSummary.Type;
 
+export const UsageSubscriptionWindow = Schema.Struct({
+  provider: Schema.Literals(["claude", "codex", "gemini"]),
+  account: TrimmedNonEmptyString,
+  machine: TrimmedNonEmptyString,
+  windowId: TrimmedNonEmptyString,
+  label: Schema.String,
+  kind: Schema.Literals(["session", "weekly", "monthly", "other"]),
+  status: Schema.Literals(["current", "stale", "unavailable"]),
+  readAt: Schema.NullOr(Schema.String),
+  percentLeft: Schema.NullOr(Schema.Number),
+  resetAt: Schema.NullOr(Schema.String),
+  resetCentral: Schema.NullOr(Schema.String),
+  refillAt: Schema.optional(Schema.NullOr(Schema.String)),
+  refillClearsResetAt: Schema.optional(Schema.NullOr(Schema.String)),
+  message: Schema.NullOr(Schema.String),
+  pace: Schema.NullOr(
+    Schema.Struct({
+      verdict: Schema.Literals(["on pace", "ahead", "behind", "unknown"]),
+      pointsFromPace: Schema.NullOr(Schema.Number),
+      hoursToReset: Schema.Number,
+      percentLeftPerHour: Schema.Number,
+      observedBurnPercentPerHour: Schema.NullOr(Schema.Number),
+      runsOutBeforeReset: Schema.NullOr(Schema.Boolean),
+    }),
+  ),
+});
+export type UsageSubscriptionWindow = typeof UsageSubscriptionWindow.Type;
 export const UsageSummary = Schema.Struct({
+  quotaWindows: Schema.optional(Schema.Array(UsageSubscriptionWindow)),
   contractVersion: Schema.Number,
   readAt: Schema.String,
   timeZone: TrimmedNonEmptyString,
@@ -546,6 +575,7 @@ export const UsageReportInput = Schema.Struct({
   /** Exact provider-native run/session IDs; supported only by `mode: "runs"`. */
   runIds: Schema.optional(UsageReportRunIds),
   /** Optional live quota interval reads; saved snapshots are returned by default. */
+  quotaSnapshotOnly: Schema.optional(Schema.Boolean),
   quotaIntervals: Schema.optional(Schema.Array(UsageQuotaInterval).check(Schema.isMaxLength(64))),
 });
 export type UsageReportInput = typeof UsageReportInput.Type;
@@ -806,6 +836,7 @@ export const UsageReportQuotaCost = Schema.Struct({
 export type UsageReportQuotaCost = typeof UsageReportQuotaCost.Type;
 
 export const UsageReportQuota = Schema.Struct({
+  quotaWindows: Schema.optional(Schema.Array(UsageSubscriptionWindow)),
   providerQuotaHistories: Schema.optional(Schema.Array(UsageProviderQuotaHistory)),
   ...UsageReportEnvelope,
   mode: Schema.Literal("quota"),

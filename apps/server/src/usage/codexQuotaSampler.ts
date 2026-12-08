@@ -212,6 +212,7 @@ export function appendCodexQuotaSample(
         },
         FetchedAt: new Date(fetchedAtMs).toISOString(),
       },
+      SampleUnit: "percentLeft",
       Samples: rows,
     },
     null,
@@ -249,9 +250,10 @@ export async function appendCodexQuotaSampleFile(
         const orderedRows = [...prior.rows].sort(
           (a, b) => Date.parse(String(a.ObservedAt)) - Date.parse(String(b.ObservedAt)),
         );
-        const archiveText = `${JSON.stringify({ Samples: orderedRows.slice(0, ARCHIVE_SAMPLES) })}\n`;
+        const archiveText = `${JSON.stringify({ SampleUnit: "percentLeft", Samples: orderedRows.slice(0, ARCHIVE_SAMPLES) })}\n`;
         const retainedText = JSON.stringify({
           ...prior.root,
+          SampleUnit: "percentLeft",
           Samples: orderedRows.slice(ARCHIVE_SAMPLES),
         });
         // Validate the next active file before writing anything to the archive.

@@ -1,4 +1,5 @@
 import type { ContextMenuItem } from "@t3tools/contracts";
+import { T, useGT, Var } from "gt-react";
 import { quotaDuration } from "@t3tools/shared/usageQuotaForecast";
 import { useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
 
@@ -36,6 +37,7 @@ export function UsageLimitCards({
   readonly onSelect: (key: string) => void;
   readonly onShowOnly: (provider: LimitProvider) => void;
 }) {
+  const gt = useGT();
   const [now, setNow] = useState(Date.now);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep displayed limit times in step with the clock.
   useEffect(() => {
@@ -48,15 +50,22 @@ export function UsageLimitCards({
     event.preventDefault();
     const api = readLocalApi();
     if (!api) return;
-    const summary = limitWindowSummary(limit, now);
+    const row = limit.canonical;
+    const summary = row === undefined ? limitWindowSummary(limit, now) : null;
     const name = `${LIMIT_PROVIDER_NAMES[limit.provider]} ${limit.label.toLowerCase()}`;
+    const copyText =
+      row?.percentLeft != null
+        ? `${name}: ${row.percentLeft}% left, resets ${row.resetCentral ?? "at an unknown time"}`
+        : summary && !summary.stale
+          ? `${name}: ${summary.remainingPercent}% left, resets in ${quotaDuration(summary.resetInMs)} (${new Date(summary.resetsAt).toLocaleString()})`
+          : null;
     type Action = "copy" | "chart" | "only";
     const items: ContextMenuItem<Action>[] = [
-      { id: "chart", label: "Chart this limit", disabled: !hasReadings(limit) },
-      { id: "copy", label: "Copy remaining and reset", icon: "copy", disabled: summary === null },
+      { id: "chart", label: gt("Chart this limit"), disabled: !hasReadings(limit) },
+      { id: "copy", label: gt("Copy remaining and reset"), icon: "copy", disabled: copyText === null },
       {
         id: "only",
-        label: `Show ${LIMIT_PROVIDER_NAMES[limit.provider]} only`,
+        label: gt("Show {provider} only", { provider: LIMIT_PROVIDER_NAMES[limit.provider] }),
         separatorBefore: true,
       },
     ];
@@ -68,11 +77,10 @@ export function UsageLimitCards({
     }
     if (action === "chart") onSelect(limit.key);
     else if (action === "only") onShowOnly(limit.provider);
-    else if (action === "copy" && summary) {
-      const text = `${name}: ${summary.remainingPercent}% remaining, resets in ${quotaDuration(summary.resetInMs)} (${new Date(summary.resetsAt).toLocaleString()})`;
-      await writeTextToClipboard(text, namedClipboardTarget("limit")).then(
-        () => toastManager.add({ type: "success", title: "Copied limit" }),
-        () => toastManager.add({ type: "error", title: "Could not copy the limit" }),
+    else if (action === "copy" && copyText !== null) {
+      await writeTextToClipboard(copyText, namedClipboardTarget("limit")).then(
+        () => toastManager.add({ type: "success", title: gt("Copied limit") }),
+        () => toastManager.add({ type: "error", title: gt("Could not copy the limit") }),
       );
     }
   };
@@ -80,11 +88,12 @@ export function UsageLimitCards({
   return (
     <div
       role="radiogroup"
-      aria-label="Subscription limits"
+      aria-label={gt("Subscription limits")}
       className="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(11rem,1fr))]"
     >
       {windows.map((limit) => {
-        const summary = limitWindowSummary(limit, now);
+        const row = limit.canonical;
+        const summary = row === undefined ? limitWindowSummary(limit, now) : null;
         const selected = limit.key === selectedKey;
         const behind = (summary?.paceDelta ?? 0) > 0;
         return (
@@ -104,16 +113,28 @@ export function UsageLimitCards({
               <span>{LIMIT_PROVIDER_NAMES[limit.provider]}</span>
               <span className="truncate">{limit.label}</span>
             </span>
-            {summary ? (
+            {row ? (
+              <>
+                <span className="text-base tabular-nums">
+                  {row.percentLeft === null ? row.message : gt("{percent}% left", { percent: row.percentLeft })}
+                </span>
+                {row.resetCentral && (
+                  <span className="text-2xs text-muted-foreground">{gt("Resets {time}", { time: row.resetCentral })}</span>
+                )}
+                {row.pace?.pointsFromPace != null && (
+                  <span className="text-2xs tabular-nums">
+                    {gt("{points} pts {verdict}", { points: Math.abs(row.pace.pointsFromPace).toFixed(1), verdict: row.pace.verdict })}
+                  </span>
+                )}
+              </>
+            ) : summary && !summary.stale ? (
               <>
                 <span className="text-2xl font-medium tabular-nums tracking-tight">
                   {summary.remainingPercent}%
-                  <span className="ms-1 text-xs font-normal text-muted-foreground">left</span>
+                  <span className="ms-1 text-xs font-normal text-muted-foreground"><T>left</T></span>
                 </span>
                 <span className="text-2xs text-muted-foreground tabular-nums">
-                  {summary.stale
-                    ? `Last reading ${dateTime(summary.observedAt)}`
-                    : `Resets in ${quotaDuration(summary.resetInMs)}`}
+                  {gt("Resets in {duration}", { duration: quotaDuration(summary.resetInMs) })}
                 </span>
                 <span
                   className={cn(
@@ -123,14 +144,16 @@ export function UsageLimitCards({
                       : "bg-success/10 text-success-foreground",
                   )}
                 >
-                  {Math.abs(summary.paceDelta).toFixed(1)} pts {behind ? "behind" : "ahead"}
+                  <T><Var>{Math.abs(summary.paceDelta).toFixed(1)}</Var> pts <Var>{behind ? "behind" : "ahead"}</Var></T>
                 </span>
               </>
             ) : (
               <>
-                <span className="text-base text-muted-foreground">Not recorded</span>
+                <span className="text-base text-muted-foreground"><T>Not recorded</T></span>
                 <span className="line-clamp-2 text-2xs text-muted-foreground">
-                  {limit.message ?? "Waiting for the first reading."}
+                  {summary?.stale
+                    ? gt("Stale since {time}", { time: dateTime(summary.observedAt) })
+                    : (limit.message ?? gt("Waiting for the first reading."))}
                 </span>
               </>
             )}

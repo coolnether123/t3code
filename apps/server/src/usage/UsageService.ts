@@ -150,6 +150,7 @@ import {
 } from "./usageQuotaHistory.ts";
 import {
   readQuotaCostLedger,
+  sameQuotaSource,
   upsertQuotaCostLedger,
   writeQuotaCostLedger,
   type QuotaCostLedgerRow,
@@ -263,20 +264,15 @@ function mapRepeatedInputSummary(
   const mapModelCosts = (
     modelCosts: readonly RepeatedInputAggregateResult["items"][number]["modelCosts"][number][],
   ): UsageRepeatedInputModelCost[] =>
-    modelCosts.map(
-      (modelCost): UsageRepeatedInputModelCost => ({
-        // Unknown model identity is retained under a stable display key. Its
-        // nullable price status remains unpriced and is never treated as free.
-        model: modelCost.model ?? "unknown",
-        directTokens: modelCost.directTokens,
-        estimatedApiCostUsd: repeatedInputPrice(
-          modelCost.estimatedApiCostUsd,
-          modelCost.priceStatus,
-        ),
-        priceStatus: modelCost.priceStatus,
-        occurrences: modelCost.occurrences,
-      }),
-    );
+    modelCosts.map((modelCost): UsageRepeatedInputModelCost => ({
+      // Unknown model identity is retained under a stable display key. Its
+      // nullable price status remains unpriced and is never treated as free.
+      model: modelCost.model ?? "unknown",
+      directTokens: modelCost.directTokens,
+      estimatedApiCostUsd: repeatedInputPrice(modelCost.estimatedApiCostUsd, modelCost.priceStatus),
+      priceStatus: modelCost.priceStatus,
+      occurrences: modelCost.occurrences,
+    }));
   const items: UsageRepeatedInputItem[] = aggregate.items.map((item) => ({
     displayName: item.displayName,
     sourceKind: item.sourceKind,
@@ -1483,11 +1479,24 @@ export const make = Effect.gen(function* () {
     const providerQuotaHistories =
       input.includeQuotaHistory || input.quotaHistoryOnly || input.quotaIntervals !== undefined
         ? (progress?.providerQuotaHistories ??
-          (yield* fileSystem.readFileString(claudeQuotaHistoryPath).pipe(
-            Effect.flatMap((text) => decodeScanCacheFile(text)),
-            Effect.map((document) => claudeQuotaHistories(decodeClaudeQuotaHistory(document))),
-            Effect.orElseSucceed(() => claudeQuotaHistories(emptyClaudeQuotaHistory)),
-          )))
+          (yield* Effect.all([
+            fileSystem.readFileString(claudeQuotaHistoryPath).pipe(
+              Effect.flatMap((text) => decodeScanCacheFile(text)),
+              Effect.map((document) => claudeQuotaHistories(decodeClaudeQuotaHistory(document))),
+              Effect.orElseSucceed(() => claudeQuotaHistories(emptyClaudeQuotaHistory)),
+            ),
+            fileSystem
+              .readFileString(path.join(config.stateDir, "usage-antigravity-quota-history.json"))
+              .pipe(
+                Effect.flatMap((text) => decodeScanCacheFile(text)),
+                Effect.map((document) =>
+                  claudeQuotaHistories(decodeClaudeQuotaHistory(document), "gemini").filter(
+                    (window) => /gemini/i.test(window.windowId),
+                  ),
+                ),
+                Effect.orElseSucceed(() => []),
+              ),
+          ]).pipe(Effect.map(([claude, gemini]) => [...claude, ...gemini]))))
         : undefined;
     if (progress !== undefined) {
       progress.quotaHistory = quotaHistory;
@@ -2715,7 +2724,7 @@ export const make = Effect.gen(function* () {
                     !savedCosts.some(
                       (saved) =>
                         saved.intervalId === cost.intervalId &&
-                        JSON.stringify(saved.fingerprint) === JSON.stringify(cost.fingerprint),
+                        sameQuotaSource(saved.fingerprint, cost.fingerprint),
                     ),
                 ),
               ],
@@ -2726,7 +2735,7 @@ export const make = Effect.gen(function* () {
               ...savedCosts.flatMap((cost) => {
                 const row = quotaCostLedger.find(
                   (row) =>
-                    JSON.stringify(row.fingerprint) === JSON.stringify(cost.fingerprint) &&
+                    sameQuotaSource(row.fingerprint, cost.fingerprint) &&
                     row.sinceTime ===
                       input.quotaIntervals?.find((interval) => interval.id === cost.intervalId)
                         ?.sinceTime &&
@@ -2811,13 +2820,13 @@ export const make = Effect.gen(function* () {
               intervals.flatMap((interval) => {
                 const row = quotaCostLedger.find(
                   (row) =>
-                    JSON.stringify(row.fingerprint) === JSON.stringify(source.fingerprint) &&
+                    sameQuotaSource(row.fingerprint, source.fingerprint) &&
                     row.sinceTime === interval.sinceTime &&
                     row.untilTime === interval.untilTime &&
                     (Date.parse(row.resetsAt) <= startedAtMs ||
                       quotaCostLedger.some(
                         (next) =>
-                          JSON.stringify(next.fingerprint) === JSON.stringify(row.fingerprint) &&
+                          sameQuotaSource(next.fingerprint, row.fingerprint) &&
                           !/^(api-pace:|compare:|month:|codex-resets:)/.test(next.intervalId) &&
                           Date.parse(next.sinceTime) >= Date.parse(row.untilTime),
                       )),

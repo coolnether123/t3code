@@ -191,10 +191,10 @@ describe("history-only usage requests", () => {
       expect(result.quotaHistory?.status).toBe("ready");
       expect(result.sources).toEqual([]);
       expect(result.buckets).toEqual([]);
-      // Only the small saved Claude limit history may be read.
+      // Only the saved provider quota histories may be read.
       expect(
         readFileString.mock.calls.map(([filePath]) => String(filePath).split(/[\\/]/).at(-1)),
-      ).toEqual(["usage-claude-quota-history.json"]);
+      ).toEqual(["usage-claude-quota-history.json", "usage-antigravity-quota-history.json"]);
       expect(result.providerQuotaHistories?.[0]).toMatchObject({
         provider: "claude",
         status: "missing",

@@ -290,16 +290,14 @@ function runRows(summary: UsageSummary): {
     );
 
   const unattributedRows = [...unattributed.values()]
-    .map(
-      (row): UsageReportUnattributedRun => ({
-        provider: row.provider,
-        account: row.account,
-        machine: row.machine,
-        firstActivityAt: row.firstActivityAt,
-        lastActivityAt: row.lastActivityAt,
-        ...toTotals(row.rollup),
-      }),
-    )
+    .map((row): UsageReportUnattributedRun => ({
+      provider: row.provider,
+      account: row.account,
+      machine: row.machine,
+      firstActivityAt: row.firstActivityAt,
+      lastActivityAt: row.lastActivityAt,
+      ...toTotals(row.rollup),
+    }))
     .sort((left, right) => left.provider.localeCompare(right.provider));
 
   const dailyRunRows = [...dailyRuns.entries()]
@@ -513,21 +511,19 @@ function quotaModels(
   }[],
 ): UsageReportModelRow[] {
   return models
-    .map(
-      (model): UsageReportModelRow => ({
-        provider,
-        account,
-        machine,
-        model: model.model,
-        totals: model.totals,
-        costUsd: model.costUsd,
-        cacheSavingsUsd: 0,
-        records: model.records,
-        pricedRecords: Math.max(0, model.records - model.unpricedRecords),
-        unpricedRecords: model.unpricedRecords,
-        sessions: 0,
-      }),
-    )
+    .map((model): UsageReportModelRow => ({
+      provider,
+      account,
+      machine,
+      model: model.model,
+      totals: model.totals,
+      costUsd: model.costUsd,
+      cacheSavingsUsd: 0,
+      records: model.records,
+      pricedRecords: Math.max(0, model.records - model.unpricedRecords),
+      unpricedRecords: model.unpricedRecords,
+      sessions: 0,
+    }))
     .sort(
       (left, right) =>
         right.costUsd - left.costUsd ||
@@ -696,6 +692,7 @@ export function projectUsageReport(
       };
       const sampleWithUsage = (sample: UsageQuotaSample) => ({
         ...sample,
+        percentLeft: sample.remainingPercent,
         account: quotaAccount,
         machine: quotaMachine,
       });
@@ -707,12 +704,14 @@ export function projectUsageReport(
         ...envelope,
         mode: "quota",
         ...(includeQuota && summary.providerQuotaHistories !== undefined
-          ? { providerQuotaHistories: summary.providerQuotaHistories.map(window => ({
-              ...window,
-              account: quotaAccount,
-              machine: quotaMachine,
-              samples: window.samples.slice(-limit).map(sampleWithUsage),
-            })) }
+          ? {
+              providerQuotaHistories: summary.providerQuotaHistories.map((window) => ({
+                ...window,
+                account: quotaAccount,
+                machine: quotaMachine,
+                samples: window.samples.slice(-limit).map(sampleWithUsage),
+              })),
+            }
           : {}),
         quotaHistory: {
           ...history,

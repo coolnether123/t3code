@@ -287,6 +287,7 @@ import {
 } from "@t3tools/shared/usageLimits";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
+import { subscriptionQuotaWindows } from "./usage/subscriptionQuota.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
 
@@ -1551,6 +1552,21 @@ export const layerWsRpc = (
       const previewAutomationBroker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
       const portDiscovery = yield* PortScanner.PortDiscovery;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+      const canonicalQuotaWindows = Effect.fn("server.canonicalQuotaWindows")(function* (
+        report: Parameters<typeof subscriptionQuotaWindows>[0],
+      ) {
+        const providers = yield* providerRegistry.getProviders;
+        const now = yield* DateTime.now;
+        const env = yield* HostProcess.Environment;
+        const machine = yield* HostProcess.Hostname;
+        return subscriptionQuotaWindows(
+          report,
+          providers,
+          env.T3CODE_USAGE_ACCOUNT?.trim() || "jared",
+          machine,
+          DateTime.toEpochMillis(now),
+        );
+      });
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
       const acpRegistryCatalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
       const acpRegistryRuntimeCoordinator =
@@ -2748,8 +2764,62 @@ export const layerWsRpc = (
           processResourceMonitor.readHistory(input),
         [WS_METHODS.serverGetResourceTelemetryHistory]: (input) =>
           resourceTelemetry.readHistory(input),
-        [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
-        [WS_METHODS.serverGetUsageReport]: (input) => usage.readReport(input),
+        [WS_METHODS.serverGetUsageSummary]: Effect.fn("server.getUsageSummary")(function* (input) {
+            const summary = yield* usage.readSummary(input);
+            const quotaWindows =
+              input.quotaHistoryOnly && summary.quotaHistory !== undefined
+                ? yield* canonicalQuotaWindows({
+                    quotaHistory: summary.quotaHistory,
+                    ...(summary.providerQuotaHistories === undefined
+                      ? {}
+                      : { providerQuotaHistories: summary.providerQuotaHistories }),
+                  })
+                : undefined;
+            return {
+              ...summary,
+              ...(quotaWindows === undefined ? {} : { quotaWindows }),
+              ...(summary.providerQuotaHistories === undefined
+                ? {}
+                : {
+                    providerQuotaHistories: summary.providerQuotaHistories.filter(
+                      (history) => history.provider === "claude",
+                    ),
+                  }),
+            };
+          }),
+        [WS_METHODS.serverGetUsageReport]: Effect.fn("server.getUsageReport")(function* (input) {
+            if (input.mode !== "quota") return yield* usage.readReport(input);
+            const { quotaIntervals, ...quotaInput } = input;
+            const report = yield* usage.readReport({
+              ...quotaInput,
+              refresh: false,
+              accounts: input.accounts ?? ["jared"],
+              ...(input.quotaSnapshotOnly
+                ? { limit: 512 }
+                : quotaIntervals === undefined
+                  ? {}
+                  : { quotaIntervals }),
+            });
+            if (report.mode !== "quota") return report;
+
+            return {
+              ...report,
+              ...(input.quotaSnapshotOnly
+                ? {
+                    providerQuotaHistories: [],
+                    quotaHistory: { ...report.quotaHistory, samples: [] },
+                    costs: [],
+                  }
+                : input.accounts === undefined && report.providerQuotaHistories !== undefined
+                  ? {
+                      providerQuotaHistories: report.providerQuotaHistories.filter(
+                        (history) => history.provider === "claude",
+                      ),
+                    }
+                  : {}),
+              quotaWindows: yield* canonicalQuotaWindows(report),
+            };
+          }),
         [WS_METHODS.serverGetResetCheck]: () => resetCheck.read,
         [WS_METHODS.serverStartResetCheck]: () => resetCheck.start,
         [WS_METHODS.serverCancelResetCheck]: () => resetCheck.cancel,
@@ -3576,14 +3646,12 @@ export const layerWsRpc = (
                         // Device trust has no incremental event older clients could decode.
                         change.type === "connectDevicesChanged"
                           ? loadAuthAccessSnapshot().pipe(
-                              Effect.map(
-                                (payload): AuthAccessStreamEvent => ({
-                                  version: 1,
-                                  revision,
-                                  type: "snapshot",
-                                  payload,
-                                }),
-                              ),
+                              Effect.map((payload): AuthAccessStreamEvent => ({
+                                version: 1,
+                                revision,
+                                type: "snapshot",
+                                payload,
+                              })),
                             )
                           : Effect.succeed(
                               toAuthAccessStreamEvent(change, revision, currentSessionId),

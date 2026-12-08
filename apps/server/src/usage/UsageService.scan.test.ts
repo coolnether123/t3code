@@ -432,6 +432,10 @@ describe("incremental scan integration", () => {
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
           exists: () => Effect.succeed(true),
+          readDirectory: (directory) =>
+            directory.endsWith("native-cli-receipts")
+              ? Effect.succeed([])
+              : fs.readDirectory(directory),
           realPath: (path) => Effect.succeed(path),
           readFileString: (path) =>
             path.endsWith("usage-scan-cache.json")
