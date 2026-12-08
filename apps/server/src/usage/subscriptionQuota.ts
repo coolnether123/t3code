@@ -11,6 +11,8 @@ import {
 import { collectUsageLimitsForDriver } from "@t3tools/shared/usageLimits";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 
+import { usageAccountForEnvironment } from "./usageAggregation.ts";
+
 const HOUR = 3_600_000;
 const FRESH_MS = 15 * 60_000;
 const central = new Intl.DateTimeFormat("en-US", {
@@ -155,7 +157,7 @@ export function subscriptionQuotaProjection(
   now: number,
   sources: UsageLimitSourceSnapshots = [],
 ) {
-  const accounts = report.accounts ?? [localAccount];
+  const accounts = report.accounts ?? [usageAccountForEnvironment({})];
   const quotaSubscriptions: UsageQuotaSubscription[] = [];
   const primarySubscriptions = new Map<string, string>();
   const histories = new Map<
@@ -212,6 +214,20 @@ export function subscriptionQuotaProjection(
         kind: "weekly",
       },
       samples,
+    );
+  }
+  for (const account of accounts) {
+    if ([...histories.values()].some(({ identity }) => identity.account === account)) continue;
+    add(
+      {
+        provider: "codex",
+        account,
+        machine: account === localAccount ? machine : "unknown",
+        windowId: codexId,
+        label: "Weekly",
+        kind: "weekly",
+      },
+      [],
     );
   }
   for (const history of [

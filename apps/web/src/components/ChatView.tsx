@@ -1,4 +1,4 @@
-import { useAgentInterface } from "~/hooks/useAgentInterface";
+import { isCodingChromeVisible, useAgentInterface } from "~/hooks/useAgentInterface";
 import { OTIS_THREAD_ID } from "@t3tools/contracts";
 import { OtisChromeHost } from "./otis/OtisChromeHost";
 import "./otis/otis.css";
@@ -64,6 +64,7 @@ import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
+import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
 import { heldComposerSendBannerItem } from "./chat/ComposerHeldSendBanner";
@@ -467,6 +468,7 @@ const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
   "waiting",
 ]);
 const EMPTY_PROVIDER_MODELS: ServerProvider["models"] = [];
+const EMPTY_USAGE_LIMIT_SOURCES: UsageLimitSourceSnapshots = [];
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 
 const EMPTY_FEEDBACK_SUBMISSIONS: ReadonlyArray<CodexFeedbackSubmission> = [];
@@ -1999,6 +2001,7 @@ export default function ChatView(props: ChatViewProps) {
     });
   useOpenFavoriteEditorShortcut({
     enabled: showOpenInPicker && !backgroundThread,
+    when: isCodingChromeVisible,
     environmentId: openInEnvironmentId,
     keybindings,
     availableEditors,

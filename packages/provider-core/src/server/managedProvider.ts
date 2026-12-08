@@ -104,6 +104,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   readonly initialSnapshot: (settings: Settings) => Effect.Effect<ServerProvider>;
   readonly checkProvider: Effect.Effect<ServerProvider, ServerSettingsError>;
   readonly checkUsageLimits?: Effect.Effect<UsageLimitsProbeResult>;
+  readonly trackUsageWindowReadTimes?: boolean;
   /** While usage reads probeFailed, the interval reruns only `checkUsageLimits`, not the full check. */
   readonly recoverUsageOnInterval?: boolean;
   readonly invalidateUsageCache?: Effect.Effect<void>;
@@ -433,7 +434,12 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             : { checkedAt: update.checkedAt, windows: [], needsUsageAccess: true as const }
           : complete
             ? makeUsageLimits(update)
-            : applyUsageLimitsUpdate({ previous, update, checkedAt: update.checkedAt });
+            : applyUsageLimitsUpdate({
+                previous,
+                update,
+                checkedAt: update.checkedAt,
+                trackWindowReadTimes: input.trackUsageWindowReadTimes ?? false,
+              });
         const { auth } = state.snapshot;
         const label = update.windows.length > 0 ? update.authLabel : undefined;
         const relabel =

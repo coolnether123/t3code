@@ -11,10 +11,17 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
-import { chromium, type ElementHandle, type Locator, type Page } from "playwright-core";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Playwright loads its runtime files outside the executable bundle.
+import * as NodeModule from "node:module";
+import type { ElementHandle, Locator, Page } from "playwright-core";
 
 import * as ServerConfig from "../config.ts";
 import { collectSnapshotRefs } from "./ChromeSnapshot.ts";
+
+// Playwright reads files on disk. Resolve it from the normal server or the single executable.
+const requirePlaywright = NodeModule.createRequire(import.meta.url);
+const loadPlaywright = () =>
+  requirePlaywright("playwright-core") as typeof import("playwright-core");
 
 const PROFILE_DIRECTORY = "browser/chrome-profile";
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -525,6 +532,7 @@ export const makePlaywrightPageAdapter = (page: Page): ChromeAutomationPageAdapt
 
 const makePlaywrightAdapter = (): ChromeAutomationBrowserAdapter => ({
   launchPersistentContext: async (options) => {
+    const { chromium } = loadPlaywright();
     const context = await chromium.launchPersistentContext(options.userDataDir, {
       ...(options.executablePath === undefined ? {} : { executablePath: options.executablePath }),
       ...(options.channel === undefined ? {} : { channel: options.channel }),

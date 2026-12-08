@@ -128,24 +128,27 @@ function TranscriptReply({
     if (attempt.current?.text !== text) attempt.current = { text, id: randomUUID() };
     setSending(true);
     setResult("");
-    try {
-      const receipt = await runFleetAction(environmentId, {
-        type: "message",
-        nodeId,
-        text,
-        requestId: attempt.current.id,
-      });
-      if (!("accepted" in receipt) || !receipt.accepted) throw new Error();
-      attempt.current = null;
-      setDraft("");
-      setResult(
-        receipt.delivery === "queued" ? gt`Message queued for the parent.` : gt`Message accepted.`,
-      );
-    } catch {
+    const requestId = attempt.current.id;
+    const unconfirmed = () => {
       setResult(gt`Otis could not confirm delivery. You can retry this message.`);
-    } finally {
-      setSending(false);
-    }
+    };
+    await (async () =>
+      runFleetAction(environmentId, { type: "message", nodeId, text, requestId }))()
+      .then((receipt) => {
+        if (!("accepted" in receipt) || !receipt.accepted) {
+          unconfirmed();
+          return;
+        }
+        attempt.current = null;
+        setDraft("");
+        setResult(
+          receipt.delivery === "queued"
+            ? gt`Message queued for the parent.`
+            : gt`Message accepted.`,
+        );
+      })
+      .catch(unconfirmed)
+      .finally(() => setSending(false));
   }
 
   return (
@@ -319,20 +322,20 @@ function Transcript({
   async function older() {
     if (prev === null || loadingOlder) return;
     setLoadingOlder(true);
-    try {
-      const page = await readPage(environmentId, { nodeId, before: prev });
-      const el = scroll.current;
-      if (el) position.current = { fromBottom: el.scrollHeight - el.clientHeight - el.scrollTop };
-      setItems((current) => [...page.items, ...(current ?? [])]);
-      setPrev(page.prev);
-      setError(null);
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : gt`Otis did not return the earlier messages.`,
-      );
-    } finally {
-      setLoadingOlder(false);
-    }
+    await (async () => readPage(environmentId, { nodeId, before: prev }))()
+      .then((page) => {
+        const el = scroll.current;
+        if (el) position.current = { fromBottom: el.scrollHeight - el.clientHeight - el.scrollTop };
+        setItems((current) => [...page.items, ...(current ?? [])]);
+        setPrev(page.prev);
+        setError(null);
+      })
+      .catch((cause: unknown) => {
+        setError(
+          cause instanceof Error ? cause.message : gt`Otis did not return the earlier messages.`,
+        );
+      })
+      .finally(() => setLoadingOlder(false));
   }
 
   return (

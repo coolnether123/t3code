@@ -1,5 +1,3 @@
-import { codingChromeHidden } from "~/hooks/useAgentInterface";
-import { getClientSettings } from "~/hooks/useSettings";
 import {
   buildRemoteOpenUrl,
   type EditorId,
@@ -27,11 +25,11 @@ export const OPEN_FAVORITE_EDITOR_ATTRIBUTE = "data-open-favorite-editor";
  * exactly what the button on screen would. A missing or disabled button leaves the chord to the
  * bubble-phase fallback below. Capture phase, so a focused terminal does not swallow the chord.
  */
-export function registerOpenFavoriteEditorCommand(): () => void {
+export function registerOpenFavoriteEditorCommand(when?: () => boolean): () => void {
   return registerCommands(
     {
       "editor.openFavorite": (event) => {
-        if (event.repeat || codingChromeHidden(getClientSettings())) return false;
+        if (event.repeat) return false;
         const button = [
           ...document.querySelectorAll<HTMLButtonElement>(`[${OPEN_FAVORITE_EDITOR_ATTRIBUTE}]`),
         ].at(-1);
@@ -40,18 +38,20 @@ export function registerOpenFavoriteEditorCommand(): () => void {
         button.click();
       },
     },
-    { capture: true },
+    { capture: true, ...(when === undefined ? {} : { when }) },
   );
 }
 
 export function useOpenFavoriteEditorShortcut({
   enabled,
+  when,
   environmentId,
   keybindings,
   availableEditors,
   openInCwd,
 }: {
   enabled: boolean;
+  when?: () => boolean;
   environmentId: EnvironmentId;
   keybindings: ResolvedKeybindingsConfig;
   availableEditors: ReadonlyArray<EditorId>;
@@ -70,7 +70,7 @@ export function useOpenFavoriteEditorShortcut({
     if (!enabled || remote.mode === "remote-unavailable") return;
     const handler = (event: globalThis.KeyboardEvent) => {
       if (
-        codingChromeHidden(getClientSettings()) ||
+        when?.() === false ||
         event.repeat ||
         event.defaultPrevented ||
         !isOpenFavoriteEditorShortcut(event, keybindings)
@@ -106,6 +106,7 @@ export function useOpenFavoriteEditorShortcut({
     return () => window.removeEventListener("keydown", handler);
   }, [
     enabled,
+    when,
     environmentId,
     keybindings,
     openInCwd,

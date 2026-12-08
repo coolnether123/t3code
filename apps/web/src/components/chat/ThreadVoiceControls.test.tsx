@@ -14,9 +14,14 @@ import {
   type CallStatus,
   type SpeechResponse,
 } from "@t3tools/contracts";
+import { GTProvider } from "gt-react";
+import { initializeI18n } from "../../i18n/initializeI18n";
+import { DEFAULT_LOCALE } from "../../i18n/locales";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import type { VoiceState } from "../../voice/session";
 import { ThreadVoiceControls, type ThreadVoiceHandle } from "./ThreadVoiceControls";
+
+initializeI18n();
 
 const controller = vi.hoisted(() => ({
   change: undefined as
@@ -83,49 +88,51 @@ beforeEach(async () => {
   root = createRoot(container);
   await act(async () => {
     root.render(
-      <ThreadVoiceControls
-        ref={createRef<ThreadVoiceHandle>()}
-        ensureThread={controller.ensureThread}
-        onActiveChange={controller.onActiveChange}
-        onPanelOpenChange={controller.onPanelOpenChange}
-        isDraft
-        threadId={ThreadId.make("synthetic-chat")}
-        environmentId={EnvironmentId.make("synthetic-environment")}
-        modelSelection={{
-          instanceId: ProviderInstanceId.make("synthetic-provider"),
-          model: "synthetic-model",
-        }}
-        instanceEntries={deriveProviderInstanceEntries([
-          {
+      <GTProvider locale={DEFAULT_LOCALE} translations={{}}>
+        <ThreadVoiceControls
+          ref={createRef<ThreadVoiceHandle>()}
+          ensureThread={controller.ensureThread}
+          onActiveChange={controller.onActiveChange}
+          onPanelOpenChange={controller.onPanelOpenChange}
+          isDraft
+          threadId={ThreadId.make("synthetic-chat")}
+          environmentId={EnvironmentId.make("synthetic-environment")}
+          modelSelection={{
             instanceId: ProviderInstanceId.make("synthetic-provider"),
-            driver: ProviderDriverKind.make("claudeAgent"),
-            displayName: "Synthetic",
-            enabled: true,
-            installed: true,
-            version: "synthetic",
-            status: "ready",
-            availability: "available",
-            auth: { status: "authenticated" },
-            checkedAt: "2026-10-19T00:00:00.000Z",
-            slashCommands: [],
-            skills: [],
-            models: [
-              { slug: "synthetic-model", name: "Synthetic", isCustom: false, capabilities: {} },
-            ],
-          },
-        ])}
-        modelOptionsByInstance={
-          new Map([
-            [
-              ProviderInstanceId.make("synthetic-provider"),
-              [{ slug: "synthetic-model", name: "Synthetic" }],
-            ],
-          ])
-        }
-        enabled
-        running={false}
-        connected
-      />,
+            model: "synthetic-model",
+          }}
+          instanceEntries={deriveProviderInstanceEntries([
+            {
+              instanceId: ProviderInstanceId.make("synthetic-provider"),
+              driver: ProviderDriverKind.make("claudeAgent"),
+              displayName: "Synthetic",
+              enabled: true,
+              installed: true,
+              version: "synthetic",
+              status: "ready",
+              availability: "available",
+              auth: { status: "authenticated" },
+              checkedAt: "2026-10-19T00:00:00.000Z",
+              slashCommands: [],
+              skills: [],
+              models: [
+                { slug: "synthetic-model", name: "Synthetic", isCustom: false, capabilities: {} },
+              ],
+            },
+          ])}
+          modelOptionsByInstance={
+            new Map([
+              [
+                ProviderInstanceId.make("synthetic-provider"),
+                [{ slug: "synthetic-model", name: "Synthetic" }],
+              ],
+            ])
+          }
+          enabled
+          running={false}
+          connected
+        />
+      </GTProvider>,
     );
   });
 });

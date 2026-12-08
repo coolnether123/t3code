@@ -221,13 +221,12 @@ export const OtisTreeRow = memo(function OtisTreeRow({
     setSending(true);
     setError("");
     if (attempt.current?.type !== type) attempt.current = { type, id: randomUUID() };
-    try {
-      await runFleetAction(environmentId, { type, nodeId: node.id, requestId: attempt.current.id });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : gt`Otis could not confirm the action.`);
-    } finally {
-      setSending(false);
-    }
+    const requestId = attempt.current.id;
+    await (async () => runFleetAction(environmentId, { type, nodeId: node.id, requestId }))()
+      .catch((cause: unknown) => {
+        setError(cause instanceof Error ? cause.message : gt`Otis could not confirm the action.`);
+      })
+      .finally(() => setSending(false));
   }
   const menu = useOtisRowMenu({ node, environmentId, onOpen, canRetry, onWorkerAction: runAction });
   const action = node.chat ? () => onOpen(node) : branch ? () => onExpand(node.id) : undefined;
