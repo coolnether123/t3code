@@ -1,8 +1,12 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { EnvironmentId, ProviderInstanceId, USAGE_CONTRACT_VERSION } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderInstanceId,
+  USAGE_CONTRACT_VERSION,
+  type UsageSubscriptionWindow,
+} from "@t3tools/contracts";
 import { mergeUsage } from "@t3tools/shared/usageMerge";
 import type { Atom } from "effect/reactivity";
-import { StrictMode } from "react";
 import { act, render } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -13,6 +17,7 @@ type Presentations = ReadonlyMap<EnvironmentId, Record<string, unknown>>;
 const state = vi.hoisted(() => ({
   presentations: null as unknown as Atom.Writable<Presentations>,
   refreshProviders: vi.fn<(input: unknown) => Promise<undefined>>(),
+  readQuota: vi.fn<(input: unknown) => unknown>(),
 }));
 
 vi.mock(import("@tanstack/react-router"), async (original) => ({
@@ -43,6 +48,21 @@ vi.mock(import("../../state/presentation"), async (original) => {
       presentationsAtom: presentations as never,
       presentationsWithProvidersAtom: presentations as never,
       providersByEnvironmentAtom: providers as never,
+    },
+  };
+});
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const quotas = Atom.family((request: string) =>
+    Atom.make(() => AsyncResult.success(state.readQuota(JSON.parse(request)))),
+  );
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      usageReport: ((request: Parameters<typeof actual.serverEnvironment.usageReport>[0]) =>
+        quotas(JSON.stringify(request))) as unknown as typeof actual.serverEnvironment.usageReport,
     },
   };
 });
@@ -125,25 +145,22 @@ function presentation(phase = "connected") {
 const setPresentations = (entries: ReadonlyArray<readonly [EnvironmentId, object]>) =>
   act(async () => appAtomRegistry.set(state.presentations, new Map(entries) as Presentations));
 const setNow = (iso: string) => vi.mocked(Date.now).mockReturnValue(Date.parse(iso));
-const resetsIn = (countdown: string) =>
-  page.getByRole("button", { name: `codex: 60% left, resets in ${countdown}`, exact: false });
 const refreshButton = () => page.getByRole("button", { name: "Refresh limits" });
 const selectMetric = (label: string) => userEvent.click(page.getByRole("button", { name: label }));
 
-function renderUsagePage({ strict = false } = {}) {
+function renderUsagePage() {
   const content = (
     <RegistryContext.Provider value={appAtomRegistry}>
       <UsagePage />
     </RegistryContext.Provider>
   );
-  return render(strict ? <StrictMode>{content}</StrictMode> : content);
+  return render(content);
 }
 
 let fixtureEnvironmentSequence = 0;
 
 async function setup() {
   await using scope = new AsyncDisposableStack();
-  // The first render reads this time to calculate the quota countdown.
   scope.use(vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-09-11T12:00:00Z")));
   const previousPreferences = localStorage.getItem(PREFERENCES_KEY);
   scope.defer(() => {
@@ -152,10 +169,11 @@ async function setup() {
   });
   localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ metric: "limits", windowDays: 30 }));
   state.refreshProviders.mockReset().mockResolvedValue(undefined);
+  state.readQuota.mockReset();
   scope.defer(() => {
     state.refreshProviders.mockReset();
+    state.readQuota.mockReset();
   });
-  // The limits throttle survives remounts, so each test needs its own environment identity.
   const environmentId = EnvironmentId.make(`usage-refresh-fixture-${fixtureEnvironmentSequence++}`);
   scope.defer(() => appAtomRegistry.set(state.presentations, new Map()));
   await setPresentations([[environmentId, presentation()]]);
@@ -164,96 +182,87 @@ async function setup() {
   return Object.assign(scope.move(), { environmentId });
 }
 
+function snapshot(row: Partial<UsageSubscriptionWindow> = {}) {
+  return {
+    mode: "quota",
+    quotaWindows: [
+      {
+        provider: "codex",
+        account: "jared",
+        machine: "pc",
+        windowId: "weekly",
+        label: "Weekly",
+        kind: "weekly",
+        status: "current",
+        readAt: "2026-09-11T12:00:00Z",
+        percentLeft: 88,
+        resetAt: "2026-09-11T14:00:00Z",
+        resetCentral: "Friday 9:00 AM CDT",
+        pace: {
+          verdict: "ahead",
+          pointsFromPace: 4,
+          hoursToReset: 2,
+          percentLeftPerHour: 44,
+          observedBurnPercentPerHour: null,
+          runsOutBeforeReset: null,
+        },
+        message: null,
+        ...row,
+      } satisfies UsageSubscriptionWindow,
+    ],
+  };
+}
+
 it.each([
   ["wide", 1440],
   ["compact", 800],
 ])(
-  "refreshes the visible limits countdown from the %s toolbar without switching tabs, even when quota is unchanged",
+  "reads the saved Limits projection from the %s toolbar and hides the balance when it goes stale",
   async (_layout, width) => {
     await using fixture = await setup();
-    const { environmentId } = fixture;
+    state.readQuota.mockReturnValue(snapshot());
     await page.viewport(width, 900);
-    await using _screen = await renderUsagePage();
-    await expect.element(resetsIn("2h 0m")).toBeVisible();
-    setNow("2026-09-11T12:30:00Z");
+    await using screen = await renderUsagePage();
 
+    await expect
+      .element(screen.getByText(/88% left · Resets Friday 9:00 AM CDT · Ahead of pace/))
+      .toBeVisible();
+    expect(state.readQuota).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId: fixture.environmentId,
+        input: expect.objectContaining({
+          mode: "quota",
+          accounts: ["jared"],
+          quotaSnapshotOnly: true,
+        }),
+      }),
+    );
+    await expect.element(screen.getByText(/60% left/)).not.toBeInTheDocument();
+
+    state.readQuota.mockReturnValue(
+      snapshot({
+        status: "stale",
+        percentLeft: null,
+        pace: null,
+        message: "stale since Friday 7:15 AM CDT",
+      }),
+    );
+    setNow("2026-09-11T12:30:00Z");
     await userEvent.click(refreshButton());
 
-    expect(state.refreshProviders).toHaveBeenCalledWith({ environmentId, input: {} });
-    await expect.element(resetsIn("1h 30m")).toBeVisible();
-    await expect.element(resetsIn("2h 0m")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("stale since Friday 7:15 AM CDT")).toBeVisible();
+    await expect.element(screen.getByText(/88% left/)).not.toBeInTheDocument();
+    expect(state.refreshProviders).not.toHaveBeenCalled();
   },
 );
 
-it("uses the current time when returning to limits from tokens", async () => {
+it("uses the same quota request when returning to Limits from Tokens", async () => {
   await using _fixture = await setup();
-  await using _screen = await renderUsagePage();
+  state.readQuota.mockReturnValue(snapshot());
+  await using screen = await renderUsagePage();
   await selectMetric("Tokens");
-  setNow("2026-09-11T13:00:00Z");
   await selectMetric("Limits");
 
-  await expect.element(resetsIn("1h 0m")).toBeVisible();
-  expect(state.refreshProviders).toHaveBeenCalledTimes(2);
-});
-
-it("refreshes once on opening Limits and suppresses rapid returns and remounts", async () => {
-  await using _fixture = await setup();
-  localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ metric: "tokens", windowDays: 30 }));
-  await using screen = await renderUsagePage({ strict: true });
+  await expect.element(screen.getByText(/88% left/)).toBeVisible();
   expect(state.refreshProviders).not.toHaveBeenCalled();
-
-  await selectMetric("Limits");
-  await vi.waitFor(() => expect(state.refreshProviders).toHaveBeenCalledTimes(1));
-  await selectMetric("Tokens");
-  await selectMetric("Limits");
-  await screen.unmount();
-  await using _remounted = await renderUsagePage({ strict: true });
-  expect(state.refreshProviders).toHaveBeenCalledTimes(1);
-
-  await selectMetric("Tokens");
-  setNow("2026-09-11T12:05:00Z");
-  await selectMetric("Limits");
-  await vi.waitFor(() => expect(state.refreshProviders).toHaveBeenCalledTimes(2));
-});
-
-it("waits for connection and refreshes new environments during a slow refresh", async () => {
-  await using fixture = await setup();
-  const { environmentId } = fixture;
-  await setPresentations([[environmentId, presentation("disconnected")]]);
-  await using _screen = await renderUsagePage();
-  expect(state.refreshProviders).not.toHaveBeenCalled();
-
-  let finishRefresh!: () => void;
-  state.refreshProviders.mockImplementationOnce(
-    () => new Promise((resolve) => (finishRefresh = () => resolve(undefined))),
-  );
-  await setPresentations([[environmentId, presentation()]]);
-  await vi.waitFor(() => expect(state.refreshProviders).toHaveBeenCalledTimes(1));
-
-  const nextId = EnvironmentId.make(`${environmentId}-next`);
-  await setPresentations([
-    [environmentId, presentation()],
-    [nextId, presentation()],
-  ]);
-  await vi.waitFor(() => expect(state.refreshProviders).toHaveBeenCalledTimes(2));
-  expect(state.refreshProviders).toHaveBeenLastCalledWith({ environmentId: nextId, input: {} });
-  await act(async () => finishRefresh());
-});
-
-it("keeps manual refresh busy until the already-running automatic check settles", async () => {
-  await using _fixture = await setup();
-  let finishRefresh!: () => void;
-  state.refreshProviders.mockImplementationOnce(
-    () => new Promise((resolve) => (finishRefresh = () => resolve(undefined))),
-  );
-  await using _screen = await renderUsagePage();
-  await vi.waitFor(() => expect(state.refreshProviders).toHaveBeenCalledTimes(1));
-
-  await userEvent.click(refreshButton());
-  await expect.element(refreshButton()).toHaveAttribute("aria-busy", "true");
-  await expect.element(refreshButton()).toBeDisabled();
-  expect(state.refreshProviders).toHaveBeenCalledTimes(1);
-
-  await act(async () => finishRefresh());
-  await expect.element(refreshButton()).toHaveAttribute("aria-busy", "false");
 });

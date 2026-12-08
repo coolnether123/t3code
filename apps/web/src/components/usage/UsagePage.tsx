@@ -527,8 +527,8 @@ export function UsagePage() {
                   <T>
                     <Var>{formatCount(merged.codexServiceTiers.userReportedRecords)}</Var> responses
                     use user-reported windows.{" "}
-                    <Var>{formatCount(merged.codexServiceTiers.unknownRecords)}</Var> responses
-                    have no speed metadata.
+                    <Var>{formatCount(merged.codexServiceTiers.unknownRecords)}</Var> responses have
+                    no speed metadata.
                   </T>
                 </p>
               </div>

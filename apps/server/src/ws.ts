@@ -287,7 +287,7 @@ import {
 } from "@t3tools/shared/usageLimits";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
-import { subscriptionQuotaWindows } from "./usage/subscriptionQuota.ts";
+import { subscriptionQuotaProjection } from "./usage/subscriptionQuota.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
 
@@ -1552,19 +1552,20 @@ export const layerWsRpc = (
       const previewAutomationBroker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
       const portDiscovery = yield* PortScanner.PortDiscovery;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
-      const canonicalQuotaWindows = Effect.fn("server.canonicalQuotaWindows")(function* (
-        report: Parameters<typeof subscriptionQuotaWindows>[0],
+      const canonicalQuota = Effect.fn("server.canonicalQuota")(function* (
+        report: Parameters<typeof subscriptionQuotaProjection>[0],
       ) {
         const providers = yield* providerRegistry.getProviders;
         const now = yield* DateTime.now;
         const env = yield* HostProcess.Environment;
         const machine = yield* HostProcess.Hostname;
-        return subscriptionQuotaWindows(
+        return subscriptionQuotaProjection(
           report,
           providers,
           env.T3CODE_USAGE_ACCOUNT?.trim() || "jared",
           machine,
           DateTime.toEpochMillis(now),
+          yield* usageLimitSources.current,
         );
       });
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -2765,61 +2766,61 @@ export const layerWsRpc = (
         [WS_METHODS.serverGetResourceTelemetryHistory]: (input) =>
           resourceTelemetry.readHistory(input),
         [WS_METHODS.serverGetUsageSummary]: Effect.fn("server.getUsageSummary")(function* (input) {
-            const summary = yield* usage.readSummary(input);
-            const quotaWindows =
-              input.quotaHistoryOnly && summary.quotaHistory !== undefined
-                ? yield* canonicalQuotaWindows({
-                    quotaHistory: summary.quotaHistory,
-                    ...(summary.providerQuotaHistories === undefined
-                      ? {}
-                      : { providerQuotaHistories: summary.providerQuotaHistories }),
-                  })
-                : undefined;
-            return {
-              ...summary,
-              ...(quotaWindows === undefined ? {} : { quotaWindows }),
-              ...(summary.providerQuotaHistories === undefined
+          const summary = yield* usage.readSummary(input);
+          const quotaWindows =
+            input.quotaHistoryOnly && summary.quotaHistory !== undefined
+              ? (yield* canonicalQuota({
+                  quotaHistory: summary.quotaHistory,
+                  ...(summary.providerQuotaHistories === undefined
+                    ? {}
+                    : { providerQuotaHistories: summary.providerQuotaHistories }),
+                })).quotaWindows
+              : undefined;
+          return {
+            ...summary,
+            ...(quotaWindows === undefined ? {} : { quotaWindows }),
+            ...(summary.providerQuotaHistories === undefined
+              ? {}
+              : {
+                  providerQuotaHistories: summary.providerQuotaHistories.filter(
+                    (history) => history.provider === "claude",
+                  ),
+                }),
+          };
+        }),
+        [WS_METHODS.serverGetUsageReport]: Effect.fn("server.getUsageReport")(function* (input) {
+          if (input.mode !== "quota") return yield* usage.readReport(input);
+          const { quotaIntervals, ...quotaInput } = input;
+          const report = yield* usage.readReport({
+            ...quotaInput,
+            refresh: false,
+            accounts: input.accounts ?? ["jared"],
+            ...(input.quotaSnapshotOnly
+              ? { limit: 512 }
+              : quotaIntervals === undefined
                 ? {}
-                : {
-                    providerQuotaHistories: summary.providerQuotaHistories.filter(
+                : { quotaIntervals }),
+          });
+          if (report.mode !== "quota") return report;
+
+          return {
+            ...report,
+            ...(input.quotaSnapshotOnly
+              ? {
+                  providerQuotaHistories: [],
+                  quotaHistory: { ...report.quotaHistory, samples: [] },
+                  costs: [],
+                }
+              : input.accounts === undefined && report.providerQuotaHistories !== undefined
+                ? {
+                    providerQuotaHistories: report.providerQuotaHistories.filter(
                       (history) => history.provider === "claude",
                     ),
-                  }),
-            };
-          }),
-        [WS_METHODS.serverGetUsageReport]: Effect.fn("server.getUsageReport")(function* (input) {
-            if (input.mode !== "quota") return yield* usage.readReport(input);
-            const { quotaIntervals, ...quotaInput } = input;
-            const report = yield* usage.readReport({
-              ...quotaInput,
-              refresh: false,
-              accounts: input.accounts ?? ["jared"],
-              ...(input.quotaSnapshotOnly
-                ? { limit: 512 }
-                : quotaIntervals === undefined
-                  ? {}
-                  : { quotaIntervals }),
-            });
-            if (report.mode !== "quota") return report;
-
-            return {
-              ...report,
-              ...(input.quotaSnapshotOnly
-                ? {
-                    providerQuotaHistories: [],
-                    quotaHistory: { ...report.quotaHistory, samples: [] },
-                    costs: [],
                   }
-                : input.accounts === undefined && report.providerQuotaHistories !== undefined
-                  ? {
-                      providerQuotaHistories: report.providerQuotaHistories.filter(
-                        (history) => history.provider === "claude",
-                      ),
-                    }
-                  : {}),
-              quotaWindows: yield* canonicalQuotaWindows(report),
-            };
-          }),
+                : {}),
+            ...(yield* canonicalQuota(report)),
+          };
+        }),
         [WS_METHODS.serverGetResetCheck]: () => resetCheck.read,
         [WS_METHODS.serverStartResetCheck]: () => resetCheck.start,
         [WS_METHODS.serverCancelResetCheck]: () => resetCheck.cancel,

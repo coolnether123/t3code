@@ -610,11 +610,14 @@ describe("UsageService", () => {
           ["session-1", "jared", "test-host"],
         ],
       );
-      assert.deepStrictEqual(allRuns.dailyRuns.map(({ runId, account }) => [runId, account]).sort(), [
-        ["codex-worker-session", "christine"],
-        ["elora-session", "christine"],
-        ["session-1", "jared"],
-      ]);
+      assert.deepStrictEqual(
+        allRuns.dailyRuns.map(({ runId, account }) => [runId, account]).sort(),
+        [
+          ["codex-worker-session", "christine"],
+          ["elora-session", "christine"],
+          ["session-1", "jared"],
+        ],
+      );
       assert.strictEqual(
         overview.totals.records,
         models.rows.reduce((n, row) => n + row.records, 0),

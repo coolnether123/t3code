@@ -3409,7 +3409,6 @@
     },
     " を押すと退避できます。"
   ],
-  "cde2a4fd18e27557": "{count, plural, other {{count} 個のアカウント}}",
   "d6ada5ec242e37ff": "使用量の上限",
   "faeebf9714efe741": "使用量の上限を閉じる",
   "3bd78e8fcb75cb71": "{model} を使用中",
@@ -4026,7 +4025,6 @@
   ],
   "a3d040c4ef4fc6e9": "ペースより速い",
   "b16fdf56b16d99c9": "ペースどおり",
-  "90f977e97ae8b6c6": "ペースより遅い",
   "b560c47847c88b2e": "上限",
   "42a02a4b27828027": "利用不可",
   "16fb3b76d0abbb2e": "コンテキストウィンドウ",
@@ -4037,8 +4035,6 @@
   "4214d97447ddd9e9": "コンテキスト: {usedTokens} トークン使用",
   "66be4fb43249bbd2": "{used} / {max} トークン",
   "ee3ae58c8b38a425": "残り {left}%",
-  "ebb26f93fb83a71b": "{label}: 残り {left}%",
-  "728c6cc1431e76c8": "{duration} 後にリセット · {time}",
   "e16b0b9b490c8bc7": "{label}: {value}",
   "ba67d0a9ff5dabf0": "管理者へのリクエストをコピーする際にクリップボード API を利用できませんでした。",
   "aef4bec20e799aab": "管理者へのリクエストをクリップボードにコピーできませんでした。",
@@ -11740,44 +11736,14 @@
   "c6cf1b06e0433ca3": "セットアップの進行状況",
   "e0167c02ca493094": "{step}、ステップ {number}、{summary}",
   "6389dee75a7cb536": "{step}、ステップ {number}",
-  "5434b97f68b55d8f": "ペース超過: 期間の経過より速く消費しています",
-  "4e518c48e00f45a9": "期間に対して適正なペース",
-  "53e1b6487b5ddd6a": "ペース以下: 期間の残りに余裕があります",
   "0fd14331cbecbfc6": "リセットを適用しました。期間がクリアされました。",
   "1a92fa2f744401bc": "現在リセットするものはありません。",
   "fff9b7f838279ee3": "リセットクレジットが残っていません。",
   "cea3cf346788481d": "そのクレジットはすでに使用済みです。",
   "6ea901338c803e3e": "リセットクレジットを使用できませんでした。",
-  "ad0e59acc4b087f5": "{label}: 残り {remaining}%、{resetsIn}",
-  "3d55c97a8189568e": "{label}: 残り {remaining}%",
-  "d6961d3b4c9657da": "{label}: 残り {remaining}%、期間の残り {timeLeft}%、{resetsIn}",
-  "ade1cf4e2c1ff4b4": "{label}: 残り {remaining}%、期間の残り {timeLeft}%",
-  "f6116fcec2d2ea7f": "残り {remaining}% · 期間の残り {timeLeft}%",
-  "07f5912af296f9ea": "残り {remaining}%",
-  "a01c358de99da345": "{resetsAt} にリセット · {resetsIn}",
-  "93b30237a69f3fc4": "{resetsAt} にリセット",
   "69b2a63d2321a66c": "使用中…",
-  "59e6cdf357f52c19": "線は均等に消費した場合の位置です。",
   "82f94ffdb2c10992": "リセットクレジットを使用しますか？",
   "2ddc8e12899a5f25": "クレジットを使用",
-  "7205c8b341454591": "アカウント {initials}",
-  "67ca0906f5c6c1ca": "プラン",
-  "69246abb2f659af2": "経由",
-  "96ac6f028d358793": "残り",
-  "0d2c1db7fa27153e": "リセット",
-  "e164fc7ee32dd6a4": "均等なペース",
-  "f017b7b86d1968e8": "現時点で残り {timeLeft}%",
-  "07fdf12ac5b965fa": "回復量",
-  "0bd938825ffcf992": "プールの +{percent}%",
-  "09c0e00d7fb55402": "リセットクレジットを使用しています…",
-  "4df3ff1be768a7ab": "{name}: 残り {remaining}%",
-  "1b16346722b65812": "期間の残り {timeLeft}%",
-  "7aaaff1c6484f25c": "セグメント",
-  "8bcab2ef61de6518": "上限 $0",
-  "a16b48709357a5a7": "使用量を管理",
-  "a00e74aaa421c524": "残り",
-  "8bd6f07136317c8f": "選択した環境には、サブスクリプションの上限を報告するプロバイダーがありません。",
-  "87f5d0c61b335f38": "接続したアカウントで ChatGPT の使用量を表示します。",
   "5b4c71b36b979e80": "コスト",
   "fce17caaa0d1a45b": "価格不明",
   "8f01f72ab87d0628": "トークン",
@@ -12053,5 +12019,81 @@
   "27d76249d09eb69f": "レビューガイドの準備ができました",
   "faa3bb26abb39c93": "レビューガイドの作成に失敗しました",
   "b7df38b7d8792d78": "ガイドを開く",
-  "9e91e9a77b664e4e": "レビューガイドを開始できませんでした"
+  "9e91e9a77b664e4e": "レビューガイドを開始できませんでした",
+  "b5d56564344bb790": "Chart this limit",
+  "3681f440585a0c65": "Copy remaining and reset",
+  "8230823356a24b7d": "Show {provider} only",
+  "0b6f33f42b230d90": "Copied limit",
+  "5cc23cac4b437f99": "Could not copy the limit",
+  "a18645b363f90d43": "Subscription limits",
+  "df130193fd8be551": "{percent}% left",
+  "2f9113c5e0692654": "{points} pts {verdict}",
+  "c29a3a293c3f98c3": "Resets in {duration}",
+  "18dd80fc6990b191": "Stale since {time}",
+  "499a49011803d5d9": "Waiting for the first reading.",
+  "3ff81a3f874ebb4b": "left",
+  "14bdcdc835fdcba4": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " pts ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "1bb41442855f458d": "Not recorded",
+  "30b849478842938c": "ペースより遅れています",
+  "6dbad863c08b55e9": "{points} ポイント",
+  "66d25fd0b7f08112": "残りは1時間あたり {rate}%",
+  "5074e3d920e7069c": "Weekly",
+  "edb043f37af2ed9a": "This computer's server does not report quota history.",
+  "ffc96b5ea217a3a5": "Update this computer's T3 server to record Claude limits.",
+  "ce0b2dfd2530e7db": "Codex Fast Mode accounting",
+  "8c546aba5b424328": "Limits & resets",
+  "70d91358ed51a1d8": "Codex Fast Mode",
+  "e621a87a164a6c36": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " across",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " responses."
+  ],
+  "c0a6db259a81486d": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " responses use user-reported windows.",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " responses have no speed metadata."
+  ],
+  "19b31b404f653c4d": [
+    "Saved Codex reset value: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " across closed windows in this range. The transcript total below is still counting."
+  ],
+  "a6152fa71c9303cb": "120 days",
+  "6f8d4d7274376cf6": "1 year"
 }

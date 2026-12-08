@@ -3413,7 +3413,6 @@
     },
     " avec un prompt dans la zone de saisie pour le mettre de côté."
   ],
-  "cde2a4fd18e27557": "{count, plural, one {{count} compte} other {{count} comptes}}",
   "d6ada5ec242e37ff": "Limites d’utilisation",
   "faeebf9714efe741": "Masquer les limites d’utilisation",
   "3bd78e8fcb75cb71": "Utilisation de {model}",
@@ -4036,7 +4035,6 @@
   ],
   "a3d040c4ef4fc6e9": "En avance sur le rythme",
   "b16fdf56b16d99c9": "Dans le rythme",
-  "90f977e97ae8b6c6": "En dessous du rythme",
   "b560c47847c88b2e": "Limites",
   "42a02a4b27828027": "Indisponible",
   "16fb3b76d0abbb2e": "Fenêtre de contexte",
@@ -4047,8 +4045,6 @@
   "4214d97447ddd9e9": "Contexte : {usedTokens} tokens utilisés",
   "66be4fb43249bbd2": "{used} tokens sur {max}",
   "ee3ae58c8b38a425": "{left} % restant",
-  "ebb26f93fb83a71b": "{label} : {left} % restant",
-  "728c6cc1431e76c8": "Réinitialisation dans {duration} · {time}",
   "e16b0b9b490c8bc7": "{label} : {value}",
   "ba67d0a9ff5dabf0": "L’API Presse-papiers n’est pas disponible pour copier la demande à l’administrateur.",
   "aef4bec20e799aab": "Impossible de copier la demande à l’administrateur dans le presse-papiers.",
@@ -11790,44 +11786,14 @@
   "c6cf1b06e0433ca3": "Progression de la configuration",
   "e0167c02ca493094": "{step}, étape {number}, {summary}",
   "6389dee75a7cb536": "{step}, étape {number}",
-  "5434b97f68b55d8f": "En avance : consommation plus rapide que l’écoulement de la fenêtre",
-  "4e518c48e00f45a9": "Au rythme de la fenêtre",
-  "53e1b6487b5ddd6a": "En dessous du rythme : de la marge pour le reste de la fenêtre",
   "0fd14331cbecbfc6": "Réinitialisation appliquée. Vos fenêtres ont été remises à zéro.",
   "1a92fa2f744401bc": "Rien à réinitialiser pour le moment.",
   "fff9b7f838279ee3": "Plus aucun crédit de réinitialisation.",
   "cea3cf346788481d": "Ce crédit a déjà été utilisé.",
   "6ea901338c803e3e": "Impossible d’utiliser le crédit de réinitialisation.",
-  "ad0e59acc4b087f5": "{label} : {remaining} % restant, {resetsIn}",
-  "3d55c97a8189568e": "{label} : {remaining} % restant",
-  "d6961d3b4c9657da": "{label} : {remaining} % restant, {timeLeft} % de la fenêtre restant, {resetsIn}",
-  "ade1cf4e2c1ff4b4": "{label} : {remaining} % restant, {timeLeft} % de la fenêtre restant",
-  "f6116fcec2d2ea7f": "{remaining} % restant · {timeLeft} % de la fenêtre restant",
-  "07f5912af296f9ea": "{remaining} % restant",
-  "a01c358de99da345": "Réinitialisation {resetsAt} · {resetsIn}",
-  "93b30237a69f3fc4": "Réinitialisation {resetsAt}",
   "69b2a63d2321a66c": "Utilisation…",
-  "59e6cdf357f52c19": "La ligne indique où en serait une consommation régulière.",
   "82f94ffdb2c10992": "Utiliser un crédit de réinitialisation ?",
   "2ddc8e12899a5f25": "Utiliser le crédit",
-  "7205c8b341454591": "Compte {initials}",
-  "67ca0906f5c6c1ca": "Forfait",
-  "69246abb2f659af2": "Via",
-  "96ac6f028d358793": "Restant",
-  "0d2c1db7fa27153e": "Réinitialisation",
-  "e164fc7ee32dd6a4": "Rythme régulier",
-  "f017b7b86d1968e8": "{timeLeft} % restant à ce stade",
-  "07fdf12ac5b965fa": "Restaure",
-  "0bd938825ffcf992": "+{percent} % du quota",
-  "09c0e00d7fb55402": "Utilisation du crédit de réinitialisation…",
-  "4df3ff1be768a7ab": "{name} : {remaining} % restant",
-  "1b16346722b65812": "{timeLeft} % de la fenêtre restant",
-  "7aaaff1c6484f25c": "Segment",
-  "8bcab2ef61de6518": "Plafond de 0 $",
-  "a16b48709357a5a7": "Gérer l’utilisation",
-  "a00e74aaa421c524": "restant",
-  "8bd6f07136317c8f": "Aucun fournisseur des environnements sélectionnés ne signale de limites d’abonnement.",
-  "87f5d0c61b335f38": "Consultez l’utilisation dans ChatGPT avec votre compte connecté.",
   "5b4c71b36b979e80": "Coût",
   "fce17caaa0d1a45b": "Sans prix",
   "8f01f72ab87d0628": "Tokens",
@@ -12105,5 +12071,81 @@
   "27d76249d09eb69f": "Guide de revue prêt",
   "faa3bb26abb39c93": "Échec du guide de revue",
   "b7df38b7d8792d78": "Ouvrir le guide",
-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
+  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
+  "b5d56564344bb790": "Chart this limit",
+  "3681f440585a0c65": "Copy remaining and reset",
+  "8230823356a24b7d": "Show {provider} only",
+  "0b6f33f42b230d90": "Copied limit",
+  "5cc23cac4b437f99": "Could not copy the limit",
+  "a18645b363f90d43": "Subscription limits",
+  "df130193fd8be551": "{percent}% left",
+  "2f9113c5e0692654": "{points} pts {verdict}",
+  "c29a3a293c3f98c3": "Resets in {duration}",
+  "18dd80fc6990b191": "Stale since {time}",
+  "499a49011803d5d9": "Waiting for the first reading.",
+  "3ff81a3f874ebb4b": "left",
+  "14bdcdc835fdcba4": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " pts ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "1bb41442855f458d": "Not recorded",
+  "30b849478842938c": "En retard sur le rythme",
+  "6dbad863c08b55e9": "{points} points",
+  "66d25fd0b7f08112": "{rate} % restants par heure",
+  "5074e3d920e7069c": "Weekly",
+  "edb043f37af2ed9a": "This computer's server does not report quota history.",
+  "ffc96b5ea217a3a5": "Update this computer's T3 server to record Claude limits.",
+  "ce0b2dfd2530e7db": "Codex Fast Mode accounting",
+  "8c546aba5b424328": "Limits & resets",
+  "70d91358ed51a1d8": "Codex Fast Mode",
+  "e621a87a164a6c36": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " across",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " responses."
+  ],
+  "c0a6db259a81486d": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " responses use user-reported windows.",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " responses have no speed metadata."
+  ],
+  "19b31b404f653c4d": [
+    "Saved Codex reset value: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " across closed windows in this range. The transcript total below is still counting."
+  ],
+  "a6152fa71c9303cb": "120 days",
+  "6f8d4d7274376cf6": "1 year"
 }

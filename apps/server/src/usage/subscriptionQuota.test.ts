@@ -1,13 +1,43 @@
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
-import type { UsageReportQuota } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  UsageLimitSourceId,
+  type ServerProvider,
+  type UsageReportQuota,
+  type UsageLimitSourceSnapshots,
+} from "@t3tools/contracts";
 
 import { decodeClaudeQuotaHistory, claudeQuotaHistories } from "./claudeQuotaHistory.ts";
-import { subscriptionQuotaWindows } from "./subscriptionQuota.ts";
+import { subscriptionQuotaProjection } from "./subscriptionQuota.ts";
 
 const now = Date.parse("2026-12-07T20:00:00Z");
 const observedAt = now - 5 * 60_000;
 const reset = Date.parse("2026-12-10T08:00:00Z");
+const checkedAt = "2026-12-07T19:55:00.000Z";
+const resetsAt = "2026-12-10T08:00:00.000Z";
+
+function cursor(id: string, email: string, usedPercent: number): ServerProvider {
+  return {
+    instanceId: ProviderInstanceId.make(id),
+    driver: ProviderDriverKind.make("cursor"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated", email },
+    checkedAt,
+    models: [],
+    slashCommands: [],
+    skills: [],
+    usageLimits: {
+      checkedAt,
+      windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent, resetsAt }],
+    },
+  };
+}
+
 const history = claudeQuotaHistories(
   decodeClaudeQuotaHistory({
     version: 1,
@@ -30,7 +60,7 @@ function quota(
 
 describe("subscription quota", () => {
   it("uses saved Claude percent left with a Central reset and defaults to Jared", () => {
-    const rows = subscriptionQuotaWindows(
+    const { quotaWindows: rows } = subscriptionQuotaProjection(
       quota([
         { ...history, account: "jared", machine: "pc" },
         { ...history, account: "christine", machine: "elora" },
@@ -52,9 +82,103 @@ describe("subscription quota", () => {
     });
   });
 
+  it("projects other providers per login and takes reset actions from the matching hub", () => {
+    const work = cursor("cursor", "work@example.com", 12);
+    const duplicate = { ...work, instanceId: ProviderInstanceId.make("cursor-work") };
+    const personal = cursor("cursor-personal", "personal@example.com", 47);
+    const sourceId = UsageLimitSourceId.make("hub");
+    const sources: UsageLimitSourceSnapshots = [
+      {
+        id: sourceId,
+        kind: "cliproxy",
+        label: "Hub",
+        checkedAt,
+        accounts: [
+          {
+            id: "work",
+            driver: work.driver,
+            email: "work@example.com",
+            usageLimits: {
+              checkedAt,
+              windows: work.usageLimits?.windows ?? [],
+              resetCredits: { availableCount: 1, nextCreditId: "weekly-credit" },
+            },
+          },
+        ],
+      },
+    ];
+    const providers = [work, duplicate, personal];
+    const result = subscriptionQuotaProjection(quota([]), providers, "jared", "pc", now, sources);
+    const subscriptions = result.quotaSubscriptions;
+    expect(subscriptions).toHaveLength(2);
+    const selected = subscriptions.find(({ instanceIds }) => instanceIds.includes(work.instanceId));
+    expect(selected).toMatchObject({
+      readAt: checkedAt,
+      account: "jared",
+      machine: "pc",
+      instanceIds: [work.instanceId, duplicate.instanceId],
+      resetCredit: {
+        input: { sourceId, accountId: "work", creditId: "weekly-credit" },
+        credits: { availableCount: 1 },
+      },
+    });
+    const rows = result.quotaWindows.filter(({ provider }) => provider === "cursor");
+    expect(rows).toMatchObject([
+      {
+        subscriptionId: selected?.id,
+        percentLeft: 88,
+        resetAt: resetsAt,
+        pace: { verdict: "ahead" },
+      },
+      { percentLeft: 53, resetAt: resetsAt, pace: { verdict: "ahead" } },
+    ]);
+    expect(rows[0]).not.toHaveProperty("usedPercent");
+    expect(rows[0]?.subscriptionId).not.toBe(rows[1]?.subscriptionId);
+
+    const expired = subscriptionQuotaProjection(
+      quota([]),
+      providers,
+      "jared",
+      "pc",
+      now + 16 * 60_000,
+      sources,
+    );
+    expect(expired.quotaWindows.filter(({ provider }) => provider === "cursor")).toMatchObject([
+      {
+        status: "stale",
+        percentLeft: null,
+        pace: null,
+        message: expect.stringContaining("stale since"),
+      },
+      {
+        status: "stale",
+        percentLeft: null,
+        pace: null,
+        message: expect.stringContaining("stale since"),
+      },
+    ]);
+    expect(expired.quotaSubscriptions.every(({ resetCredit }) => resetCredit === undefined)).toBe(
+      true,
+    );
+    const excluded = subscriptionQuotaProjection(
+      quota([]),
+      providers,
+      "christine",
+      "pc",
+      now,
+      sources,
+    );
+    expect(excluded.quotaSubscriptions).toEqual([]);
+    expect(excluded.quotaWindows.map(({ account }) => account)).toEqual([
+      "jared",
+      "jared",
+      "jared",
+    ]);
+  });
+
   it("expires the old balance at reset and compares burn only inside the new cycle", () => {
     const report = quota([{ ...history, account: "jared" }]);
-    const old = subscriptionQuotaWindows(report, [], "jared", "pc", reset).find(
+    const old = subscriptionQuotaProjection(report, [], "jared", "pc", reset).quotaWindows.find(
       ({ provider }) => provider === "claude",
     );
     expect(old).toMatchObject({
@@ -70,9 +194,13 @@ describe("subscription quota", () => {
     const newReport = quota([
       { ...history, account: "jared", samples: [...history.samples, next] },
     ]);
-    const row = subscriptionQuotaWindows(newReport, [], "jared", "pc", reset + 60_000).find(
-      ({ provider }) => provider === "claude",
-    );
+    const row = subscriptionQuotaProjection(
+      newReport,
+      [],
+      "jared",
+      "pc",
+      reset + 60_000,
+    ).quotaWindows.find(({ provider }) => provider === "claude");
     expect(row).toMatchObject({
       status: "current",
       percentLeft: 99,

@@ -1,35 +1,25 @@
 import {
   AuthProvidersManageScope,
   type EnvironmentId,
+  type ProviderConsumeResetCreditInput,
   type ProviderConsumeResetCreditOutcome,
-  ProviderConsumeResetCreditInput,
-  ServerProvider,
-  ServerProviderResetCredits,
-  ServerProviderUsageWindow,
-  UsageDay,
-  UsageProviderKind,
+  type ServerProviderResetCredits,
+  type UsageProviderKind,
+  type UsageReportQuota,
+  type UsageSubscriptionWindow,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import {
-  type LimitPace,
-  paceOf,
-  paceRemainingPercent,
-  remainingPercent,
-  type ResetCreditChoice,
-} from "@t3tools/shared/usageLimits";
-import { GaugeIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react";
-import { msg, T, useGT, useMessages } from "gt-react";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ResetCreditChoice } from "@t3tools/shared/usageLimits";
+import { resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
+import { msg, T, useGT, useLocale, useMessages } from "gt-react";
+import { useState } from "react";
 
-import { usePrimarySettings } from "../../hooks/useSettings";
-import { observeResize } from "../../lib/observeResize";
+import { ensureLocalApi } from "../../localApi";
 import { environmentPresentations } from "../../state/presentation";
-import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
-import { useEnvironmentQuery } from "../../state/query";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -40,229 +30,7 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { UsageLimitsPooled } from "./UsageLimitsPooled";
-import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
-import { PROVIDER_PRESENTATION } from "./usageProviders";
-
-const PACE: Record<LimitPace, { readonly label: string; readonly icon: typeof GaugeIcon }> = {
-  ahead: {
-    label: msg("Ahead of pace: spending faster than the window elapses"),
-    icon: TrendingUpIcon,
-  },
-  on: { label: msg("On pace with the window"), icon: GaugeIcon },
-  under: {
-    label: msg("Under pace: headroom left for the rest of the window"),
-    icon: TrendingDownIcon,
-  },
-};
-
-export function barColor(driver: ServerProvider["driver"]): string {
-  const presentation = Object.values(PROVIDER_PRESENTATION).find(
-    (entry) => entry.driverKind === driver,
-  );
-  return presentation?.color ?? "var(--foreground)";
-}
-
-export function PaceIcon({ pace }: { readonly pace: LimitPace }) {
-  const Icon = PACE[pace].icon;
-  const m = useMessages();
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={m(PACE[pace].label)}
-            className="inline-flex text-muted-foreground"
-          />
-        }
-      >
-        <Icon className="size-3.5" aria-hidden />
-      </TooltipTrigger>
-      <TooltipPopup side="top">{m(PACE[pace].label)}</TooltipPopup>
-    </Tooltip>
-  );
-}
-
-// The tick sits in a transparent gap cut from the bar, clamped so it stays inside at 0% and 100%.
-// The gap is a clip-path slot rather than a mask: a mask composites its layer and re-antialiases
-// the bar's rounded ends, and the polygon reaches 1px past the box so only the slot edges clip.
-function paceMarkStyles(timeLeft: number | null) {
-  if (timeLeft === null) return null;
-  const at = `clamp(3px, ${timeLeft}%, calc(100% - 3px))`;
-  const [left, right] = [`calc(${at} - 3px)`, `calc(${at} + 3px)`];
-  const [near, far] = ["-1px", "calc(100% + 1px)"];
-  return {
-    tick: { left: at },
-    gap: {
-      clipPath: `polygon(${near} ${near}, ${left} ${near}, ${left} ${far}, ${right} ${far}, ${right} ${near}, ${far} ${near}, ${far} ${far}, ${near} ${far})`,
-    },
-    // For a track painted on an element that also draws focus rings, which a clip would cut.
-    gappedTrack: {
-      backgroundColor: "transparent",
-      backgroundImage: `linear-gradient(to right, var(--color-muted) ${left}, transparent ${left}, transparent ${right}, var(--color-muted) ${right})`,
-    },
-  };
-}
-
-/**
- * Pace mark styles for the bar given the returned ref. Below 6px there is no room for the gap
- * and tick, so the bar draws neither, as the mobile bars do.
- */
-export function usePaceMark(timeLeft: number | null) {
-  const [bar, setBar] = useState<HTMLElement | null>(null);
-  const [roomy, setRoomy] = useState(false);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the bar DOM width before paint and remeasures through a ResizeObserver
-  useLayoutEffect(() => {
-    if (!bar) return;
-    const measure = () => setRoomy(bar.getBoundingClientRect().width >= 6);
-    measure();
-    return observeResize(bar, measure);
-  }, [bar]);
-  return [setBar, roomy ? paceMarkStyles(timeLeft) : null] as const;
-}
-
-function WindowBar({
-  color,
-  window,
-  now,
-}: {
-  readonly color: string;
-  readonly window: ServerProviderUsageWindow;
-  readonly now: number;
-}) {
-  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
-  const gt = useGT();
-  const m = useMessages();
-  const remaining = remainingPercent(window);
-  const timeLeft = paceRemainingPercent(window, now);
-  const [barRef, paceMark] = usePaceMark(timeLeft);
-  const resetsIn = formatResetsIn(window, now, m);
-  const resetsAt = window.resetsAt
-    ? formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m)
-    : null;
-  const label = window.label;
-  const summary =
-    timeLeft === null
-      ? resetsIn
-        ? gt("{label}: {remaining}% left, {resetsIn}", { label, remaining, resetsIn })
-        : gt("{label}: {remaining}% left", { label, remaining })
-      : resetsIn
-        ? gt("{label}: {remaining}% left, {timeLeft}% of the window left, {resetsIn}", {
-            label,
-            remaining,
-            timeLeft,
-            resetsIn,
-          })
-        : gt("{label}: {remaining}% left, {timeLeft}% of the window left", {
-            label,
-            remaining,
-            timeLeft,
-          });
-
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <div
-            ref={barRef}
-            role="img"
-            aria-label={summary}
-            tabIndex={0}
-            className="relative h-6 cursor-default rounded-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-          />
-        }
-      >
-        {/* Clip both layers so the gap exposes even a translucent composer surface. */}
-        <div className="absolute inset-0" style={paceMark?.gap}>
-          <div className="absolute inset-x-0 inset-y-1.5 rounded-full bg-muted" />
-          {remaining > 0 ? (
-            <div
-              className="absolute inset-y-1.5 left-0 rounded-full"
-              style={{ width: `${remaining}%`, backgroundColor: color }}
-            />
-          ) : null}
-        </div>
-        {paceMark ? (
-          <span
-            aria-hidden
-            className="absolute inset-y-1 w-0.5 -translate-x-1/2 rounded-full bg-foreground"
-            style={paceMark.tick}
-          />
-        ) : null}
-      </TooltipTrigger>
-      <TooltipPopup side="top">
-        <div className="flex flex-col gap-0.5">
-          <span className="text-foreground">
-            {timeLeft !== null
-              ? gt("{remaining}% left · {timeLeft}% of the window left", { remaining, timeLeft })
-              : gt("{remaining}% left", { remaining })}
-          </span>
-          {timeLeft !== null ? (
-            <span className="text-muted-foreground">
-              <T>The line is where even spending would be.</T>
-            </span>
-          ) : null}
-          {resetsAt ? (
-            <span className="text-muted-foreground">
-              {resetsIn
-                ? gt("Resets {resetsAt} · {resetsIn}", { resetsAt, resetsIn })
-                : gt("Resets {resetsAt}", { resetsAt })}
-            </span>
-          ) : null}
-        </div>
-      </TooltipPopup>
-    </Tooltip>
-  );
-}
-
-export function LimitWindows({
-  driver,
-  accentColor,
-  windows,
-  now,
-  compact = false,
-}: {
-  readonly driver: ServerProvider["driver"];
-  readonly accentColor?: string | undefined;
-  readonly windows: ReadonlyArray<ServerProviderUsageWindow>;
-  readonly now: number;
-  readonly compact?: boolean;
-}) {
-  const color = normalizeProviderAccentColor(accentColor) ?? barColor(driver);
-  const gt = useGT();
-  const m = useMessages();
-  return (
-    <div
-      className={
-        compact
-          ? "grid grid-cols-[minmax(0,9rem)_minmax(3rem,1fr)_auto] gap-x-3 gap-y-0.5"
-          : "grid grid-cols-[11rem_minmax(0,1fr)_7rem] gap-x-4 gap-y-1"
-      }
-    >
-      {windows.map((window) => {
-        const pace = paceOf(window, now);
-        const resetsIn = formatResetsIn(window, now, m);
-        return (
-          <Fragment key={window.id}>
-            <span className="flex min-w-0 items-center gap-2 text-xs">
-              <span className="truncate text-muted-foreground">{window.label}</span>
-              <span className="ms-auto shrink-0 font-medium text-foreground tabular-nums">
-                {gt("{remaining}% left", { remaining: remainingPercent(window) })}
-              </span>
-            </span>
-            <WindowBar color={color} window={window} now={now} />
-            <span className="flex items-center gap-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-              {pace ? <PaceIcon pace={pace} /> : null}
-              <span className="ms-auto shrink-0">{resetsIn ?? ""}</span>
-            </span>
-          </Fragment>
-        );
-      })}
-    </div>
-  );
-}
+import { useSubscriptionQuota } from "./useSubscriptionQuota";
 
 const OUTCOME_TEXT: Record<ProviderConsumeResetCreditOutcome, string> = {
   reset: msg("Reset applied. Your windows have cleared."),
@@ -271,7 +39,7 @@ const OUTCOME_TEXT: Record<ProviderConsumeResetCreditOutcome, string> = {
   alreadyRedeemed: msg("That credit was already redeemed."),
 };
 
-export function useResetCredit(environmentId: EnvironmentId) {
+function useResetCredit(environmentId: EnvironmentId, onRedeemed: () => void) {
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const consume = useAtomCommand(serverEnvironment.consumeResetCredit, { reportFailure: false });
   const m = useMessages();
@@ -289,6 +57,7 @@ export function useResetCredit(environmentId: EnvironmentId) {
     const result = await consume({ environmentId, input: choice.input });
     setBusy(false);
     if (result._tag === "Success") {
+      onRedeemed();
       setStatus(result.value.warning ?? m(OUTCOME_TEXT[result.value.outcome]));
       return;
     }
@@ -310,7 +79,7 @@ export function useResetCredit(environmentId: EnvironmentId) {
 
 /** Require confirmation because redemption spends credits. Mount outside popovers, which stack above
  * dialogs and unmount on close. */
-export function ResetCreditDialog({
+function ResetCreditDialog({
   open,
   onOpenChange,
   choice,
@@ -345,19 +114,21 @@ export function ResetCreditDialog({
   );
 }
 
-export function ResetCredits({
+function ResetCredits({
   environmentId,
   input,
   credits,
   now,
+  onRedeemed,
 }: {
   readonly environmentId: EnvironmentId;
   readonly input: ProviderConsumeResetCreditInput;
   readonly credits: ServerProviderResetCredits;
   readonly now: number;
+  readonly onRedeemed: () => void;
 }) {
   const { canManageProviders, choice, confirming, setConfirming, confirm, busy, status, redeem } =
-    useResetCredit(environmentId);
+    useResetCredit(environmentId, onRedeemed);
   const gt = useGT();
   const m = useMessages();
   if (credits.availableCount === 0 && status === null) return null;
@@ -390,7 +161,142 @@ export function ResetCredits({
   );
 }
 
-/** Advance now only on explicit refresh to avoid page repaints from ticking. */
+export function SubscriptionWindowStatus({ row }: { readonly row: UsageSubscriptionWindow }) {
+  const gt = useGT();
+  const locale = useLocale();
+  if (row.status !== "current" || row.percentLeft === null) {
+    return row.message ?? gt("Unavailable");
+  }
+  const format = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 1 });
+  const verdict = row.pace?.verdict;
+  const points = row.pace?.pointsFromPace;
+  return [
+    gt("{left}% left", { left: format(row.percentLeft) }),
+    row.resetCentral && gt("Resets {time}", { time: row.resetCentral }),
+    verdict === "ahead"
+      ? gt("Ahead of pace")
+      : verdict === "behind"
+        ? gt("Behind pace")
+        : verdict === "on pace"
+          ? gt("On pace")
+          : null,
+    points == null ? null : gt("{points} points", { points: format(Math.abs(points)) }),
+    row.pace && gt("{rate}% left per hour", { rate: format(row.pace.percentLeftPerHour) }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function SubscriptionQuotaList({
+  quota,
+  driver,
+  environmentId,
+  onRedeemed,
+  hiddenProviders = NO_HIDDEN_PROVIDERS,
+}: {
+  readonly quota: UsageReportQuota;
+  readonly driver?: string;
+  readonly environmentId: EnvironmentId;
+  readonly onRedeemed: () => void;
+  readonly hiddenProviders?: ReadonlySet<UsageProviderKind>;
+}) {
+  const gt = useGT();
+  const subscriptions = quota.quotaSubscriptions ?? [];
+  const windows = (quota.quotaWindows ?? []).filter((row) => {
+    const subscription = subscriptions.find(({ id }) => id === row.subscriptionId);
+    return (
+      (driver === undefined ||
+        driver === row.provider ||
+        driver === subscription?.driver ||
+        (driver === "antigravity" && row.provider === "gemini")) &&
+      ![...hiddenProviders].some(
+        (hidden) =>
+          hidden === row.provider || (hidden === "antigravity" && row.provider === "gemini"),
+      )
+    );
+  });
+  const shownSubscriptions = subscriptions.filter(
+    (subscription) =>
+      (driver === undefined || subscription.driver === driver) &&
+      ![...hiddenProviders].some((hidden) => hidden === subscription.driver),
+  );
+  return (
+    <div className="space-y-2 text-xs">
+      {windows.length === 0 && shownSubscriptions.length === 0 ? (
+        <p className="text-muted-foreground">{gt("Unavailable")}</p>
+      ) : null}
+      {windows
+        .filter((row) => !shownSubscriptions.some(({ id }) => id === row.subscriptionId))
+        .map((row) => (
+          <div
+            key={JSON.stringify([
+              row.provider,
+              row.account,
+              row.machine,
+              row.subscriptionId,
+              row.windowId,
+            ])}
+          >
+            <p className="font-medium capitalize">
+              {row.provider} · {row.label}
+            </p>
+            <p className="text-muted-foreground">
+              <SubscriptionWindowStatus row={row} />
+            </p>
+          </div>
+        ))}
+      {shownSubscriptions.map((subscription) => {
+        const rows = windows.filter(({ subscriptionId }) => subscriptionId === subscription.id);
+        const manageUrl = subscription.manageUrl;
+        return (
+          <div key={subscription.id} className="space-y-1">
+            <p className="font-medium capitalize">
+              {subscription.label.includes("@") ? (
+                <RedactedSensitiveText
+                  value={subscription.label}
+                  ariaLabel={gt("Toggle account label visibility")}
+                  revealTooltip={gt("Click to reveal account")}
+                  hideTooltip={gt("Click to hide account")}
+                />
+              ) : (
+                subscription.label
+              )}
+            </p>
+            {rows.map((row) => (
+              <div
+                key={JSON.stringify([row.provider, row.windowId])}
+                className="text-muted-foreground"
+              >
+                {row.label} · <SubscriptionWindowStatus row={row} />
+              </div>
+            ))}
+            {rows.length === 0 && subscription.message ? (
+              <p className="text-muted-foreground">{subscription.message}</p>
+            ) : null}
+            {manageUrl ? (
+              <Button
+                size="sm"
+                variant="link"
+                onClick={() => void ensureLocalApi().shell.openExternal(manageUrl)}
+              >
+                <T>Manage usage</T>
+              </Button>
+            ) : null}
+            {subscription.resetCredit ? (
+              <ResetCredits
+                environmentId={environmentId}
+                {...subscription.resetCredit}
+                now={Date.parse(quota.readAt)}
+                onRedeemed={onRedeemed}
+              />
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 const NO_HIDDEN_PROVIDERS: ReadonlySet<UsageProviderKind> = new Set();
 
 export function UsageLimitsSection({
@@ -402,158 +308,55 @@ export function UsageLimitsSection({
   readonly hiddenProviders?: ReadonlySet<UsageProviderKind>;
   readonly now: number;
 }) {
-  const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
-  const hiddenDrivers = new Set<ServerProvider["driver"]>(
-    [...hiddenProviders].map((provider) => PROVIDER_PRESENTATION[provider].driverKind),
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const selected = [...presentations].filter(
+    ([id]) => selectedEnvironmentIds === null || selectedEnvironmentIds.has(id),
   );
-  const isVisible = (driver: ServerProvider["driver"]) => !hiddenDrivers.has(driver);
-  const selected = new Map(
-    [...presentations].flatMap(([id, presentation]) => {
-      if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(id)) return [];
-      const config = presentation.serverConfig;
-      if (hiddenDrivers.size === 0 || config === null) return [[id, presentation] as const];
-      return [
-        [
-          id,
-          {
-            ...presentation,
-            serverConfig: {
-              ...config,
-              providers: config.providers.filter((provider) => isVisible(provider.driver)),
-              usageLimitSources: config.usageLimitSources?.flatMap((source) => {
-                const accounts = source.accounts.filter((account) => isVisible(account.driver));
-                return accounts.length === 0 && source.accounts.length > 0
-                  ? []
-                  : [{ ...source, accounts }];
-              }),
-            },
-          },
-        ] as const,
-      ];
-    }),
-  );
-  const primary =
-    [...selected].find(
-      ([, presentation]) => (presentation.serverConfig?.usageAccount ?? "jared") === "jared",
-    ) ?? (selectedEnvironmentIds !== null && selected.size === 1 ? [...selected][0] : undefined);
-  return (
-    <SubscriptionLimits
-      environmentId={primary?.[0]}
-      account={primary?.[1].serverConfig?.usageAccount ?? "jared"}
-      presentations={selected}
-      hiddenProviders={hiddenProviders}
-      now={now}
-    />
-  );
+  return selected.map(([id, presentation]) => {
+    const account = presentation.serverConfig?.usageAccount ?? "jared";
+    if (account !== "jared" && (selectedEnvironmentIds === null || selected.length !== 1)) {
+      return null;
+    }
+    return (
+      <EnvironmentLimits
+        key={id}
+        environmentId={id}
+        account={account}
+        label={selected.length > 1 ? presentation.entry.target.label : null}
+        hiddenProviders={hiddenProviders}
+        now={now}
+      />
+    );
+  });
 }
 
-const quotaDay = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "America/Chicago",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
-
-function SubscriptionLimits({
+function EnvironmentLimits({
   environmentId,
   account,
-  presentations,
+  label,
   hiddenProviders,
   now,
 }: {
-  readonly environmentId: EnvironmentId | undefined;
+  readonly environmentId: EnvironmentId;
   readonly account: string;
-  readonly presentations: Parameters<typeof UsageLimitsPooled>[0]["presentations"];
+  readonly label: string | null;
   readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
   readonly now: number;
 }) {
-  const day = UsageDay.make(quotaDay.format(now));
-  const query = useEnvironmentQuery(
-    environmentId === undefined
-      ? null
-      : serverEnvironment.usageReport({
-          environmentId,
-          input: {
-            mode: "quota",
-            sinceDay: day,
-            untilDay: day,
-            timeZone: "America/Chicago",
-            accounts: [account],
-            quotaSnapshotOnly: true,
-          },
-        }),
-  );
-  const lastRefresh = useRef(now);
-  const { refresh } = query;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The page refresh re-reads the server snapshot.
-  useEffect(() => {
-    if (lastRefresh.current === now) return;
-    lastRefresh.current = now;
-    refresh();
-  }, [now, refresh]);
-  const windows = query.data?.mode === "quota" ? query.data.quotaWindows : undefined;
-  if (windows === undefined) {
-    if (environmentId === undefined || query.isSuccess) {
-      return <UsageLimitsPooled presentations={presentations} now={now} />;
-    }
-    return query.error === null ? null : (
-      <p className="text-sm text-muted-foreground">{query.error}</p>
-    );
-  }
-
-  const visible = windows.filter(
-    (row) => !hiddenProviders.has(row.provider === "gemini" ? "antigravity" : row.provider),
-  );
-  const legacy = new Map(
-    [...presentations].map(([id, presentation]) => {
-      if (presentation.serverConfig === null) return [id, presentation] as const;
-      return [
-        id,
-        {
-          ...presentation,
-          serverConfig: {
-            ...presentation.serverConfig,
-            providers: presentation.serverConfig.providers.filter(
-              (provider) =>
-                id !== environmentId ||
-                !["claude", "codex", "gemini", "antigravity"].includes(provider.driver) ||
-                (provider.usageLimits?.resetCredits?.availableCount ?? 0) > 0,
-            ),
-          },
-        },
-      ] as const;
-    }),
-  );
+  const { quota, refresh, error } = useSubscriptionQuota(environmentId, account, now);
   return (
-    <div className="space-y-4">
-      <ul className="space-y-2">
-        {visible.map((row) => (
-          <li key={JSON.stringify([row.provider, row.account, row.windowId])} className="text-sm">
-            <p className="font-medium capitalize">
-              {row.provider} · {row.label}
-            </p>
-            <p className="text-muted-foreground">
-              {row.percentLeft === null
-                ? row.message
-                : [
-                    row.percentLeft.toLocaleString(undefined, { maximumFractionDigits: 1 }) +
-                      "% left",
-                    row.resetCentral && "resets " + row.resetCentral,
-                    row.pace?.verdict &&
-                      (row.pace.pointsFromPace === null
-                        ? row.pace.verdict
-                        : row.pace.verdict +
-                          " (" +
-                          Math.abs(row.pace.pointsFromPace).toFixed(1) +
-                          " points)"),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-            </p>
-          </li>
-        ))}
-      </ul>
-      <UsageLimitsPooled presentations={legacy} now={now} />
-    </div>
+    <section className="space-y-2">
+      {label ? <h3 className="text-sm font-medium">{label}</h3> : null}
+      {quota ? (
+        <SubscriptionQuotaList
+          quota={quota}
+          environmentId={environmentId}
+          hiddenProviders={hiddenProviders}
+          onRedeemed={refresh}
+        />
+      ) : error ? (
+        <p className="text-sm text-muted-foreground">{error}</p>
+      ) : null}
+    </section>
   );
 }

@@ -8,6 +8,11 @@ import {
   PositiveInt,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
+import {
+  ProviderConsumeResetCreditInput,
+  ServerProviderResetCredits,
+} from "./providerUsageLimits.ts";
 import { UsageModelPriceOverride } from "./usagePricing.ts";
 
 /** Bump for incompatible UsageSummary changes; skipped unknown array variants need no bump. */
@@ -469,7 +474,8 @@ export const UsageRepeatedInputSummary = Schema.Struct({
 export type UsageRepeatedInputSummary = typeof UsageRepeatedInputSummary.Type;
 
 export const UsageSubscriptionWindow = Schema.Struct({
-  provider: Schema.Literals(["claude", "codex", "gemini"]),
+  provider: TrimmedNonEmptyString,
+  subscriptionId: Schema.optional(TrimmedNonEmptyString),
   account: TrimmedNonEmptyString,
   machine: TrimmedNonEmptyString,
   windowId: TrimmedNonEmptyString,
@@ -495,6 +501,24 @@ export const UsageSubscriptionWindow = Schema.Struct({
   ),
 });
 export type UsageSubscriptionWindow = typeof UsageSubscriptionWindow.Type;
+export const UsageQuotaSubscription = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  driver: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  account: TrimmedNonEmptyString,
+  machine: TrimmedNonEmptyString,
+  instanceIds: Schema.Array(ProviderInstanceId),
+  readAt: Schema.String,
+  manageUrl: Schema.optional(TrimmedNonEmptyString),
+  message: Schema.optional(Schema.String),
+  resetCredit: Schema.optional(
+    Schema.Struct({
+      input: ProviderConsumeResetCreditInput,
+      credits: ServerProviderResetCredits,
+    }),
+  ),
+});
+export type UsageQuotaSubscription = typeof UsageQuotaSubscription.Type;
 export const UsageSummary = Schema.Struct({
   quotaWindows: Schema.optional(Schema.Array(UsageSubscriptionWindow)),
   contractVersion: Schema.Number,
@@ -837,6 +861,7 @@ export type UsageReportQuotaCost = typeof UsageReportQuotaCost.Type;
 
 export const UsageReportQuota = Schema.Struct({
   quotaWindows: Schema.optional(Schema.Array(UsageSubscriptionWindow)),
+  quotaSubscriptions: Schema.optional(Schema.Array(UsageQuotaSubscription)),
   providerQuotaHistories: Schema.optional(Schema.Array(UsageProviderQuotaHistory)),
   ...UsageReportEnvelope,
   mode: Schema.Literal("quota"),

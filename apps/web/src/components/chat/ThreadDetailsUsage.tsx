@@ -1,67 +1,54 @@
 import type {
+  EnvironmentId,
   ProviderInstanceId,
-  ServerProvider,
-  ServerProviderUsageWindow,
-  UsageLimitSourceSnapshots,
+  UsageSubscriptionWindow,
 } from "@t3tools/contracts";
-import {
-  collectProviderUsageLimits,
-  type LimitPace,
-  paceOf,
-  paceRemainingPercent,
-  remainingPercent,
-} from "@t3tools/shared/usageLimits";
-import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
-import { msg, useGT, useLocale, useMessages } from "gt-react";
+import { useGT, useLocale, useMessages } from "gt-react";
 import type { ReactNode } from "react";
 
-import { usePrimarySettings } from "../../hooks/useSettings";
-import { useNowMinute } from "../../hooks/useNowMinute";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
-import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
+import { SubscriptionWindowStatus } from "../usage/UsageLimits";
+import { useSubscriptionQuota } from "../usage/useSubscriptionQuota";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 
-const PACE_LABEL: Record<LimitPace, string> = {
-  ahead: msg("Ahead of pace"),
-  on: msg("On pace"),
-  under: msg("Under pace"),
-};
-
 export interface ThreadDetailsUsageInput {
+  readonly environmentId: EnvironmentId;
   readonly providerInstanceId: ProviderInstanceId | null;
-  readonly providers: readonly ServerProvider[];
-  readonly sources: UsageLimitSourceSnapshots;
+  readonly providerDriver: string | null;
+  readonly account: string;
   readonly contextWindow: ContextWindowSnapshot | null;
 }
 
 type UsageTone = "error" | "warning" | null;
 
-/** The selected provider's limit windows. Each row reads as room left and opens the usage page. */
 export function ThreadDetailsUsage({
+  environmentId,
   providerInstanceId,
-  providers,
-  sources,
+  providerDriver,
+  account,
 }: Omit<ThreadDetailsUsageInput, "contextWindow">) {
   const gt = useGT();
-  const m = useMessages();
-  const nowMinute = useNowMinute();
-  const now = Date.parse(`${nowMinute}:00Z`);
-  const report =
-    providerInstanceId !== null
-      ? collectProviderUsageLimits(providerInstanceId, providers, sources, now)
-      : null;
-  // Only this instance's data: the report keeps one instance per login, and any other entry may be
-  // a different login or workspace, so fall back to the instance's own snapshot.
-  const limits =
-    report?.accounts.find((entry) => entry.instanceId === providerInstanceId)?.limits ??
-    providers.find((provider) => provider.instanceId === providerInstanceId)?.usageLimits;
-  if (!limits) return null;
-  const notice = limitsNotice(limits, m);
+  const { quota } = useSubscriptionQuota(
+    providerInstanceId === null ? null : environmentId,
+    account,
+  );
+  const subscriptions = quota?.quotaSubscriptions ?? [];
+  const selected = subscriptions.find(
+    ({ instanceIds }) => providerInstanceId !== null && instanceIds.includes(providerInstanceId),
+  );
+  const windows = (quota?.quotaWindows ?? []).filter((row) =>
+    row.subscriptionId !== undefined
+      ? row.subscriptionId === selected?.id
+      : selected === undefined &&
+        (row.provider === providerDriver ||
+          (providerDriver === "antigravity" && row.provider === "gemini")),
+  );
+  if (windows.length === 0 && !selected?.message) return null;
 
   return (
     <ThreadDetailsSection
@@ -70,17 +57,19 @@ export function ThreadDetailsUsage({
       showHeading={false}
     >
       <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
-        {notice ? (
+        {windows.length === 0 ? (
           <UsageRow
             label={gt("Limits", { $context: "usage limits row label" })}
             fill={null}
             tone={null}
-            value={gt("Unavailable")}
-            tooltip={<span className="text-foreground">{notice}</span>}
+            value={selected?.message ?? gt("Unavailable")}
+            tooltip={selected?.message}
             opensUsage
           />
         ) : (
-          limits.windows.map((window) => <LimitRow key={window.id} window={window} now={now} />)
+          windows.map((row) => (
+            <LimitRow key={JSON.stringify([row.provider, row.machine, row.windowId])} row={row} />
+          ))
         )}
       </div>
     </ThreadDetailsSection>
@@ -154,48 +143,29 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
   );
 }
 
-function LimitRow({
-  window,
-  now,
-}: {
-  readonly window: ServerProviderUsageWindow;
-  readonly now: number;
-}) {
+function LimitRow({ row }: { readonly row: UsageSubscriptionWindow }) {
   const gt = useGT();
-  const m = useMessages();
-  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
-  const left = remainingPercent(window);
-  const pace = paceOf(window, now);
-  const timeLeft = paceRemainingPercent(window, now);
-  const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
+  const left = row.status === "current" ? row.percentLeft : null;
+  const paceDistance = row.pace?.pointsFromPace;
+  const tick = left !== null && paceDistance != null ? left - paceDistance : null;
   return (
     <UsageRow
-      label={window.label}
+      label={row.label}
       fill={left}
-      tone={left <= 10 ? "error" : left <= 20 ? "warning" : null}
-      tick={timeLeft}
-      value={`${left}%`}
-      ariaValue={gt("{left}% left", { left })}
+      tone={left === null ? null : left <= 10 ? "error" : left <= 20 ? "warning" : null}
+      tick={tick}
+      value={
+        left === null
+          ? (row.message ?? gt("Unavailable"))
+          : gt("{left}% left", {
+              left: Math.round(left),
+            })
+      }
       opensUsage
       tooltip={
-        <>
-          <span className="text-foreground">
-            {gt("{label}: {left}% left", { label: window.label, left })}
-          </span>
-          {pace && timeLeft !== null ? (
-            <span className="text-muted-foreground">
-              {m(PACE_LABEL[pace])} · {gt("{timeLeft}% of the window left", { timeLeft })}
-            </span>
-          ) : null}
-          {window.resetsAt && resetsAt > now ? (
-            <span className="text-muted-foreground">
-              {gt("Resets in {duration} · {time}", {
-                duration: formatDuration(resetsAt - now, m),
-                time: formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m),
-              })}
-            </span>
-          ) : null}
-        </>
+        <span className="text-foreground">
+          <SubscriptionWindowStatus row={row} />
+        </span>
       }
     />
   );

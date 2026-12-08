@@ -62,7 +62,12 @@ export function UsageLimitCards({
     type Action = "copy" | "chart" | "only";
     const items: ContextMenuItem<Action>[] = [
       { id: "chart", label: gt("Chart this limit"), disabled: !hasReadings(limit) },
-      { id: "copy", label: gt("Copy remaining and reset"), icon: "copy", disabled: copyText === null },
+      {
+        id: "copy",
+        label: gt("Copy remaining and reset"),
+        icon: "copy",
+        disabled: copyText === null,
+      },
       {
         id: "only",
         label: gt("Show {provider} only", { provider: LIMIT_PROVIDER_NAMES[limit.provider] }),
@@ -116,14 +121,21 @@ export function UsageLimitCards({
             {row ? (
               <>
                 <span className="text-base tabular-nums">
-                  {row.percentLeft === null ? row.message : gt("{percent}% left", { percent: row.percentLeft })}
+                  {row.percentLeft === null
+                    ? row.message
+                    : gt("{percent}% left", { percent: row.percentLeft })}
                 </span>
                 {row.resetCentral && (
-                  <span className="text-2xs text-muted-foreground">{gt("Resets {time}", { time: row.resetCentral })}</span>
+                  <span className="text-2xs text-muted-foreground">
+                    {gt("Resets {time}", { time: row.resetCentral })}
+                  </span>
                 )}
                 {row.pace?.pointsFromPace != null && (
                   <span className="text-2xs tabular-nums">
-                    {gt("{points} pts {verdict}", { points: Math.abs(row.pace.pointsFromPace).toFixed(1), verdict: row.pace.verdict })}
+                    {gt("{points} pts {verdict}", {
+                      points: Math.abs(row.pace.pointsFromPace).toFixed(1),
+                      verdict: row.pace.verdict,
+                    })}
                   </span>
                 )}
               </>
@@ -131,7 +143,9 @@ export function UsageLimitCards({
               <>
                 <span className="text-2xl font-medium tabular-nums tracking-tight">
                   {summary.remainingPercent}%
-                  <span className="ms-1 text-xs font-normal text-muted-foreground"><T>left</T></span>
+                  <span className="ms-1 text-xs font-normal text-muted-foreground">
+                    <T>left</T>
+                  </span>
                 </span>
                 <span className="text-2xs text-muted-foreground tabular-nums">
                   {gt("Resets in {duration}", { duration: quotaDuration(summary.resetInMs) })}
@@ -144,12 +158,17 @@ export function UsageLimitCards({
                       : "bg-success/10 text-success-foreground",
                   )}
                 >
-                  <T><Var>{Math.abs(summary.paceDelta).toFixed(1)}</Var> pts <Var>{behind ? "behind" : "ahead"}</Var></T>
+                  <T>
+                    <Var>{Math.abs(summary.paceDelta).toFixed(1)}</Var> pts{" "}
+                    <Var>{behind ? "behind" : "ahead"}</Var>
+                  </T>
                 </span>
               </>
             ) : (
               <>
-                <span className="text-base text-muted-foreground"><T>Not recorded</T></span>
+                <span className="text-base text-muted-foreground">
+                  <T>Not recorded</T>
+                </span>
                 <span className="line-clamp-2 text-2xs text-muted-foreground">
                   {summary?.stale
                     ? gt("Stale since {time}", { time: dateTime(summary.observedAt) })
