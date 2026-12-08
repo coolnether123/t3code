@@ -11,6 +11,7 @@ BACKUP_ROOT=""; ARTIFACT_DIR=""; EXPECTED_BRANCH="${T3CODE_EXPECTED_BRANCH:-feat
 EXPECTED_COMMIT="${T3CODE_EXPECTED_COMMIT:-}"; SERVER_PORT="${T3CODE_PORT:-3773}"
 ARCH="${T3CODE_DESKTOP_ARCH:-}"; WAIT_SECONDS=90
 DRY_RUN=0; PREPARE_ONLY=0; BUILD_ONLY=0; SKIP_BUILD=0
+PREFLIGHT_APFS_CLONE=1
 HEADLESS_ROLLBACK=0
 RUN_ID=""; RUN_DIR=""; LOG_PATH=/dev/null; STATE_PATH=""; STAGED_APP=""; PREVIOUS_APP=""
 EXPECTED_ENVIRONMENT_ID=""
@@ -74,6 +75,8 @@ Usage: launch-t3-code-macos.sh --expected-commit <full-sha> --backup-root <dir> 
   --arch <arm64|x64>        Package architecture (default: host architecture).
   --port <number>           Server loopback port (default: 3773).
   --wait-seconds <15..600>  Health timeout (default and live maximum: 90).
+  --apfs-clone              Use the APFS clone preflight (default).
+  --full-preflight          Use a compact copy and full SQLite integrity check.
   --skip-build              Use existing desktop/server bundles.
   --headless-rollback       Recover the old backend without opening its desktop.
   --help                    Show this help.
@@ -89,6 +92,8 @@ while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift;; --prepare-only) PREPARE_ONLY=1; shift;;
     --build-only) BUILD_ONLY=1; shift;; --skip-build) SKIP_BUILD=1; shift;;
+    --apfs-clone) PREFLIGHT_APFS_CLONE=1; shift;;
+    --full-preflight) PREFLIGHT_APFS_CLONE=0; shift;;
     --headless-rollback) HEADLESS_ROLLBACK=1; shift;;
     --source-root) SOURCE_ROOT="$(need "$1" "${2:-}")"; shift 2;;
     --expected-branch) EXPECTED_BRANCH="$(need "$1" "${2:-}")"; shift 2;;
@@ -584,7 +589,14 @@ deploy() {
   [[ -d "$APP_PATH" ]] || fail "installed app missing; refusing deployment"; local old new app_parent app_name
   storage startup "$T3_HOME/userdata" >>"$LOG_PATH" 2>&1 || fail "first-launch database copy would cross the 20 GiB floor"
   old="$(validate_app "$APP_PATH")"; record_environment_identity; space_gate "$T3_HOME"
-  /usr/bin/python3 "$SOURCE_ROOT/scripts/macos-release-preflight.py" --app "$STAGED_APP" --home "$T3_HOME" --output "$RUN_DIR/preflight" || fail "candidate preflight failed; live app unchanged"
+  local preflight_script="$SOURCE_ROOT/scripts/macos-release-preflight.py"
+  local -a preflight_args
+  preflight_args=(--home "$T3_HOME")
+  if [[ "$PREFLIGHT_APFS_CLONE" == 1 ]]; then
+    preflight_script="$ROOT/scripts/macos-release-preflight.py"
+    preflight_args+=(--apfs-clone)
+  fi
+  /usr/bin/python3 "$preflight_script" "${preflight_args[@]}" --app "$STAGED_APP" --output "$RUN_DIR/preflight" || fail "candidate preflight failed; live app unchanged"
   # Prepare immutable bundle bytes while the old app still serves requests. The
   # private stage stays with this run on an idle refusal or interrupted prep.
   local prepared="$RUN_DIR/staged/$(basename "$APP_PATH")"

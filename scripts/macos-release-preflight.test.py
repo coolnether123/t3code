@@ -1,7 +1,9 @@
+from contextlib import closing
 import importlib.util
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import tempfile
 from types import SimpleNamespace
@@ -14,13 +16,50 @@ spec.loader.exec_module(preflight)
 
 
 class PreflightTests(unittest.TestCase):
+    def test_clone_includes_committed_wal_and_keeps_later_changes_separate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source/userdata'
+            source.mkdir(parents=True)
+            with closing(sqlite3.connect(source / 'statev2.sqlite')) as writer:
+                writer.execute('PRAGMA journal_mode=WAL')
+                writer.execute('PRAGMA wal_autocheckpoint=0')
+                writer.execute('CREATE TABLE history(id INTEGER PRIMARY KEY)')
+                writer.execute('INSERT INTO history VALUES (1)')
+                writer.commit()
+                writer.execute('INSERT INTO history VALUES (2)')
+                storage = preflight.runpy.run_path(str(Path(__file__).with_name('macos-storage.py')))
+                clone_files = storage['clone_database_files']
+                with patch.dict(clone_files.__globals__, {'clone': shutil.copyfile, 'require_capacity': lambda *_: None}), \
+                     patch.object(preflight.runpy, 'run_path', return_value=storage), \
+                     patch.object(preflight, 'compact_database', side_effect=AssertionError):
+                    preflight.snapshot(source.parent, root / 'copy', apfs_clone=True)
+                writer.commit()
+            with closing(sqlite3.connect(root / 'copy/userdata/statev2.sqlite')) as copied:
+                self.assertEqual(copied.execute('SELECT id FROM history').fetchall(), [(1,)])
+                self.assertEqual(copied.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+
+    def test_clone_rejects_a_concurrent_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / 'statev2.sqlite'
+            with closing(sqlite3.connect(database)) as writer:
+                writer.executescript('PRAGMA journal_mode=WAL; CREATE TABLE history(id);')
+
+                def racing_clone(_source, _target):
+                    writer.execute('INSERT INTO history VALUES (1)')
+                    writer.commit()
+
+                with patch.object(preflight.runpy, 'run_path', return_value={'clone_database_files': racing_clone}):
+                    with self.assertRaisesRegex(RuntimeError, 'committed during the clone'):
+                        preflight.clone_database(database, database.with_name('copy.sqlite'))
+
     def test_compact_snapshot_preserves_history_without_allocating_free_pages(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / 'source/userdata'
             source.mkdir(parents=True)
             database = source / 'statev2.sqlite'
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 db.executescript('CREATE TABLE history (id INTEGER PRIMARY KEY, payload BLOB); PRAGMA user_version=17;')
                 db.executemany('INSERT INTO history VALUES (?, zeroblob(1048576))', [(n,) for n in range(80)])
                 db.execute('DELETE FROM history WHERE id<>79')
@@ -29,7 +68,7 @@ class PreflightTests(unittest.TestCase):
                 usage.return_value.free = 20 * 1024**3 + 70 * 1024**2
                 size = preflight.snapshot(source.parent, root / 'copy')
             self.assertLess(size, 2 * 1024**2)
-            with sqlite3.connect(root / 'copy/userdata/statev2.sqlite') as db:
+            with closing(sqlite3.connect(root / 'copy/userdata/statev2.sqlite')) as db:
                 self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 17)
                 self.assertEqual(db.execute('SELECT id,length(payload) FROM history').fetchall(), [(79,1048576)])
                 self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
@@ -47,7 +86,7 @@ class PreflightTests(unittest.TestCase):
             source = root / 'source/userdata'
             source.mkdir(parents=True)
             database = source / 'statev2.sqlite'
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 db.executescript("""
                     CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, deleted_at TEXT, payload_json TEXT);
                     INSERT INTO orchestration_v2_projection_threads VALUES ('real-history', NULL, '{"title":"kept","worktreePath":"/real/worktree"}');
@@ -67,7 +106,7 @@ class PreflightTests(unittest.TestCase):
             with patch.object(preflight.shutil, 'disk_usage') as usage:
                 usage.return_value.free = 30 * 1024**3
                 preflight.snapshot(source.parent, destination)
-            with sqlite3.connect(destination / 'userdata/statev2.sqlite') as db:
+            with closing(sqlite3.connect(destination / 'userdata/statev2.sqlite')) as db:
                 row = db.execute('SELECT thread_id, deleted_at, payload_json FROM orchestration_v2_projection_threads').fetchone()
                 self.assertEqual(row[0], 'real-history')
                 self.assertIsNotNone(row[1])
@@ -79,7 +118,7 @@ class PreflightTests(unittest.TestCase):
                 self.assertEqual(cwd, detached)
                 self.assertEqual(db.execute('SELECT count(*) FROM scheduled_tasks').fetchone()[0], 0)
                 self.assertEqual(db.execute('SELECT count(*) FROM orchestration_v2_effect_outbox').fetchone()[0], 0)
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 self.assertIsNone(db.execute('SELECT deleted_at FROM orchestration_v2_projection_threads').fetchone()[0])
                 self.assertEqual(db.execute('SELECT workspace_root FROM projection_projects').fetchone()[0], '/real/repo')
                 self.assertEqual(db.execute('SELECT count(*) FROM scheduled_tasks').fetchone()[0], 1)

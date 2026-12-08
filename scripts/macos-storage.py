@@ -76,7 +76,7 @@ def checkpoint(database):
         raise RuntimeError("SQLite WAL still contains writes")
 
 
-def snapshot(database, destination):
+def clone_database_files(database, destination):
     database, destination = Path(database), Path(destination)
     wal = Path(str(database) + '-wal')
     if database.is_symlink() or not database.is_file() or wal.is_symlink():
@@ -95,6 +95,11 @@ def snapshot(database, destination):
         clone(wal, Path(str(destination) + '-wal'))
     if before != (identity(database), identity(wal)):
         raise RuntimeError('SQLite snapshot source changed while copying; retain partial copy')
+
+
+def snapshot(database, destination):
+    clone_database_files(database, destination)
+    destination = Path(destination)
     # T3's writer is stopped, but unrelated read-only snapshots may still pin its WAL.
     # Recover only the private copy. Never truncate or mutate the live source.
     checkpoint(destination)

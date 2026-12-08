@@ -2,11 +2,13 @@
 """Boot a packaged desktop on copied real state before stopping the live app."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import shutil
 import socket
 import sqlite3
@@ -30,27 +32,22 @@ COPY_HEADROOM = 64 * 1024**2
 
 
 def snapshot_allocation(database):
-    with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True) as live:
+    with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as live:
         page_size = live.execute('PRAGMA page_size').fetchone()[0]
         pages = live.execute('PRAGMA page_count').fetchone()[0]
         free_pages = live.execute('PRAGMA freelist_count').fetchone()[0]
     return 2 * (pages - free_pages) * page_size + COPY_HEADROOM
 
 
-def snapshot(home, destination):
-    userdata = destination / 'userdata'
-    userdata.mkdir(parents=True, mode=0o700)
-    source = home / 'userdata'
-    name = 'statev2.sqlite' if (source / 'statev2.sqlite').exists() else 'state.sqlite'
-    if shutil.disk_usage(destination.parent).free - snapshot_allocation(source / name) < RESERVE_BYTES:
+def compact_database(database, target):
+    if shutil.disk_usage(target.parent).free - snapshot_allocation(database) < RESERVE_BYTES:
         raise RuntimeError('copied-state preflight would cross the 20 GiB reserve')
-    target = userdata / name
-    with sqlite3.connect((source / name).as_uri() + '?mode=ro', uri=True) as live:
+    with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as live:
         reserve_lost = False
 
         def check_reserve():
             nonlocal reserve_lost
-            reserve_lost = shutil.disk_usage(destination.parent).free < RESERVE_BYTES + COPY_HEADROOM
+            reserve_lost = shutil.disk_usage(target.parent).free < RESERVE_BYTES + COPY_HEADROOM
             return int(reserve_lost)
 
         live.set_progress_handler(check_reserve, 1)
@@ -60,9 +57,49 @@ def snapshot(home, destination):
             if reserve_lost:
                 raise RuntimeError('copied-state preflight would cross the 20 GiB reserve') from None
             raise
-    with sqlite3.connect(target) as copied:
-        if copied.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-            raise RuntimeError('copied-state snapshot integrity check failed')
+
+
+def clone_database(database, target):
+    """Hold a read snapshot while cloning. Any concurrent file change refuses the copy."""
+    clone_files = runpy.run_path(str(Path(__file__).with_name('macos-storage.py')))['clone_database_files']
+    uri = database.as_uri() + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True, timeout=0)) as live, \
+         closing(sqlite3.connect(uri, uri=True, timeout=0)) as observer:
+        version = observer.execute('PRAGMA data_version').fetchone()[0]
+        live.execute('BEGIN')
+        live.execute('SELECT count(*) FROM sqlite_schema').fetchone()
+        # SQLite reconstructs the shared-memory index from the WAL on the copy.
+        # For rollback journals the shared read lock excludes a commit during the clone.
+        if Path(str(database) + '-journal').exists():
+            raise RuntimeError('rollback journal present; retry after the writer finishes')
+        clone_files(database, target)
+        if observer.execute('PRAGMA data_version').fetchone()[0] != version:
+            raise RuntimeError('SQLite committed during the clone; retry preflight')
+
+
+def verify_snapshot(copied, apfs_clone):
+    if apfs_clone:
+        # A full quick_check still reads the database. Verify the catalog here
+        # and let the installer require a healthy boot of this same snapshot.
+        check = 'PRAGMA quick_check(sqlite_schema)'
+    else:
+        check = 'PRAGMA integrity_check'
+    if copied.execute(check).fetchall() != [('ok',)]:
+        raise RuntimeError('copied-state snapshot integrity check failed')
+
+
+def snapshot(home, destination, apfs_clone=False):
+    userdata = destination / 'userdata'
+    userdata.mkdir(parents=True, mode=0o700)
+    source = home / 'userdata'
+    name = 'statev2.sqlite' if (source / 'statev2.sqlite').exists() else 'state.sqlite'
+    target = userdata / name
+    if apfs_clone:
+        clone_database(source / name, target)
+    else:
+        compact_database(source / name, target)
+    with closing(sqlite3.connect(target)) as copied, copied:
+        verify_snapshot(copied, apfs_clone)
         tables = {row[0] for row in copied.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         # Keep the full database and migration history, but never replay copied work.
         threads = 'orchestration_v2_projection_threads'
@@ -103,14 +140,14 @@ def processes():
     return rows
 
 
-def preflight(app, home, output, wait_seconds=90, backend=None, node=None):
+def preflight(app, home, output, wait_seconds=90, backend=None, node=None, apfs_clone=False):
     home, output = home.resolve(), output.resolve()
     app = app.resolve() if app else None
     if output.exists() or output == home or home in output.parents or output in home.parents:
         raise ValueError('preflight requires a fresh directory outside the live home')
     output.mkdir(mode=0o700, parents=True)
     isolated = output / 'home'
-    size = snapshot(home, isolated)
+    size = snapshot(home, isolated, apfs_clone=apfs_clone)
     executable = (app / 'Contents/MacOS' / plistlib.loads((app / 'Contents/Info.plist').read_bytes())['CFBundleExecutable']) if app else node.resolve()
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
@@ -133,7 +170,8 @@ def preflight(app, home, output, wait_seconds=90, backend=None, node=None):
     identity = (app / 'Contents/Resources/app.asar') if app else backend.resolve()
     receipt = dict(healthy=False, port=port, copiedDatabaseBytes=size,
                    candidateSha256=hashlib.sha256(identity.read_bytes()).hexdigest(),
-                   recovery='disabled in copied database', sourceHome=str(home))
+                   recovery='disabled in copied database', sourceHome=str(home),
+                   databaseVerification='catalog check and candidate boot' if apfs_clone else 'full integrity check')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         child = None
@@ -202,10 +240,11 @@ if __name__ == '__main__':
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument('--app', type=Path)
     target.add_argument('--backend', type=Path)
+    parser.add_argument('--apfs-clone', action='store_true', help='Use an APFS database and WAL clone, with no full-copy fallback.')
     parser.add_argument('--node', type=Path)
     parser.add_argument('--home', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     if args.backend and not args.node:
         parser.error('--backend requires --node')
-    preflight(args.app, args.home, args.output, backend=args.backend, node=args.node)
+    preflight(args.app, args.home, args.output, backend=args.backend, node=args.node, apfs_clone=args.apfs_clone)
