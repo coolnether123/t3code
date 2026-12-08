@@ -23,7 +23,7 @@ import {
 } from "./usageRecordIndex.ts";
 
 /** The record fields that pick a bucket; shared by raw records and indexed groups. */
-type BucketDimensions = Pick<
+export type BucketDimensions = Pick<
   UsageRecord,
   | "provider"
   | "sourcePath"
@@ -34,6 +34,50 @@ type BucketDimensions = Pick<
   | "serviceTier"
   | "serviceTierSource"
 >;
+
+export interface UsageDir {
+  readonly provider: UsageProviderKind;
+  readonly dir: string;
+  readonly account?: string;
+  readonly machine?: string;
+  readonly imported?: boolean;
+}
+
+export interface UsageOwnership {
+  readonly dirs: readonly UsageDir[];
+  readonly workerAccounts: ReadonlyMap<string, string>;
+  readonly localAccount: string;
+  readonly defaultAccount: string;
+  readonly defaultMachine: string;
+}
+
+export type UsageOwnershipRecord = Pick<
+  BucketDimensions,
+  "provider" | "sourcePath" | "nativeSessionId"
+>;
+
+export function usageAccountForEnvironment(
+  environment: Readonly<Record<string, string | undefined>>,
+) {
+  return environment.T3CODE_USAGE_ACCOUNT?.trim() || "jared";
+}
+
+export function makeUsageOwnership(input: UsageOwnership) {
+  const sources = new Map(
+    input.dirs.map((source) => [source.provider + "\0" + source.dir, source]),
+  );
+  return (record: UsageOwnershipRecord) => {
+    const source = sources.get(record.provider + "\0" + (record.sourcePath ?? ""));
+    const worker =
+      record.provider === "codex" && !source?.imported && record.nativeSessionId
+        ? input.workerAccounts.get(record.nativeSessionId)
+        : undefined;
+    return {
+      account: worker ?? source?.account ?? input.defaultAccount,
+      machine: source?.machine ?? input.defaultMachine,
+    };
+  };
+}
 
 const MAX_DATE_MS = 8_640_000_000_000_000;
 
@@ -193,6 +237,10 @@ export interface AggregateOptions {
   readonly turnIds?: readonly string[];
   readonly modelAliases?: ReadonlyMap<string, string>;
   readonly rateModel?: (provider: UsageProviderKind, model: string) => string | undefined;
+  readonly ownership?: (record: BucketDimensions) => {
+    readonly account: string;
+    readonly machine: string;
+  };
   readonly groupBy?: "model" | "session" | "turn" | "run";
 }
 
@@ -556,6 +604,7 @@ export class UsageAggregator {
       this.#options.groupBy === "session" || this.#options.groupBy === "turn" ? safeSessionId : "";
     const turnId = this.#options.groupBy === "turn" ? (record.turnId ?? "") : "";
     const runId = this.#options.groupBy === "run" ? safeRunId : "";
+    const { account, machine } = this.#options.ownership?.(record) ?? {};
     const key = JSON.stringify([
       day,
       hourStart,
@@ -567,6 +616,8 @@ export class UsageAggregator {
       turnId,
       runId,
       record.sourcePath ?? "",
+      account ?? "",
+      machine ?? "",
     ]);
     let bucket = this.#buckets.get(key);
     if (bucket === undefined) {
@@ -624,6 +675,8 @@ export class UsageAggregator {
         turnId = "",
         runId = "",
         sourcePath = "",
+        account = "",
+        machine = "",
       ] = JSON.parse(key) as string[];
       buckets.push({
         day: day as UsageDay,
@@ -646,6 +699,8 @@ export class UsageAggregator {
             }
           : {}),
         ...(sourcePath === "" ? {} : { sourcePath }),
+        ...(account === "" ? {} : { account }),
+        ...(machine === "" ? {} : { machine }),
         categoryCostUsd: bucket.categoryCostUsd,
         fastCostUsd: bucket.fastCostUsd,
         ultrafastCostUsd: bucket.ultrafastCostUsd,

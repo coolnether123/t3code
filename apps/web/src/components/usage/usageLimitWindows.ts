@@ -1,6 +1,6 @@
 import { msg } from "gt-react";
 import { m, type MessageResolver } from "~/i18n/messages";
-import type { UsageQuotaSample, UsageSummary } from "@t3tools/contracts";
+import type { UsageQuotaSample, UsageSubscriptionWindow, UsageSummary } from "@t3tools/contracts";
 import { QUOTA_STALE_MS, QUOTA_WEEK_MS, quotaForecast } from "@t3tools/shared/usageQuotaForecast";
 
 export type LimitProvider = "codex" | "claude" | "antigravity";
@@ -23,6 +23,7 @@ export interface LimitWindow {
   readonly status: "ready" | "missing" | "unavailable" | "invalid";
   readonly message: string | null;
   readonly samples: readonly UsageQuotaSample[];
+  readonly canonical?: UsageSubscriptionWindow;
 }
 
 export const CODEX_WEEKLY_KEY = "codex:weekly";
@@ -53,6 +54,7 @@ export function limitWindows(
     },
   ];
   for (const history of summary?.providerQuotaHistories ?? []) {
+    if (history.provider !== "claude") continue;
     windows.push({
       key: `${history.provider}:${history.windowId}`,
       provider: history.provider,
@@ -77,7 +79,13 @@ export function limitWindows(
       samples: [],
     });
   }
-  return windows;
+  if (!summary?.quotaWindows) return windows;
+  return windows.map((limit) => {
+    const canonical = summary.quotaWindows?.find(
+      (row) => row.provider === limit.provider && row.windowId === limit.windowId,
+    );
+    return canonical === undefined ? limit : { ...limit, canonical };
+  });
 }
 
 export const hasReadings = (window: LimitWindow) =>

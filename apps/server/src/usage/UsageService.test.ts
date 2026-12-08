@@ -683,6 +683,32 @@ describe("UsageService", () => {
         await NodeFSP.mkdir(dir, { recursive: true });
         await NodeFSP.mkdir(stateDir, { recursive: true });
         await NodeFSP.writeFile(rollout, workerTranscript + "\n");
+        const imported = NodePath.join(home, "elora", "claude");
+        const receipts = NodePath.join(home, "otis-receipts");
+        await NodeFSP.mkdir(imported, { recursive: true });
+        await NodeFSP.mkdir(receipts, { recursive: true });
+        await NodeFSP.writeFile(
+          NodePath.join(imported, "session.jsonl"),
+          claudeLine(2, 8, "claude-fable-5", "elora-session"),
+        );
+        await NodeFSP.writeFile(
+          NodePath.join(receipts, "12345678-1234-1234-1234-123456789abc.json"),
+          JSON.stringify({
+            provider: "codex-cli",
+            account: "christine",
+            threadId: nativeSessionId,
+          }),
+        );
+        await NodeFSP.writeFile(
+          NodePath.join(stateDir, "usage-imports.json"),
+          JSON.stringify({
+            version: 1,
+            otisReceiptDirectory: receipts,
+            sources: [
+              { provider: "claude", path: imported, account: "christine", machine: "elora" },
+            ],
+          }),
+        );
         await NodeFSP.writeFile(transcript, claudeLine(1, 5));
         const stats = await NodeFSP.stat(rollout);
         const store = UsageScanStore.open(NodePath.join(stateDir, "usage-scan-cache.sqlite"));
@@ -726,6 +752,7 @@ describe("UsageService", () => {
       );
       const overview = yield* service.readReport({ ...WINDOW, mode: "overview" });
       const models = yield* service.readReport({ ...WINDOW, mode: "models" });
+      const allRuns = yield* service.readReport({ ...WINDOW, mode: "runs" });
       const runs = yield* service.readReport({
         ...WINDOW,
         mode: "runs",
@@ -737,7 +764,49 @@ describe("UsageService", () => {
       assert.strictEqual(runs.mode, "runs");
       const codex = models.rows.find((row) => row.model === "gpt-6.2-sol");
       assert.closeTo(codex?.costUsd ?? -1, 2.4930008, 1e-12);
-      assert.strictEqual(models.rows.length, 2);
+      assert.strictEqual(models.rows.length, 3);
+      assert.deepStrictEqual(
+        models.rows
+          .filter((row) => row.provider === "claude")
+          .map(({ account, machine }) => [account, machine]),
+        [
+          ["christine", "elora"],
+          ["jared", "test-host"],
+        ],
+      );
+      const filtered = yield* service.readReport({
+        ...WINDOW,
+        mode: "providers",
+        accounts: ["jared"],
+      });
+      assert.strictEqual(filtered.mode, "providers");
+      assert.deepStrictEqual(
+        filtered.rows.map(({ account, provider }) => [account, provider]),
+        [["jared", "claude"]],
+      );
+      assert.deepStrictEqual(
+        overview.accountTotals.map(({ account, records }) => [account, records]),
+        [
+          ["christine", 2],
+          ["jared", 1],
+        ],
+      );
+      assert.deepStrictEqual(
+        allRuns.runs.map(({ runId, account, machine }) => [runId, account, machine]).sort(),
+        [
+          ["codex-worker-session", "christine", "test-host"],
+          ["elora-session", "christine", "elora"],
+          ["session-1", "jared", "test-host"],
+        ],
+      );
+      assert.deepStrictEqual(
+        allRuns.dailyRuns.map(({ runId, account }) => [runId, account]).sort(),
+        [
+          ["codex-worker-session", "christine"],
+          ["elora-session", "christine"],
+          ["session-1", "jared"],
+        ],
+      );
       assert.strictEqual(
         overview.totals.records,
         models.rows.reduce((n, row) => n + row.records, 0),

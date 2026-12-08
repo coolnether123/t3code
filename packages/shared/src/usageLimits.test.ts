@@ -211,6 +211,32 @@ describe("pools", () => {
   };
   const laptop = { entry: { target: { label: "Laptop" } } };
 
+  it("uses Jared's Claude pool when both account environments are selected", () => {
+    const native = (usedPercent: number) =>
+      provider({
+        driver: claude,
+        instanceId: ProviderInstanceId.make("claude"),
+        usageLimits: { checkedAt, windows: [{ ...window, id: "seven_day_fable", usedPercent }] },
+      });
+    const pc = { ...laptop, serverConfig: { usageAccount: "jared", providers: [native(20)] } };
+    const elora = {
+      ...laptop,
+      serverConfig: { usageAccount: "christine", providers: [native(99)] },
+    };
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const input = new Map([
+      [envA, pc],
+      [envB, elora],
+    ]);
+    expect(
+      collectLimitAccounts(input).map((account) => account.limits.windows[0]?.usedPercent),
+    ).toEqual([20]);
+    expect(collectLimitAccounts(new Map([[envB, elora]]))[0]?.limits.windows[0]?.usedPercent).toBe(
+      99,
+    );
+  });
+
   it("merges one account reported natively on two environments and by a hub into one entry", () => {
     const native = provider({
       driver: claude,

@@ -346,6 +346,8 @@ import {
 } from "@t3tools/shared/usageLimits";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
+import { usageAccountForEnvironment } from "./usage/usageAggregation.ts";
+import { subscriptionQuotaProjection } from "./usage/subscriptionQuota.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
 
@@ -2124,6 +2126,22 @@ export const layerWsRpc = (
       const previewAutomationBroker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
       const portDiscovery = yield* PortScanner.PortDiscovery;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+      const canonicalQuota = Effect.fn("server.canonicalQuota")(function* (
+        report: Parameters<typeof subscriptionQuotaProjection>[0],
+      ) {
+        const providers = yield* providerRegistry.getProviders;
+        const now = yield* DateTime.now;
+        const env = yield* HostProcess.Environment;
+        const machine = yield* HostProcess.Hostname;
+        return subscriptionQuotaProjection(
+          report,
+          providers,
+          usageAccountForEnvironment(env),
+          machine,
+          DateTime.toEpochMillis(now),
+          yield* usageLimitSources.current,
+        );
+      });
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
       const acpRegistryCatalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
       const acpRegistryRuntimeCoordinator =
@@ -2484,10 +2502,13 @@ export const layerWsRpc = (
               : directEndpoints.resolve()),
         });
 
+        const hostEnvironment = yield* HostProcess.Environment;
+        const usageAccount = hostEnvironment.T3CODE_USAGE_ACCOUNT?.trim();
         return {
           environment,
           auth,
           cwd: config.cwd,
+          ...(usageAccount ? { usageAccount } : {}),
           hostname: yield* HostProcess.Hostname,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
@@ -3718,8 +3739,52 @@ export const layerWsRpc = (
           processResourceMonitor.readHistory(input),
         [WS_METHODS.serverGetResourceTelemetryHistory]: (input) =>
           resourceTelemetry.readHistory(input),
-        [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
-        [WS_METHODS.serverGetUsageReport]: (input) => usage.readReport(input),
+        [WS_METHODS.serverGetUsageSummary]: Effect.fn("server.getUsageSummary")(function* (input) {
+          const summary = yield* usage.readSummary(input);
+          const quotaWindows =
+            input.quotaHistoryOnly && summary.quotaHistory !== undefined
+              ? (yield* canonicalQuota({
+                  quotaHistory: summary.quotaHistory,
+                  ...(summary.providerQuotaHistories === undefined
+                    ? {}
+                    : { providerQuotaHistories: summary.providerQuotaHistories }),
+                  ...(summary.antigravityQuota === undefined
+                    ? {}
+                    : { antigravityQuota: summary.antigravityQuota }),
+                })).quotaWindows
+              : undefined;
+          return {
+            ...summary,
+            ...(quotaWindows === undefined ? {} : { quotaWindows }),
+          };
+        }),
+        [WS_METHODS.serverGetUsageReport]: Effect.fn("server.getUsageReport")(function* (input) {
+          if (input.mode !== "quota") return yield* usage.readReport(input);
+          const { quotaIntervals, ...quotaInput } = input;
+          const report = yield* usage.readReport({
+            ...quotaInput,
+            refresh: false,
+            accounts: input.accounts ?? [usageAccountForEnvironment(hostEnvironment)],
+            ...(input.quotaSnapshotOnly
+              ? { limit: 512 }
+              : quotaIntervals === undefined
+                ? {}
+                : { quotaIntervals }),
+          });
+          if (report.mode !== "quota") return report;
+
+          return {
+            ...report,
+            ...(input.quotaSnapshotOnly
+              ? {
+                  providerQuotaHistories: [],
+                  quotaHistory: { ...report.quotaHistory, samples: [] },
+                  costs: [],
+                }
+              : {}),
+            ...(yield* canonicalQuota(report)),
+          };
+        }),
         [WS_METHODS.serverGetResetCheck]: () => resetCheck.read,
         [WS_METHODS.serverStartResetCheck]: () => resetCheck.start,
         [WS_METHODS.serverCancelResetCheck]: () => resetCheck.cancel,

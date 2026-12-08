@@ -7,7 +7,12 @@ import type {
 import * as Effect from "effect/Effect";
 import { BUILT_IN_USAGE_DRIVERS } from "../provider/builtInDrivers.ts";
 import { UsageHistoryIndex, type IndexAppend, type IndexInput } from "./usageHistoryIndex.ts";
-import { UsageAggregator, resolveModelAliases } from "./usageAggregation.ts";
+import {
+  makeUsageOwnership,
+  UsageAggregator,
+  resolveModelAliases,
+  type UsageOwnership,
+} from "./usageAggregation.ts";
 import {
   applyCodexServiceTier,
   type parseCodexTierJournal,
@@ -33,6 +38,7 @@ interface Prices {
   modelAliases: ServerSettings["usageModelAliases"];
   tiers: ReturnType<typeof parseCodexTierJournal>;
   fastWindows: ReturnType<typeof parseCodexFastWindows>;
+  ownership: UsageOwnership;
 }
 
 const providerRateModels = new Map(
@@ -46,7 +52,9 @@ function summarize(
   input: UsageSummaryInput,
   providers: readonly UsageProviderKind[],
 ) {
+  const ownership = makeUsageOwnership(snapshot.ownership);
   const aggregator = new UsageAggregator({
+    ownership,
     sinceDay: input.sinceDay,
     untilDay: input.untilDay,
     timeZone: input.timeZone,
@@ -89,7 +97,11 @@ function summarize(
         files: 0,
         sessions: new Set(),
         quota: new QuotaCostAccumulator(
-          source.provider === intervalProvider ? (input.quotaIntervals ?? []) : [],
+          source.provider === intervalProvider &&
+            ownership({ provider: source.provider, sourcePath: source.resolvedHomePath })
+              .account === snapshot.ownership.localAccount
+            ? (input.quotaIntervals ?? [])
+            : [],
           snapshot.rates,
           overrides,
           intervalProvider,
@@ -103,7 +115,10 @@ function summarize(
       if (aggregator.addGroup(group)) {
         contributed = true;
         if (group.sessionId.length > 0) rollup.sessions.add(group.sessionId);
-        if (input.quotaIntervals !== undefined)
+        if (
+          input.quotaIntervals !== undefined &&
+          ownership(group).account === snapshot.ownership.localAccount
+        )
           rollup.quota.addGroup(group, window.sinceTimeMs, window.untilTimeMs);
       }
     }
@@ -111,7 +126,11 @@ function summarize(
       if (aggregator.addPriced(priced)) {
         contributed = true;
         if (priced.record.sessionId.length > 0) rollup.sessions.add(priced.record.sessionId);
-        if (input.quotaIntervals !== undefined) rollup.quota.addPriced(priced);
+        if (
+          input.quotaIntervals !== undefined &&
+          ownership(priced.record).account === snapshot.ownership.localAccount
+        )
+          rollup.quota.addPriced(priced);
       }
     }
     if (contributed) rollup.files += 1;
@@ -163,6 +182,7 @@ export function makeScanHistory(
       }
       const aggregator = new UsageAggregator({
         ...prices,
+        ownership: makeUsageOwnership(prices.ownership),
         modelAliases: resolveModelAliases(prices.modelAliases),
         priceOverrides: createOverrideRateTable(prices.priceOverrides),
         rateModel: (provider, model) => providerRateModels.get(provider)?.(model),

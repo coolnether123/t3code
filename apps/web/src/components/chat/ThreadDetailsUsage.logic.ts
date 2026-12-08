@@ -1,3 +1,4 @@
+import type { UsageReportQuota } from "@t3tools/contracts";
 import {
   EnvironmentId,
   type ProviderInstanceId,
@@ -52,33 +53,6 @@ export function resolveThreadDetailsLimits(
   return hubPool(provider.driver, model, providers, hubs, now) ?? { kind: "instance", limits: own };
 }
 
-export function resolveThreadHttpQuotas(
-  providerInstanceId: ProviderInstanceId | null,
-  sources: UsageLimitSourceSnapshots,
-) {
-  if (providerInstanceId === null) return [];
-  return sources.flatMap((source) =>
-    source.kind === "http"
-      ? (source.quotaAccounts ?? []).flatMap((account) =>
-          account.providerInstanceId === providerInstanceId
-            ? account.windows.map((window) => ({
-                key: JSON.stringify([source.id, account.id, window.id]),
-                accountLabel: account.label,
-                window,
-              }))
-            : [],
-        )
-      : [],
-  );
-}
-
-export function nextPoolReset(window: LimitPoolWindow, now: number) {
-  const pooled = window.members.length > 1;
-  return (
-    window.resets.find((reset) => reset.at > now && (!pooled || reset.restoresPercent > 0)) ?? null
-  );
-}
-
 function hubPool(
   driver: ServerProvider["driver"],
   model: string | null,
@@ -124,4 +98,42 @@ export function poolSources(window: LimitPoolWindow) {
   );
   const signedIn = window.members.some(({ account }) => account.environments.length > 0);
   return { hubs: [...new Set(hubs)], signedIn };
+}
+
+/** Route with provider metadata and display only windows from the saved quota report. */
+export function savedThreadQuota(
+  quota: UsageReportQuota,
+  instanceId: ProviderInstanceId,
+  driver: string | null,
+  model: string | null,
+  providers: readonly ServerProvider[],
+  sources: UsageLimitSourceSnapshots,
+): UsageReportQuota {
+  const routed = collectProviderUsageLimits(
+    instanceId,
+    providers,
+    sources,
+    Date.parse(quota.readAt),
+    model,
+  );
+  const ids = new Set(
+    routed?.accounts.map((account) => JSON.stringify([account.driver, account.id])),
+  );
+  const subscriptions = (quota.quotaSubscriptions ?? []).filter((subscription) =>
+    subscription.source === "http"
+      ? subscription.instanceIds.includes(instanceId)
+      : ids.has(subscription.id) ||
+        (routed === null && subscription.instanceIds.includes(instanceId)),
+  );
+  const selected = new Set(subscriptions.map(({ id }) => id));
+  return {
+    ...quota,
+    quotaSubscriptions: subscriptions,
+    quotaWindows: (quota.quotaWindows ?? []).filter((row) =>
+      row.subscriptionId === undefined
+        ? selected.size === 0 &&
+          (row.provider === driver || (driver === "antigravity" && row.provider === "gemini"))
+        : selected.has(row.subscriptionId),
+    ),
+  };
 }

@@ -181,6 +181,7 @@ export type LimitPresentations = ReadonlyMap<
     readonly serverConfig: {
       readonly providers: readonly ServerProvider[];
       readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
+      readonly usageAccount?: string | undefined;
     } | null;
   }
 >;
@@ -353,6 +354,14 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
 }
 
 export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
+  const hasJaredEnvironment = [...presentations.values()].some(
+    ({ serverConfig }) => serverConfig?.usageAccount === "jared",
+  );
+  const scoped = hasJaredEnvironment
+    ? new Map(
+        [...presentations].filter(([, { serverConfig }]) => serverConfig?.usageAccount === "jared"),
+      )
+    : presentations;
   const accounts = new Map<string, LimitAccount>();
   const creditSources = new Map<string, LimitAccount>();
   const hubRedeems = new Map<string, LimitAccount>();
@@ -425,8 +434,8 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       },
     });
   };
-  const resolveKey = limitAccountKeyResolver(presentations);
-  for (const [environmentId, presentation] of presentations) {
+  const resolveKey = limitAccountKeyResolver(scoped);
+  for (const [environmentId, presentation] of scoped) {
     const label = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
@@ -444,8 +453,8 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       });
     }
   }
-  const labelEnvironment = presentations.size > 1;
-  for (const [environmentId, presentation] of presentations) {
+  const labelEnvironment = scoped.size > 1;
+  for (const [environmentId, presentation] of scoped) {
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       const sourceLabel = labelEnvironment
         ? `${presentation.entry.target.label} · ${source.label}`
@@ -1078,22 +1087,57 @@ export function collectProviderUsageLimits(
     shownHubs.flatMap((source) => source.accounts.filter(routes).map((account) => account.driver)),
   );
   if (drivers.size === 0) drivers.add(selected.driver);
-  if (![...drivers].some((driver) => hasProviderUsageLimits(driver, providers, sources))) {
+  return collectRoutedUsageLimits(
+    drivers,
+    providers,
+    sources,
+    shownHubs,
+    routes,
+    hubs.length > 0,
+    now,
+  );
+}
+
+export function collectUsageLimitsForDriver(
+  driver: ServerProvider["driver"],
+  providers: readonly ServerProvider[],
+  sources: UsageLimitSourceSnapshots,
+  now: number,
+): UsageLimitsReport | null {
+  return collectRoutedUsageLimits(
+    new Set([driver]),
+    providers,
+    sources,
+    sources,
+    (account) => account.driver === driver,
+    false,
+    now,
+  );
+}
+
+function collectRoutedUsageLimits(
+  drivers: ReadonlySet<ServerProvider["driver"]>,
+  providers: readonly ServerProvider[],
+  sources: UsageLimitSourceSnapshots,
+  shownHubs: UsageLimitSourceSnapshots,
+  routes: (account: UsageLimitSourceAccount) => boolean,
+  routed: boolean,
+  now: number,
+): UsageLimitsReport | null {
+  if (![...drivers].some((driver) => hasProviderUsageLimits(driver, providers, sources)))
     return null;
-  }
   const resolveKey = accountKeyResolver([
     ...providers.filter((provider) => provider.enabled).map(nativeReport),
     ...sources.flatMap((source) => source.accounts),
   ]);
   // Behind a hub, a local login counts only when it is one of the accounts the hub routes to.
-  const routedKeys =
-    hubs.length > 0
-      ? new Set(hubs.flatMap((source) => source.accounts.filter(routes).map(resolveKey)))
-      : null;
+  const routedKeys = routed
+    ? new Set(shownHubs.flatMap((source) => source.accounts.filter(routes).map(resolveKey)))
+    : null;
   type NativeSnapshot = { provider: ServerProvider; limits: ServerProviderUsageLimits };
   const nativeByAccount = new Map<
     string,
-    { usage: NativeSnapshot; credits: NativeSnapshot | null }
+    { usage: NativeSnapshot; credits: NativeSnapshot | null; instanceIds: ProviderInstanceId[] }
   >();
   for (const provider of providersWithLimits(providers)) {
     if (!drivers.has(provider.driver) || !provider.usageLimits) continue;
@@ -1119,6 +1163,7 @@ export function collectProviderUsageLimits(
     nativeByAccount.set(key, {
       usage: providerWins ? snapshot : previous.usage,
       credits,
+      instanceIds: [...(previous?.instanceIds ?? []), provider.instanceId],
     });
   }
   const native = [...nativeByAccount.values()];
@@ -1133,6 +1178,7 @@ export function collectProviderUsageLimits(
   for (const {
     usage: { provider, limits },
     credits,
+    instanceIds,
   } of native) {
     const key = resolveKey(nativeReport(provider));
     // Only a hub this instance reaches may redeem a credit for its thread.
@@ -1165,6 +1211,7 @@ export function collectProviderUsageLimits(
       label: `${provider.displayName?.trim() || String(provider.driver)} [${provider.instanceId}]`,
       ...(provider.auth.label ? { plan: provider.auth.label } : {}),
       instanceId: provider.instanceId,
+      instanceIds,
       resetCreditInput:
         hubCreditId && hubCredits
           ? {

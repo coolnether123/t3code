@@ -179,6 +179,7 @@ export const UsageLimitsReport = Schema.Struct({
       email: Schema.optional(TrimmedNonEmptyString),
       sourceLabel: Schema.optional(TrimmedNonEmptyString),
       instanceId: Schema.optional(ProviderInstanceId),
+      instanceIds: Schema.optional(Schema.Array(ProviderInstanceId)),
       resetCreditInput: Schema.optional(ProviderConsumeResetCreditInput),
       displayName: Schema.optional(Schema.String),
       accentColor: Schema.optional(Schema.String),

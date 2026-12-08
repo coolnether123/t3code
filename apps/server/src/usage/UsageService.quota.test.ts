@@ -80,7 +80,7 @@ describe("history-only usage requests", () => {
         untilTime: "2026-07-04T00:00:00Z",
       };
       yield* writeQuotaCostLedger(
-        path.join(config.stateDir, "usage-quota-cost-ledger.json"),
+        path.join(config.stateDir, "usage-quota-cost-ledger-by-account.json"),
         fingerprints.map((fingerprint) => ({
           key: quotaCostLedgerKey(fingerprint, "tracker-reset"),
           fingerprint,

@@ -189,6 +189,7 @@ export function validatePromptUsageInput(input: UsageReportInput): void {
   new Intl.DateTimeFormat("en", { timeZone: input.timeZone }).format(0);
   if (
     input.providers !== undefined ||
+    input.accounts !== undefined ||
     input.runIds !== undefined ||
     input.quotaIntervals !== undefined ||
     input.resolution !== undefined

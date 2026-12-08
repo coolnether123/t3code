@@ -53,6 +53,17 @@ const keyOf = (fingerprint: UsageSourceFingerprint, intervalId: string) =>
     intervalId,
   ]);
 
+function sameQuotaSource(left: UsageSourceFingerprint, right: UsageSourceFingerprint): boolean {
+  return (
+    left.hostId === right.hostId &&
+    left.provider === right.provider &&
+    left.resolvedHomePath === right.resolvedHomePath &&
+    left.volumeId === right.volumeId &&
+    left.machine === right.machine &&
+    left.physicalSourceId === right.physicalSourceId
+  );
+}
+
 export function quotaCostLedgerKey(
   fingerprint: UsageSourceFingerprint,
   intervalId: string,
@@ -128,7 +139,7 @@ export function upsertQuotaCostLedger(
 ): readonly QuotaCostLedgerRow[] {
   if (
     cost.intervalId !== interval.id ||
-    JSON.stringify(cost.fingerprint) !== JSON.stringify(fingerprint) ||
+    !sameQuotaSource(cost.fingerprint, fingerprint) ||
     !cost.complete ||
     cost.unpricedRecords !== 0 ||
     !Number.isSafeInteger(cost.records) ||

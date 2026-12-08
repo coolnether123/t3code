@@ -25,6 +25,7 @@ interface SavedWindow {
 
 export interface ClaudeQuotaHistoryDocument {
   readonly version: 1;
+  readonly sampleUnit?: "percentLeft";
   readonly windows: Readonly<Record<string, SavedWindow>>;
   /** Last attempt, successful or not. */
   readonly checkedAtMs?: number;
@@ -80,6 +81,7 @@ export function decodeClaudeQuotaHistory(document: unknown): ClaudeQuotaHistoryD
   }
   return {
     version: 1,
+    sampleUnit: "percentLeft",
     windows,
     ...(isFiniteNumber(root.checkedAtMs) ? { checkedAtMs: root.checkedAtMs } : {}),
     ...(typeof root.unavailable === "string" ? { unavailable: root.unavailable } : {}),
@@ -130,7 +132,7 @@ export function appendClaudeQuotaReadings(
       samples: samples.slice(-MAX_SAMPLES_PER_WINDOW),
     };
   }
-  return { version: 1, windows, checkedAtMs: observedAtMs };
+  return { version: 1, sampleUnit: "percentLeft", windows, checkedAtMs: observedAtMs };
 }
 
 /** Records a failed attempt without discarding saved readings. */
@@ -167,7 +169,7 @@ export function claudeQuotaHistories(
     if (provider === "antigravity") return [];
     return [
       {
-        provider: "claude",
+        provider,
         windowId: "seven_day",
         label: "Weekly",
         kind: "weekly",
@@ -192,6 +194,7 @@ export function claudeQuotaHistories(
     samples: window.samples.map(
       ([observedAtMs, remainingPercent, resetsAtMs]): UsageQuotaSample => ({
         observedAt: iso(observedAtMs),
+        percentLeft: remainingPercent,
         remainingPercent,
         resetsAt: iso(resetsAtMs),
       }),

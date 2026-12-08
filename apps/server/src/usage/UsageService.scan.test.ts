@@ -508,7 +508,7 @@ describe("incremental scan integration", () => {
               .rename(from, to)
               .pipe(
                 Effect.tap(() =>
-                  to.endsWith("usage-quota-cost-ledger.json")
+                  to.endsWith("usage-quota-cost-ledger-by-account.json")
                     ? Deferred.succeed(persisted, undefined)
                     : Effect.void,
                 ),
@@ -538,7 +538,7 @@ describe("incremental scan integration", () => {
       ).toBe(true);
       yield* Deferred.await(persisted);
       const saved = yield* readQuotaCostLedger(
-        path.join(config.stateDir, "usage-quota-cost-ledger.json"),
+        path.join(config.stateDir, "usage-quota-cost-ledger-by-account.json"),
       );
       expect(saved.some((row) => row.costUsd === 3 && row.estimatedFromTranscripts)).toBe(true);
       vi.mocked(readTranscriptRecords).mockClear();
@@ -694,6 +694,10 @@ describe("incremental scan integration", () => {
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
           exists: () => Effect.succeed(true),
+          readDirectory: (directory) =>
+            directory.endsWith("native-cli-receipts")
+              ? Effect.succeed([])
+              : fs.readDirectory(directory),
           realPath: (path) => Effect.succeed(path),
           readFileString: (path) =>
             path.endsWith("usage-scan-cache.json")
@@ -1094,7 +1098,7 @@ describe("incremental scan integration", () => {
           resetsAt: "2026-09-07T00:00:00Z",
         };
         yield* fs.writeFileString(
-          path.join(config.stateDir, "usage-quota-cost-ledger.json"),
+          path.join(config.stateDir, "usage-quota-cost-ledger-by-account.json"),
           encodeJson({ version: 1, rows: [saved] }),
         );
         const firstCacheRead = yield* Deferred.make<void>();
