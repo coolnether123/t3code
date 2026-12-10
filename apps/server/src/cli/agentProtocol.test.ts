@@ -67,6 +67,7 @@ const run = {
   contextHandoffId: null,
 };
 const decodeDetail = Schema.decodeSync(Schema.toCodecJson(OrchestrationV2ThreadDetailSnapshot));
+const decodeTurnItem = Schema.decodeSync(Schema.toCodecJson(OrchestrationV2TurnItem));
 const detail = decodeDetail({
   snapshotSequence: 12,
   historyCursor: "older",
@@ -350,6 +351,53 @@ describe("agent snapshot", () => {
       projection: { ...selected.projection, runtimeRequests: [{ ...request, status: "resolved" }] },
     });
     expect(closed.requests).toEqual([]);
+  });
+  it("preserves failure code and message on error activity items", () => {
+    const errorItem = decodeTurnItem({
+      id: "turn-item:error-a",
+      threadId: "thread-a",
+      runId: "run-a",
+      nodeId: "node-a",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "failed",
+      title: "Provider session failed to open",
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      type: "error",
+      failure: {
+        class: "provider_error",
+        code: "t3_workspace_missing",
+        message:
+          "This thread's workspace folder no longer exists or is not a directory: A:\\L\\missing",
+        retryable: null,
+      },
+    });
+    const snapshot = compactAgentSnapshot(identity, shell, {
+      ...detail,
+      projection: {
+        ...detail.projection,
+        turnItems: [errorItem],
+      },
+    });
+    expect(snapshot.activity).toMatchObject([
+      {
+        id: "turn-item:error-a",
+        type: "error",
+        status: "failed",
+        title: "Provider session failed to open",
+        failure: {
+          class: "provider_error",
+          code: "t3_workspace_missing",
+          message:
+            "This thread's workspace folder no longer exists or is not a directory: A:\\L\\missing",
+        },
+      },
+    ]);
   });
   it("pages lists without skipping entries", () => {
     const many = {

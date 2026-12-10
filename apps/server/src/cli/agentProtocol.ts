@@ -473,6 +473,7 @@ export function compactAgentSnapshot(
                 title: item.title,
                 ...("text" in item ? { text: item.text } : {}),
                 ...("message" in item ? { message: item.message } : {}),
+                ...("failure" in item && item.failure ? { failure: item.failure } : {}),
                 ...("activity" in item ? { activity: item.activity } : {}),
               },
               0,
