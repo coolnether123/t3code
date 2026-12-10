@@ -40,7 +40,12 @@ it("pins both paused owners before the candidate starts", async () => {
   ]);
 });
 
-function fixture({ wrongReply = false, runtimePid = 42 } = {}) {
+function fixture({
+  wrongReply = false,
+  runtimePid = 42,
+  rejectDriver = null,
+  exhaustedDrivers = [],
+} = {}) {
   const commands = [];
   let reply;
   const existingThreadId = "existing-thread";
@@ -73,14 +78,25 @@ function fixture({ wrongReply = false, runtimePid = 42 } = {}) {
           return {
             providers: ["codex", "claudeAgent", "antigravity"].map((driver) => ({
               driver,
+              instanceId: driver,
               enabled: true,
               auth: { status: "authenticated" },
               modelCount: 1,
+              ...(exhaustedDrivers.includes(driver)
+                ? { quota: { remainingPercent: 0, resetsAt: "2099-01-01T00:00:00Z" } }
+                : {}),
             })),
           };
         }
         if (request.kind === "act") {
           commands.push(request.action.command);
+          if (
+            rejectDriver &&
+            request.action.command.type === "thread.create" &&
+            request.action.command.modelSelection?.instanceId === rejectDriver
+          ) {
+            return { status: "rejected", reason: "section-context-unsupported" };
+          }
           if (request.action.command.type === "message.dispatch")
             reply = request.action.command.text.split("exactly ")[1].split(".")[0];
           return { status: "accepted" };
@@ -100,17 +116,51 @@ function fixture({ wrongReply = false, runtimePid = 42 } = {}) {
   );
   return { adapter, commands };
 }
-it("deployment proof uses the real agent protocol and archives its labelled reply", async () => {
+it("deployment proof runs one real sectioned thread per ready provider and archives each", async () => {
   const { adapter, commands } = fixture();
   const result = await adapter.health("synthetic");
   NodeAssert.equal(result.ok, true);
   NodeAssert.deepEqual(
     commands.map((command) => command.type),
-    ["thread.create", "message.dispatch", "thread.archive"],
+    [
+      "thread.create",
+      "message.dispatch",
+      "thread.archive",
+      "thread.create",
+      "message.dispatch",
+      "thread.archive",
+      "thread.create",
+      "message.dispatch",
+      "thread.archive",
+    ],
   );
-  NodeAssert.match(commands[0].title, /Deployment verification deploy-proof-/);
+  NodeAssert.deepEqual(
+    result.providerSmoke.map((entry) => entry.driver),
+    ["codex", "claudeAgent", "antigravity"],
+  );
+  NodeAssert.match(commands[0].title, /Deployment verification deploy-proof-codex-/);
   NodeAssert.equal(result.solReply.archived, true);
-  NodeAssert.equal(commands.at(-1).threadId, commands[0].threadId);
+  NodeAssert.equal(commands[2].threadId, commands[0].threadId);
+});
+it("rejecting a non-Codex sectioned thread fails health so deploy rolls back", async () => {
+  const { adapter } = fixture({ rejectDriver: "antigravity" });
+  await NodeAssert.rejects(
+    adapter.health("synthetic"),
+    /Post-update sectioned-thread smoke failed for antigravity.*section-context-unsupported/,
+  );
+});
+it("skips a quota-exhausted provider while still smoking remaining ready providers", async () => {
+  const { adapter } = fixture({ exhaustedDrivers: ["codex"] });
+  const result = await adapter.health("synthetic");
+  NodeAssert.equal(result.ok, true);
+  NodeAssert.deepEqual(
+    result.providerSmoke.map((entry) => entry.driver),
+    ["claudeAgent", "antigravity"],
+  );
+  NodeAssert.deepEqual(
+    result.skippedExhausted.map((entry) => entry.driver),
+    ["codex"],
+  );
 });
 it("a wrong proof reply fails health and still archives the proof thread", async () => {
   const { adapter, commands } = fixture({ wrongReply: true });

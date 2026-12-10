@@ -311,6 +311,13 @@ export async function runNightly(configFile, io = {}) {
         return skip("skipped-busy", receipt.failure);
       return skip("skipped-deploy-preflight", receipt.failure);
     }
+    if (receipt.result === "rolled-back") {
+      ledger.heldCommit = sha;
+      return skip(
+        "held-smoke-failed",
+        `Post-update verification failed; release rolled back and held: ${receipt.failure ?? "rolled-back"}`,
+      );
+    }
     if (deployment.code !== 0 || receipt.result !== "healthy")
       return skip("deploy-failed", "Deployment transaction: " + receipt.result);
     ledger.liveAfter = sha;

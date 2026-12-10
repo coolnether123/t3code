@@ -126,6 +126,83 @@ export function retainSnapshots(config) {
   for (const target of targets) NodeFS.rmSync(target, { recursive: true });
   return targets.map((target) => NodePath.basename(target));
 }
+const DEFAULT_SMOKE_MODELS = Object.freeze({
+  codex: { instanceId: "codex", model: "gpt-6.2-sol", options: [{ id: "effort", value: "low" }] },
+  claudeAgent: {
+    instanceId: "claudeAgent",
+    model: "claude-haiku-5-5",
+    options: [{ id: "effort", value: "low" }],
+  },
+  antigravity: {
+    instanceId: "antigravity",
+    model: "gemini-4-hydrogen",
+    options: [{ id: "thought_level", value: "low" }],
+  },
+});
+
+function isQuotaExhausted(provider, now = Date.now()) {
+  if (provider?.quotaExhausted === true) return true;
+  const windows = [
+    provider?.quota,
+    ...(Array.isArray(provider?.quotaWindows) ? provider.quotaWindows : []),
+  ].filter(Boolean);
+  return windows.some((window) => {
+    const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
+    if (Number.isFinite(resetsAt) && resetsAt <= now) return false;
+    return window.remainingPercent === 0 || window.usedPercent >= 100;
+  });
+}
+
+export function selectReadySmokeProviders(providers, config, now = Date.now()) {
+  const targets = [];
+  const skippedExhausted = [];
+  const seenDrivers = new Set();
+  const ready = (providers ?? []).filter(
+    (provider) =>
+      provider &&
+      provider.enabled !== false &&
+      provider.availability !== "unavailable" &&
+      provider.status !== "unavailable" &&
+      provider.auth?.status !== "unauthenticated" &&
+      provider.modelCount > 0,
+  );
+  for (const provider of ready) {
+    const driver = provider.driver;
+    if (!driver || seenDrivers.has(driver)) continue;
+    seenDrivers.add(driver);
+    const instanceId = provider.instanceId ?? DEFAULT_SMOKE_MODELS[driver]?.instanceId ?? driver;
+    if (isQuotaExhausted(provider, now)) {
+      skippedExhausted.push({ driver, instanceId, reason: "quota-exhausted" });
+      continue;
+    }
+    const configured =
+      driver === "codex" && config?.modelSelection?.model
+        ? { ...config.modelSelection, instanceId: config.modelSelection.instanceId ?? instanceId }
+        : config?.smokeModels?.[driver];
+    const fallbackModel =
+      DEFAULT_SMOKE_MODELS[driver]?.model ??
+      provider.defaultModel ??
+      (Array.isArray(provider.models)
+        ? typeof provider.models[0] === "string"
+          ? provider.models[0]
+          : provider.models[0]?.id
+        : undefined);
+    const modelSelection =
+      configured && typeof configured === "object"
+        ? { ...configured, instanceId: configured.instanceId ?? instanceId }
+        : {
+            instanceId,
+            model: typeof configured === "string" ? configured : fallbackModel,
+            ...(DEFAULT_SMOKE_MODELS[driver]?.options
+              ? { options: DEFAULT_SMOKE_MODELS[driver].options }
+              : {}),
+          };
+    if (!modelSelection.model) continue;
+    targets.push({ driver, modelSelection });
+  }
+  return { targets, skippedExhausted };
+}
+
 export function productionAdapter(config, io = {}) {
   let oldRuntime;
   let switchAt;
@@ -380,7 +457,7 @@ export function productionAdapter(config, io = {}) {
       const existing = await cli(release, { kind: "snapshot", thread: observed.threadId });
       if (existing.thread?.id !== observed.threadId)
         throw new Error("Could not read an existing thread on the new release");
-      const { providerModels, signInDriver } = await until(async () => {
+      const { providerModels, providers, signInDriver } = await until(async () => {
         const { providers } = await cli(release, { kind: "providers" });
         const providerModels = {};
         for (const driver of ["codex", "claudeAgent", "antigravity"]) {
@@ -391,7 +468,7 @@ export function productionAdapter(config, io = {}) {
             instances.length > 0 &&
             instances.every((provider) => provider.auth.status === "unauthenticated")
           ) {
-            return { providerModels, signInDriver: driver };
+            return { providerModels, providers, signInDriver: driver };
           }
           providerModels[driver] = instances.reduce(
             (sum, provider) => sum + provider.modelCount,
@@ -400,11 +477,15 @@ export function productionAdapter(config, io = {}) {
         }
         const missing = Object.keys(providerModels).filter((driver) => !providerModels[driver]);
         if (missing.length > 0) throw new Error(`${missing.join(", ")} did not list models`);
-        return { providerModels };
+        return { providerModels, providers };
       }, 120);
       if (signInDriver) throw new Error(`${signInDriver} requires sign-in`);
-      const threadId = NodeCrypto.randomUUID();
-      const nonce = `deploy-proof-${NodeCrypto.randomUUID()}`;
+      const { targets: smokeTargets, skippedExhausted } = selectReadySmokeProviders(
+        providers,
+        config,
+      );
+      if (smokeTargets.length === 0)
+        throw new Error("No ready non-exhausted provider available for post-update smoke test");
       const act = async (command) => {
         const identity = await cli(release, { kind: "snapshot" });
         const receipt = await cli(release, {
@@ -414,50 +495,81 @@ export function productionAdapter(config, io = {}) {
           runtime: identity.runtime,
           command: { ...command, commandId: NodeCrypto.randomUUID() },
         });
-        if (receipt.status !== "accepted")
-          throw new Error(`${command.type} verification was ${receipt.status}`);
+        if (receipt.status !== "accepted") {
+          const detail = receipt.reason ?? receipt.message ?? receipt.status;
+          throw new Error(`${command.type} verification was ${detail}`);
+        }
       };
-      await act({
-        type: "thread.create",
-        threadId,
-        projectId: config.projectId,
-        title: `Deployment verification ${nonce}`,
-        modelSelection: config.modelSelection,
-        runtimeMode: "approval-required",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "agent",
-        creationSource: "server",
-      });
-      try {
-        await act({
-          type: "message.dispatch",
-          threadId,
-          messageId: NodeCrypto.randomUUID(),
-          text: `Reply with exactly ${nonce}. Do not use tools.`,
-          attachments: [],
-          modelSelection: config.modelSelection,
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "agent",
-          creationSource: "server",
-        });
-        await until(async () => {
-          const detail = await cli(release, { kind: "snapshot", thread: threadId });
-          return (
-            detail.messages.some(
-              (m) => m.role === "assistant" && !m.streaming && m.text.trim() === nonce,
-            ) && !detail.runs.some((r) => ["running", "waiting", "starting"].includes(r.status))
+      const providerSmoke = [];
+      for (const target of smokeTargets) {
+        const threadId = NodeCrypto.randomUUID();
+        const nonce = `deploy-proof-${target.driver}-${NodeCrypto.randomUUID()}`;
+        let created = false;
+        try {
+          await act({
+            type: "thread.create",
+            threadId,
+            projectId: config.projectId,
+            ...(config.smokeSectionId ? { sectionId: config.smokeSectionId } : {}),
+            title: `Deployment verification ${nonce}`,
+            modelSelection: target.modelSelection,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          created = true;
+          await act({
+            type: "message.dispatch",
+            threadId,
+            messageId: NodeCrypto.randomUUID(),
+            text: `Reply with exactly ${nonce}. Do not use tools.`,
+            attachments: [],
+            modelSelection: target.modelSelection,
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          await until(async () => {
+            const detail = await cli(release, { kind: "snapshot", thread: threadId });
+            const failedRun = detail.runs.find((r) => ["failed", "cancelled"].includes(r.status));
+            if (failedRun) {
+              throw new Error(
+                `run ${failedRun.status}: ${failedRun.error ?? failedRun.failure?.code ?? "unknown"}`,
+              );
+            }
+            return (
+              detail.messages.some(
+                (m) => m.role === "assistant" && !m.streaming && m.text.trim() === nonce,
+              ) && !detail.runs.some((r) => ["running", "waiting", "starting"].includes(r.status))
+            );
+          }, 300);
+          providerSmoke.push({
+            driver: target.driver,
+            instanceId: target.modelSelection.instanceId,
+            model: target.modelSelection.model,
+            threadId,
+            archived: true,
+          });
+        } catch (cause) {
+          throw new Error(
+            `Post-update sectioned-thread smoke failed for ${target.driver} (${target.modelSelection.instanceId}): ${cause?.message ?? cause}`,
+            { cause },
           );
-        }, 300);
-      } finally {
-        await act({ type: "thread.archive", threadId });
+        } finally {
+          if (created) await act({ type: "thread.archive", threadId });
+        }
       }
+      const solReply = providerSmoke.find((entry) => entry.driver === "codex") ?? providerSmoke[0];
       return {
         ok: true,
         ...observed,
         providerModels,
-        solReply: { threadId, archived: true },
+        solReply: { threadId: solReply.threadId, archived: true },
+        providerSmoke,
+        skippedExhausted,
         idle,
       };
     },
