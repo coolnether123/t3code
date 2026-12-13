@@ -374,6 +374,80 @@ it.effect("keeps requeueing a failed claim while the database is locked", () =>
   }),
 );
 
+it.effect("stops opening sessions when a run still needs settlement after the retry cap", () =>
+  Effect.gen(function* () {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const effectId = "effect:worker-session-open-retry-cap";
+    const workerId = "worker-session-open-retry-cap";
+    const claimedEffect: EffectOutbox.OrchestrationEffectV2 = {
+      id: effectId,
+      commandId: CommandId.make("command:worker-session-open-retry-cap"),
+      threadId,
+      request: { type: "provider-turn.start", runId },
+      status: "running",
+      attemptCount: 1,
+      availableAt: now,
+      leaseOwner: workerId,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+      lastError: null,
+    };
+    const claims = yield* Ref.make(0);
+    const opens: Array<boolean> = [];
+    const delays: Array<number> = [];
+    let settled = false;
+    const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      claimNext: () =>
+        Ref.updateAndGet(claims, (count) => count + 1).pipe(
+          Effect.map((attemptCount) =>
+            settled ? Option.none() : Option.some({ ...claimedEffect, attemptCount }),
+          ),
+        ),
+      get: () => Effect.succeedSome(claimedEffect),
+      awaitCancellation: () => Effect.never,
+      clearCancellation: () => Effect.void,
+      retry: ({ delayMs }) =>
+        Effect.sync(() => {
+          delays.push(delayMs);
+          return true;
+        }),
+      succeed: () =>
+        Effect.sync(() => {
+          settled = true;
+          return true;
+        }),
+    });
+    const layerExecutor = Layer.mock(EffectWorker.OrchestrationEffectExecutorV2)({
+      execute: (_effect, options) =>
+        Effect.suspend(() => {
+          if (options?.skipSessionOpen) return Effect.void;
+          opens.push(options?.willRetry ?? false);
+          return Effect.fail(
+            new EffectWorker.OrchestrationEffectExecutionError({
+              effectId,
+              effectType: "provider-turn.start",
+              cause: options?.willRetry ? "session open failed" : "failure settlement unavailable",
+            }),
+          );
+        }),
+    });
+    const layerWorker = EffectWorker.layerWithOptions({ workerId }).pipe(
+      Layer.provide(Layer.merge(layerOutbox, layerExecutor)),
+    );
+
+    const processed = yield* EffectWorker.OrchestrationEffectWorkerV2.pipe(
+      Effect.flatMap((worker) => worker.drain(7)),
+      Effect.provide(layerWorker),
+    );
+
+    assert.strictEqual(processed, 6);
+    assert.deepEqual(opens, [true, true, true, true, false]);
+    assert.deepEqual(delays, [100, 200, 400, 800, 1600]);
+    assert.isTrue(settled);
+  }),
+);
+
 it.effect("arms cancellation before the durable pre-execution check", () =>
   Effect.gen(function* () {
     const now = DateTime.formatIso(yield* DateTime.now);

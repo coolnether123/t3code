@@ -1350,6 +1350,61 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
     }),
   );
 
+  it.effect("records a signed Windows replacement once and rejects a later unsigned edit", () =>
+    Effect.gen(function* () {
+      let signed = true;
+      let signatureChecks = 0;
+      const version = "1.5.26";
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand") return Effect.die("unexpected command");
+        const checkingSignature = command.command.endsWith("powershell.exe");
+        if (checkingSignature) signatureChecks += 1;
+        const output = checkingSignature ? (signed ? "verified" : "") : version;
+        const code = ChildProcessSpawner.ExitCode(checkingSignature && !signed ? 1 : 0);
+        const stdout = Stream.fromIterable([new TextEncoder().encode(output)]);
+        return Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(999),
+            stdin: Sink.drain,
+            stdout,
+            stderr: Stream.empty,
+            all: stdout,
+            exitCode: Effect.succeed(code),
+            exitStatus: Effect.succeed({ _tag: "Exited", code }),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            unref: Effect.succeed(Effect.void),
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+          }),
+        );
+      });
+      const { installation, fs, path } = yield* makeHarness({
+        previous: true,
+        platform: "win32",
+        spawner,
+      });
+      const installed = yield* installation.resolve();
+      const recordPath = path.join(installed.managedVersionDirectory!, ".install-complete.json");
+      const replacement = "a new signed Antigravity runtime";
+      yield* fs.writeFileString(installed.executablePath, replacement);
+      const adopted = yield* installation.resolve();
+      expect(adopted).toMatchObject({ executablePath: installed.executablePath, version });
+      const digest = yield* Digest.Digest;
+      const hash = yield* digest.digest(Digest.sha512, new TextEncoder().encode(replacement));
+      expect(yield* fs.readFileString(recordPath)).toContain(Hex.encode(hash));
+      expect((yield* installation.resolve()).version).toBe(version);
+      expect(signatureChecks).toBe(1);
+
+      signed = false;
+      const modified = installed.executablePath + ".modified";
+      yield* fs.writeFileString(modified, "X".repeat(replacement.length));
+      yield* fs.rename(modified, installed.executablePath);
+      expect((yield* installation.resolve().pipe(Effect.flip)).detail).toContain("changed on disk");
+      expect(yield* fs.readFileString(recordPath)).toContain(Hex.encode(hash));
+    }),
+  );
+
   it.effect(
     "locks CLI releases on POSIX, detects on-disk changes, and recovers on same-releaseId reinstall",
     () =>
