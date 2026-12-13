@@ -173,7 +173,10 @@ export function productionAdapter(config, io = {}) {
         const pages = await snapshotPages();
         const router =
           pages[0].voice === undefined
-            ? await http("http://127.0.0.1:8085/health").then((r) => r.json())
+            ? // With the speech router down, no call can be open through it.
+              await http("http://127.0.0.1:8085/health")
+                .then((r) => r.json())
+                .catch(() => null)
             : undefined;
         const evidence = idleEvidence(pages, router);
         return evidence.idle && (!io.checkIdleOnce || !evidence.fallback) ? evidence : undefined;

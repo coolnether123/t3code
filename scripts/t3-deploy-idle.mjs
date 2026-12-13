@@ -43,6 +43,7 @@ export function idleEvidence(pages, router) {
       runtime: first.runtime,
     };
   }
+  if (router === null) return { idle: true, fallback: true, runtime: first.runtime };
   const tenants = router?.speech?.tenants;
   const stopped = (name) =>
     Array.isArray(tenants) && tenants.some((t) => t.id === name && t.running === false);
