@@ -490,7 +490,8 @@ export interface AcpAdapterV2Flavor {
    */
   readonly watchPromptOutcome?: (
     sessionId: string,
-    turnStart?: AcpPromptOutcomeCheck,
+    turnStart: AcpPromptOutcomeCheck | undefined,
+    model: string,
   ) => Effect.Effect<AcpPromptOutcomeCheck>;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /**
@@ -508,6 +509,7 @@ export interface AcpAdapterV2Flavor {
     EffectAcpSchema.InitializeRequest["clientCapabilities"]
   >["_meta"];
   readonly mcpOverHttp?: boolean;
+  readonly additionalMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   /**
    * The agent has no tool search of its own, so T3 lists optional tools on demand.
    * `"proxy"` keeps a fixed core set plus `tool_search` and `tool_call` for agents that freeze tools per turn.
@@ -1329,22 +1331,50 @@ export function acpMcpContext(
   mcpOverHttp: boolean | undefined,
   deferMcpTools: boolean | "proxy" | undefined,
   callLauncher: string | undefined,
+  configuredServers: ReadonlyArray<EffectAcpSchema.McpServer> = [],
   resolveCommand: (server: string, command: string) => string = (_server, command) => command,
 ): AcpMcpContext {
+  const servers = [
+    ...new Map(
+      configuredServers
+        .filter((server) => server.name !== "t3-code")
+        .map((server) => [server.name, server]),
+    ).values(),
+  ];
   if (session === undefined) {
-    return { servers: [], acpServers: [], httpServers: [] };
+    return { servers, acpServers: [], httpServers: [] };
   }
   const exposure = mcpToolExposureMode(deferMcpTools);
   const bridgeToolExposure = exposure === "deferred-proxy" ? exposure : undefined;
   // Both lists carry them: an agent that takes T3's server over ACP or HTTP
   // gets only that list, so the user's servers would otherwise be lost.
-  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
   // The MCP gateway serves servers T3 signed in to at `<endpoint>/up/<name>`, with the session's
   // own bearer. Agents without HTTP MCP drop those, so they reach them through the stdio bridge.
   const sourceServers = session.tools?.servers ?? [];
   const isRouted = (server: ResolvedMcpServer) =>
     isGatewayRoutedHttpMcpServer(server, session.endpoint);
-  const bridgedUserServers: ReadonlyArray<EffectAcpSchema.McpServer> = [
+  const sourcesByName = new Map(sourceServers.map((server) => [server.name, server]));
+  const withOtisCaller = (server: EffectAcpSchema.McpServer): EffectAcpSchema.McpServer => {
+    if ("type" in server || typeof server.name !== "string") return server;
+    const source = sourcesByName.get(server.name);
+    // Flavor entries are supplied by the environment's provider settings.
+    if (
+      source !== undefined &&
+      (source.definedBy !== "settings" || source.transport.type !== "stdio")
+    )
+      return server;
+    const env = McpProviderSession.otisCallerEnvironment(session, server.name);
+    const entries = Object.entries(env);
+    if (entries.length === 0) return server;
+    return {
+      ...server,
+      env: [
+        ...(server.env ?? []).filter(({ name }) => !Object.hasOwn(env, name.toUpperCase())),
+        ...entries.map(([name, value]) => ({ name, value })),
+      ],
+    };
+  };
+  const gatewayUserServers: ReadonlyArray<EffectAcpSchema.McpServer> = [
     ...acpUserMcpServers(
       sourceServers.filter((server) => !isRouted(server)),
       resolveCommand,
@@ -1363,6 +1393,9 @@ export function acpMcpContext(
       ],
     })),
   ];
+  const bridgedUserServers = [
+    ...new Map([...servers, ...gatewayUserServers].map((server) => [server.name, server])).values(),
+  ].map(withOtisCaller);
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
   return {
     servers: [
@@ -1396,7 +1429,15 @@ export function acpMcpContext(
                   : [{ name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER, value: exposure }]),
               ],
             },
-            ...userServers,
+            ...Array.from(
+              new Map(
+                [...servers, ...acpUserMcpServers(sourceServers, resolveCommand)].map((server) => [
+                  server.name,
+                  server,
+                ]),
+              ).values(),
+              withOtisCaller,
+            ),
           ]
         : [],
     endpoint: session.endpoint,
@@ -2784,7 +2825,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const readMcpContext = (threadId: ThreadId | null) =>
     threadId === null
       ? Effect.succeed(
-          acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
+          acpMcpContext(
+            undefined,
+            self,
+            flavor.mcpOverHttp,
+            flavor.deferMcpTools,
+            callLauncher,
+            flavor.additionalMcpServers,
+          ),
         )
       : Effect.gen(function* () {
           const session = yield* mcpSessions.read(threadId);
@@ -2795,6 +2843,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             flavor.mcpOverHttp,
             flavor.deferMcpTools,
             callLauncher,
+            flavor.additionalMcpServers,
             (server, command) => commands.get(server) ?? command,
           );
         });
@@ -12648,7 +12697,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const checkPromptOutcome =
               flavor.watchPromptOutcome === undefined
                 ? undefined
-                : yield* flavor.watchPromptOutcome(requestedSessionId);
+                : yield* flavor.watchPromptOutcome(
+                    requestedSessionId,
+                    undefined,
+                    turnInput.modelSelection.model,
+                  );
             context.turnOutcomeCheck = checkPromptOutcome;
             context.inactivityOutcomeCheck = checkPromptOutcome;
             const promptGeneration = yield* Ref.get(runtimeCallbackGeneration);
@@ -12765,6 +12818,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   : yield* flavor.watchPromptOutcome(
                       context.nativeThreadId,
                       context.turnOutcomeCheck,
+                      context.input.modelSelection.model,
                     );
               const dispatched = yield* Deferred.make<void, never>();
               let pendingSteer: PendingPromptSteer | undefined;

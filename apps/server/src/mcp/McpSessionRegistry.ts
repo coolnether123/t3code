@@ -1,10 +1,21 @@
-import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  ProviderInstanceId,
+  ThreadId,
+  type ModelSelection,
+  type ProviderDriverKind,
+  type RuntimeMode,
+  type TurnId,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as Option from "effect/Option";
 import * as Context from "effect/Context";
+import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
+import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
@@ -12,15 +23,24 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import { routineSpan } from "@t3tools/shared/observability";
+import { causeErrorTag, routineSpan } from "@t3tools/shared/observability";
 
 export interface McpCredentialRequest {
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;
-  /** False omits the preview capability wherever the token is honored. Defaults to full access. */
+  readonly providerDriverKind?: ProviderDriverKind | undefined;
+  readonly modelSelection?: ModelSelection | undefined;
+  readonly runtimeMode?: RuntimeMode | undefined;
+  readonly workingDirectory?: string | undefined;
+  /**
+   * When false, the credential is minted without the "preview" capability so
+   * the user's choice to withhold agent browser access holds everywhere the
+   * token is honored. Defaults to full access.
+   */
   readonly browserToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
+  readonly otisCallerMcpServer?: string | undefined;
 }
 
 export interface McpIssuedCredential {
@@ -32,7 +52,19 @@ export interface McpSessionRegistryShape {
   readonly resolve: (
     rawToken: string,
   ) => Effect.Effect<McpInvocationContext.McpThreadInvocationScope | undefined>;
-  readonly touch: (threadId: ThreadId) => Effect.Effect<void>;
+  readonly verifyOtisCaller: (
+    threadId: ThreadId,
+    token: Redacted.Redacted<string>,
+  ) => Effect.Effect<
+    | (McpInvocationContext.McpThreadInvocationScope & { readonly otisCallerBridge: string })
+    | undefined
+  >;
+  readonly touch: (
+    threadId: ThreadId,
+    modelSelection?: ModelSelection,
+    parentTurnId?: TurnId,
+  ) => Effect.Effect<void>;
+  readonly revokeOtisCaller: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeAll: Effect.Effect<void>;
@@ -50,6 +82,7 @@ interface AliveMark {
 
 interface CredentialRecord {
   readonly tokenHash: string;
+  readonly otisCaller?: { readonly bridge: string; readonly hash: Uint8Array };
   readonly scope: McpInvocationContext.McpThreadInvocationScope;
   readonly lastAlive: AliveMark;
   /** Set when a request finds the token idle; only `touch` clears it, whatever the clocks do. */
@@ -114,10 +147,17 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     ? `http://${getHttpMcpEndpointHost(httpServer.address.address)}:${httpServer.address.port}/mcp`
     : "http://127.0.0.1/mcp";
 
+  const digestToken = (token: string) =>
+    digest.digest(Digest.sha256, new TextEncoder().encode(token));
   const hashToken = (token: string) =>
-    digest
-      .digest(Digest.sha256, new TextEncoder().encode(token))
-      .pipe(Effect.map(bytesToHex), Effect.orDie);
+    digestToken(token).pipe(Effect.map(bytesToHex), Effect.orDie);
+
+  const mintOtisCaller = Effect.fn("McpSessionRegistry.mintOtisCaller")(function* () {
+    const bytes = yield* random.randomBytes(32);
+    const token = `t3oc1.${tokenFromBytes(bytes)}`;
+    const hash = yield* digestToken(token);
+    return { token: Redacted.make(token), hash };
+  });
 
   const issue: McpSessionRegistryShape["issue"] = Effect.fn("McpSessionRegistry.issue")(
     function* (request) {
@@ -125,6 +165,19 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       const providerSessionId = yield* random.uuidV4();
       const rawToken = yield* random.randomBytes(32).pipe(Effect.map(tokenFromBytes), Effect.orDie);
       const tokenHash = yield* hashToken(rawToken);
+      const otisCaller =
+        request.otisCallerMcpServer === undefined
+          ? undefined
+          : yield* mintOtisCaller().pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterrupts(cause)
+                  ? Effect.interrupt
+                  : Effect.logWarning("Could not issue an Otis caller credential").pipe(
+                      Effect.annotateLogs({ errorTag: causeErrorTag(cause) }),
+                      Effect.as(undefined),
+                    ),
+              ),
+            );
       const browserToolsAvailable = request.browserToolsAvailable ?? true;
       const scope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
@@ -147,7 +200,15 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       };
       yield* SynchronizedRef.update(state, ({ records }) => {
         const next = new Map(records);
-        next.set(tokenHash, { tokenHash, scope, lastAlive: issuedAlive, expired: false });
+        next.set(tokenHash, {
+          tokenHash,
+          scope,
+          lastAlive: issuedAlive,
+          expired: false,
+          ...(otisCaller === undefined || request.otisCallerMcpServer === undefined
+            ? {}
+            : { otisCaller: { bridge: request.otisCallerMcpServer, hash: otisCaller.hash } }),
+        });
         return { records: next };
       });
       return {
@@ -160,6 +221,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           authorizationHeader: `Bearer ${rawToken}`,
           browserToolsAvailable: scope.capabilities.has("preview"),
           capabilities: scope.capabilities,
+          ...(otisCaller === undefined || request.otisCallerMcpServer === undefined
+            ? {}
+            : { otisCaller: { serverName: request.otisCallerMcpServer, token: otisCaller.token } }),
         },
       };
     },
@@ -185,14 +249,64 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     });
   });
 
+  const verifyOtisCaller: McpSessionRegistryShape["verifyOtisCaller"] = Effect.fn(
+    "McpSessionRegistry.verifyOtisCaller",
+  )(function* (threadId, token) {
+    const value = Redacted.value(token);
+    if (!/^t3oc1\.[A-Za-z0-9_-]{43}$/.test(value)) return undefined;
+    const hash = yield* digestToken(value).pipe(Effect.orElseSucceed(() => undefined));
+    if (hash === undefined) return undefined;
+    const alive = yield* currentAliveMark;
+    const { records } = yield* SynchronizedRef.get(state);
+    for (const record of records.values()) {
+      if (
+        record.scope.thread.threadId === threadId &&
+        !record.expired &&
+        record.otisCaller !== undefined &&
+        idleMs(record.lastAlive, alive) <= livenessWindowMs &&
+        Mac.timingSafeEqual(record.otisCaller.hash, hash)
+      ) {
+        return { ...record.scope, otisCallerBridge: record.otisCaller.bridge };
+      }
+    }
+    return undefined;
+  });
+
+  const revokeOtisCaller: McpSessionRegistryShape["revokeOtisCaller"] = (providerSessionId) =>
+    SynchronizedRef.update(state, ({ records }) => {
+      const next = new Map(records);
+      for (const [hash, record] of records) {
+        if (
+          record.scope.thread.providerSessionId !== providerSessionId ||
+          record.otisCaller === undefined
+        )
+          continue;
+        const { otisCaller: _revoked, ...retained } = record;
+        next.set(hash, retained);
+      }
+      return { records: next };
+    });
+
   const touch: McpSessionRegistryShape["touch"] = Effect.fn("McpSessionRegistry.touch")(
-    function* (threadId) {
+    function* (threadId, modelSelection, parentTurnId) {
       const alive = yield* currentAliveMark;
       yield* SynchronizedRef.update(state, ({ records }) => {
         const next = new Map(records);
         for (const [tokenHash, record] of records) {
           if (record.scope.thread.threadId === threadId) {
-            next.set(tokenHash, { ...record, lastAlive: alive, expired: false });
+            next.set(tokenHash, {
+              ...record,
+              lastAlive: alive,
+              expired: false,
+              scope: {
+                ...record.scope,
+                thread: {
+                  ...record.scope.thread,
+                  ...(modelSelection === undefined ? {} : { parentModelSelection: modelSelection }),
+                  ...(parentTurnId === undefined ? {} : { parentTurnId }),
+                },
+              },
+            });
           }
         }
         return { records: next };
@@ -208,6 +322,8 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
   return McpSessionRegistry.of({
     issue,
     resolve,
+    verifyOtisCaller,
+    revokeOtisCaller,
     touch,
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
       function* (providerSessionId) {
@@ -241,8 +357,23 @@ const make = Effect.acquireRelease(
 
 export const layer = Layer.effect(McpSessionRegistry, make);
 
-export const touchActiveMcpThread = (threadId: ThreadId): Effect.Effect<void> =>
-  activeMcpSessionRegistry ? activeMcpSessionRegistry.touch(threadId) : Effect.void;
+export const issueActiveMcpCredential = (
+  request: McpCredentialRequest,
+): Effect.Effect<McpIssuedCredential | undefined> =>
+  activeMcpSessionRegistry
+    ? activeMcpSessionRegistry
+        .revokeThread(request.threadId)
+        .pipe(Effect.andThen(activeMcpSessionRegistry.issue(request)))
+    : Effect.undefined;
+
+export const touchActiveMcpThread = (
+  threadId: ThreadId,
+  modelSelection?: ModelSelection,
+  parentTurnId?: TurnId,
+): Effect.Effect<void> =>
+  activeMcpSessionRegistry
+    ? activeMcpSessionRegistry.touch(threadId, modelSelection, parentTurnId)
+    : Effect.void;
 
 export const __testing = {
   make: makeWithOptions,

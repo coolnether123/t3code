@@ -500,7 +500,11 @@ const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => false));
     if (ownIsRepository) return own;
     const { folders } = yield* workspaceFolders
-      .forThread({ projectId: thread.projectId, worktreePath: thread.worktreePath })
+      .forThread({
+        projectId: thread.projectId,
+        worktreePath: thread.worktreePath,
+        discovery: "scan",
+      })
       .pipe(
         Effect.mapError(
           (error) =>

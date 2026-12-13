@@ -15,6 +15,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as FiberHandle from "effect/FiberHandle";
@@ -245,6 +246,10 @@ interface AntigravityProviderOptions {
   readonly clearUsage?: Effect.Effect<void>;
   /** The signed-in Google account's email, read only with usage access. */
   readonly readAccountEmail?: Effect.Effect<string | undefined>;
+  readonly quotaSampling?: {
+    readonly interval: Effect.Effect<Duration.Duration>;
+    readonly allowed: Effect.Effect<boolean>;
+  };
   readonly resolveMaintenance?: Effect.Effect<ProviderMaintenanceCapabilities>;
   /** Republishes the snapshot when something `stampIdentity` reads besides the draft changes. */
   readonly snapshotInputChanges?: Stream.Stream<unknown>;
@@ -355,7 +360,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
 
   // The quota read can take 30 seconds, so it never blocks readiness or a session start.
   // One read at a time; sign-in, sign-out and revoked access interrupt it, so no stale read lands.
-  const usageRead = yield* FiberHandle.make();
+  const usageRead = yield* FiberHandle.make<void, never>();
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
   const applyUsageLimits = yield* Deferred.make<ManagedServerProvider["applyUsageLimits"]>();
   const scope = yield* Effect.scope;
@@ -381,7 +386,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     if (
       throttled &&
       lastUsageReadAt !== undefined &&
-      now - lastUsageReadAt < USAGE_REFRESH_INTERVAL_MS
+      now - lastUsageReadAt <
+        (options.quotaSampling
+          ? Duration.toMillis(yield* options.quotaSampling.interval)
+          : USAGE_REFRESH_INTERVAL_MS)
     ) {
       return;
     }
@@ -389,6 +397,22 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     yield* FiberHandle.run(
       usageRead,
       withUsageAccess(usageAccess, options.probeUsage).pipe(
+        Effect.flatMap((reading) => {
+          if (
+            !throttled ||
+            reading.unavailable?.reason !== "probeFailed" ||
+            !options.quotaSampling ||
+            !options.probeUsage
+          )
+            return Effect.succeed(reading);
+          const probe = options.probeUsage;
+          return Effect.sleep("30 seconds").pipe(
+            Effect.andThen(options.quotaSampling.allowed),
+            Effect.flatMap((allowed) =>
+              allowed ? withUsageAccess(usageAccess, probe) : Effect.succeed(reading),
+            ),
+          );
+        }),
         Effect.flatMap((probed) =>
           SubscriptionRef.update(metadata, (state) => ({
             ...state,
@@ -410,6 +434,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             Effect.forkIn(scope),
           ),
         ),
+        Effect.asVoid,
       ),
       // Store the fiber before it runs, so a sign-out during the read can interrupt it.
       { onlyIfMissing: true, startImmediately: false },
@@ -562,6 +587,19 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   yield* Deferred.succeed(republish, managed.refresh);
   yield* Deferred.succeed(applyUsageLimits, managed.applyUsageLimits);
 
+  const sampling = options.quotaSampling;
+  if (settings.enabled && sampling) {
+    // Healthy provider snapshots stop polling. Quota history still needs fresh readings.
+    yield* Effect.gen(function* () {
+      const interval = yield* sampling.interval;
+      yield* Effect.sleep(interval);
+      const state = yield* SubscriptionRef.get(metadata);
+      if (state.draft.auth.status !== "unauthenticated" && (yield* sampling.allowed)) {
+        yield* refreshUsage(true);
+      }
+    }).pipe(Effect.forever, Effect.forkScoped);
+  }
+
   const onSessionStarted = Effect.fn("AntigravityProvider.onSessionStarted")(function* (
     started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
     cwd?: string,
@@ -661,7 +699,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       : storeSession;
     yield* rememberRuntimeModes(previousModes, supportedRuntimeModes);
     if (!accountChanged && (!before.draft.usageLimits || before.draft.usageLimits.unavailable)) {
-      yield* refreshUsage();
+      yield* refreshUsage(true);
     }
   });
 
@@ -803,8 +841,18 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         usageAccess.pipe(
           Effect.flatMap((allowed) => {
             if (!allowed && options.probeUsage && settings.enabled) return denyUsage;
-            if (fresh) lastUsageReadAt = undefined;
-            return managed.refreshUsage?.() ?? Effect.void;
+            if (!fresh) return managed.refreshUsage?.() ?? Effect.void;
+            return Effect.gen(function* () {
+              const current = yield* getSnapshot;
+              if (
+                !current.enabled ||
+                !current.installed ||
+                current.auth.status === "unauthenticated"
+              )
+                return;
+              yield* refreshUsage(true);
+              yield* FiberHandle.awaitEmpty(usageRead);
+            });
           }),
         ),
     } satisfies ManagedServerProvider,

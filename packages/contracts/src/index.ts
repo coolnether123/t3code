@@ -80,5 +80,8 @@ export * from "./agentFeedback.ts";
 export * from "./secretReference.ts";
 export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
+export * from "./otisUsage.ts";
+export * from "./resetCheck.ts";
+export * from "./communityCheck.ts";
 
 export * from "./readAloud.ts";

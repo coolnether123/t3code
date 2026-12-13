@@ -158,6 +158,8 @@ export type ThreadToolOverrides = typeof ThreadToolOverrides.Type;
 
 /** An MCP server as a provider session receives it: secrets materialized, enabled only. */
 export interface ResolvedMcpServer {
+  /** The scope that defined or last replaced the transport. */
+  readonly definedBy?: "settings" | "project" | undefined;
   readonly name: McpServerName;
   readonly transport: McpServerTransport;
 }

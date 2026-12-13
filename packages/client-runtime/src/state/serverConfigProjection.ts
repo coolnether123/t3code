@@ -275,6 +275,12 @@ export function applyServerConfigProjection(
           source: "live",
         });
       });
+    case "weeklyPlanReadingsUpdated":
+      return Option.map(current, (projection) => ({
+        config: { ...projection.config, weeklyPlanReadings: event.payload },
+        latestEvent: event,
+        source: "live",
+      }));
     case "usageLimitSourcesUpdated":
       return Option.map(current, (projection) => ({
         config: {

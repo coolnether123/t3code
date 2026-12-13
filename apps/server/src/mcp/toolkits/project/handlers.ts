@@ -6,6 +6,8 @@ import {
   type ModelSelection,
   ThreadId,
   OrchestratorMcpFailure,
+  OTIS_BRIDGE_OPERATOR_MESSAGE,
+  ServerSettingsError,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
   type TaskFolderError,
@@ -68,9 +70,18 @@ import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isServerSettingsError = Schema.is(ServerSettingsError);
 
 function projectFailure(error: Project.ProjectServiceError) {
-  if (error._tag === "ProjectOperationError") return unavailable();
+  if (error._tag === "ProjectOperationError") {
+    if (isServerSettingsError(error.cause) && error.cause.operation === "write-operator-setting") {
+      return new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: OTIS_BRIDGE_OPERATOR_MESSAGE,
+      });
+    }
+    return unavailable();
+  }
   const message =
     error._tag === "ProjectInvalidError"
       ? error.detail
@@ -899,7 +910,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           });
         const commandId = yield* newCommandId();
         const created = yield* projects
-          .create({ ...input, workspaceRoot, commandId, projectId: ProjectId.make(commandId) })
+          .create({
+            ...input,
+            workspaceRoot,
+            commandId,
+            projectId: ProjectId.make(commandId),
+            source: "agent",
+          })
           .pipe(Effect.mapError(projectFailure));
         return (yield* withSavedProjectSettingsAfterCreate)(created);
       }),
@@ -911,7 +928,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     Effect.gen(function* () {
       const projects = yield* Project.ProjectService;
       const updated = yield* projects
-        .update({ ...input, commandId: yield* newCommandId() })
+        .update({ ...input, commandId: yield* newCommandId(), source: "agent" })
         .pipe(Effect.mapError(projectFailure));
       return (yield* withSavedProjectSettings)(updated);
     }),
@@ -927,11 +944,16 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         });
       const projects = yield* Project.ProjectService;
       const clones = yield* ProjectCloneTracker.ProjectCloneTracker;
-      return yield* mutateProjectWithClone(projects, clones, {
-        ...input,
-        type: "project.delete",
-        commandId: yield* newCommandId(),
-      }).pipe(Effect.mapError(projectFailure));
+      return yield* mutateProjectWithClone(
+        projects,
+        clones,
+        {
+          ...input,
+          type: "project.delete",
+          commandId: yield* newCommandId(),
+        },
+        "agent",
+      ).pipe(Effect.mapError(projectFailure));
     }),
   ),
   t3_project_clone: McpToolAccess.writesEnvironment(

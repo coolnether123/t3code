@@ -64,9 +64,12 @@ import {
   DpopFailureReason,
   AuthSessionId,
   ForwardCompatibleOptional,
+  EnvironmentId,
+  NonNegativeInt,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import {
   CloudSpeechApiKey,
   CloudSpeechError,
@@ -97,11 +100,19 @@ import {
   OrchestrationV2ShellHttpSnapshot,
   OrchestrationV2ShellResumable,
   OrchestrationV2ThreadBoundedSnapshot,
+  OrchestrationV2Command,
+  OrchestrationV2DispatchCommandResult,
   OrchestrationV2ThreadDetailSnapshot,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadTranscript,
+  OrchestrationV2ThreadShell,
 } from "./orchestrationV2.ts";
 import { Project, ProjectMutation, ProjectSnapshot } from "./project.ts";
+import {
+  ServerProviderAvailability,
+  ServerProviderAuthStatus,
+  ServerProviderState,
+} from "./server.ts";
 import {
   PullRequestDiffInput,
   PullRequestDiffResult,
@@ -308,7 +319,10 @@ export class EnvironmentInternalError extends Schema.TaggedError<EnvironmentInte
   }
 }
 
-export const EnvironmentResourceNotFoundReason = Schema.Literals(["thread_not_found"]);
+export const EnvironmentResourceNotFoundReason = Schema.Literals([
+  "thread_not_found",
+  "otis_caller_not_vouched",
+]);
 export type EnvironmentResourceNotFoundReason = typeof EnvironmentResourceNotFoundReason.Type;
 
 export class EnvironmentResourceNotFoundError extends Schema.TaggedError<EnvironmentResourceNotFoundError>()(
@@ -618,6 +632,52 @@ export const AuthOtherClientSessionsRevokeResult = Schema.Struct({
 });
 export type AuthOtherClientSessionsRevokeResult = typeof AuthOtherClientSessionsRevokeResult.Type;
 
+export const ENVIRONMENT_PROVIDER_SNAPSHOT_LIMIT = 25;
+export const ENVIRONMENT_PROVIDER_MESSAGE_MAX_LENGTH = 2000;
+export const ENVIRONMENT_PROVIDER_TEXT_MAX_LENGTH = 300;
+
+export const EnvironmentProviderStatus = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  displayName: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(ENVIRONMENT_PROVIDER_TEXT_MAX_LENGTH)),
+  ),
+  enabled: Schema.Boolean,
+  status: ServerProviderState,
+  availability: ServerProviderAvailability,
+  message: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(ENVIRONMENT_PROVIDER_MESSAGE_MAX_LENGTH)),
+  ),
+  messageTruncated: Schema.Boolean,
+  version: Schema.NullOr(
+    Schema.String.check(Schema.isMaxLength(ENVIRONMENT_PROVIDER_TEXT_MAX_LENGTH)),
+  ),
+  auth: Schema.Struct({
+    status: ServerProviderAuthStatus,
+    type: Schema.optional(
+      Schema.String.check(Schema.isMaxLength(ENVIRONMENT_PROVIDER_TEXT_MAX_LENGTH)),
+    ),
+    label: Schema.optional(
+      Schema.String.check(Schema.isMaxLength(ENVIRONMENT_PROVIDER_TEXT_MAX_LENGTH)),
+    ),
+  }),
+  modelCount: NonNegativeInt,
+  skillCount: NonNegativeInt,
+  desktopBacked: Schema.optional(Schema.NullOr(Schema.Boolean)),
+});
+export type EnvironmentProviderStatus = typeof EnvironmentProviderStatus.Type;
+
+const EnvironmentProviderSnapshotQuery = {
+  instanceId: Schema.optional(ProviderInstanceId),
+};
+
+export const EnvironmentProviderSnapshotResult = Schema.Struct({
+  providers: Schema.Array(EnvironmentProviderStatus),
+  providerCount: NonNegativeInt,
+  providersOmitted: NonNegativeInt,
+});
+export type EnvironmentProviderSnapshotResult = typeof EnvironmentProviderSnapshotResult.Type;
+
 class EnvironmentMetadataHttpApi extends HttpApiGroup.make("metadata").add(
   HttpApiEndpoint.get("descriptor", "/.well-known/t3/environment", {
     success: ExecutionEnvironmentDescriptor,
@@ -710,6 +770,14 @@ class EnvironmentAuthHttpApi extends HttpApiGroup.make("auth")
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 
+class EnvironmentProvidersHttpApi extends HttpApiGroup.make("providers").add(
+  HttpApiEndpoint.get("snapshot", "/api/providers", {
+    headers: OptionalBearerHeaders,
+    payload: EnvironmentProviderSnapshotQuery,
+    success: EnvironmentProviderSnapshotResult,
+    error: EnvironmentOrchestrationSnapshotErrors,
+  }).middleware(EnvironmentAuthenticatedAuth),
+) {}
 class EnvironmentMcpOAuthHttpApi extends HttpApiGroup.make("mcpOAuth")
   .add(
     HttpApiEndpoint.get("protectedResource", "/.well-known/oauth-protected-resource", {
@@ -795,6 +863,16 @@ export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct(
   pruneOffWindowMessages: Schema.optionalKey(Schema.String),
 });
 
+const AgentThreadNotFound = Schema.Struct({
+  status: Schema.Literal("thread-not-found"),
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+  runtime: Schema.Struct({
+    pid: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    startedAt: TrimmedNonEmptyString,
+  }),
+});
+
 export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
   cursor: TrimmedNonEmptyString,
   throughEntryId: Schema.optional(TrimmedNonEmptyString),
@@ -820,13 +898,58 @@ const EnvironmentOrchestrationThreadHistoryErrors = [
   EnvironmentInternalError,
 ] as const;
 
+const OtisCallerStatus = Schema.Struct({
+  bridge: Schema.NullOr(Schema.String),
+  recentVerifications: Schema.Struct({ vouched: Schema.Int, refused: Schema.Int }),
+});
+
 class EnvironmentOrchestrationHttpApi extends HttpApiGroup.make("orchestration")
+  .add(
+    HttpApiEndpoint.get("otisCallerStatus", "/api/orchestration/otis-caller/status", {
+      headers: OrchestrationProtocolHeaders,
+      success: OtisCallerStatus,
+      error: EnvironmentOrchestrationThreadSnapshotErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("verifyOtisCaller", "/api/orchestration/otis-caller", {
+      headers: OrchestrationProtocolHeaders,
+      payload: Schema.Struct({
+        thread: ThreadId,
+        token: Schema.RedactedFromValue(Schema.String),
+      }),
+      success: Schema.Struct({
+        environmentId: EnvironmentId,
+        runtime: Schema.Struct({ pid: Schema.Int, startedAt: Schema.String }),
+        threadId: ThreadId,
+        providerInstanceId: ProviderInstanceId,
+        status: Schema.Literal("vouched"),
+      }),
+      error: EnvironmentOrchestrationThreadSnapshotErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("dispatch", "/api/orchestration/dispatch", {
+      headers: OrchestrationProtocolHeaders,
+      payload: OrchestrationV2Command,
+      success: OrchestrationV2DispatchCommandResult,
+      error: [EnvironmentRequestInvalidError, ...EnvironmentOrchestrationSnapshotErrors],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
   .add(
     HttpApiEndpoint.get("shellSnapshot", "/api/orchestration/shell", {
       headers: OrchestrationProtocolHeaders,
       query: EnvironmentOrchestrationShellSnapshotQuery,
       success: [OrchestrationV2ShellHttpSnapshot, OrchestrationV2ShellResumable],
       error: EnvironmentOrchestrationSnapshotErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("threadShell", "/api/orchestration/threads/:threadId/shell", {
+      headers: OrchestrationProtocolHeaders,
+      params: EnvironmentOrchestrationThreadSnapshotParams,
+      success: OrchestrationV2ThreadShell,
+      error: EnvironmentOrchestrationThreadSnapshotErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
@@ -851,6 +974,15 @@ class EnvironmentOrchestrationHttpApi extends HttpApiGroup.make("orchestration")
       params: EnvironmentOrchestrationThreadSnapshotParams,
       query: EnvironmentOrchestrationThreadBoundedSnapshotQuery,
       success: OrchestrationV2ThreadBoundedSnapshot,
+      error: EnvironmentOrchestrationThreadSnapshotErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("agentThreadSnapshot", "/api/orchestration/agent/thread-snapshot", {
+      headers: OrchestrationProtocolHeaders,
+      // Delegated thread IDs can exceed the path parameter limit after URL encoding.
+      query: Schema.Struct({ threadId: ThreadId }),
+      success: Schema.Union([AgentThreadNotFound, OrchestrationV2ThreadBoundedSnapshot]),
       error: EnvironmentOrchestrationThreadSnapshotErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )
@@ -1264,6 +1396,7 @@ class EnvironmentWebhooksHttpApi extends HttpApiGroup.make("webhooks")
 export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMetadataHttpApi)
   .add(EnvironmentAuthHttpApi)
+  .add(EnvironmentProvidersHttpApi)
   .add(EnvironmentMcpOAuthHttpApi)
   .add(EnvironmentOrchestrationHttpApi)
   .add(EnvironmentPullRequestsHttpApi)

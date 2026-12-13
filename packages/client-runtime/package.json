@@ -766,6 +766,22 @@
       "types": "./src/pullRequestList.ts",
       "default": "./src/pullRequestList.ts"
     },
+    "./usageRefresh": {
+      "types": "./src/usageRefresh.ts",
+      "default": "./src/usageRefresh.ts"
+    },
+    "./resetCheckPresentation": {
+      "types": "./src/resetCheckPresentation.ts",
+      "default": "./src/resetCheckPresentation.ts"
+    },
+    "./resetAnnouncements": {
+      "types": "./src/resetAnnouncements.ts",
+      "default": "./src/resetAnnouncements.ts"
+    },
+    "./publicResetHistory": {
+      "types": "./src/publicResetHistory.ts",
+      "default": "./src/publicResetHistory.ts"
+    },
     "./model-traits": {
       "types": "./src/modelTraits.ts",
       "default": "./src/modelTraits.ts"

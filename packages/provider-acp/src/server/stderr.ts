@@ -5,11 +5,14 @@ const SIGN_IN_URL_PATTERN = /https?:\/\/accounts\.google\.com[^\s]*/gi;
 const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9._\-+=/]+/gi;
 const BASIC_AUTH_PATTERN = /\bAuthorization:\s*Basic\s+\S+/gi;
 const API_KEY_HEADER_PATTERN = /\bx-api-key:\s*\S+/gi;
+// Scrub complete tokens before truncating the tail; an incomplete one can only be at its end.
+const OTIS_CALLER_TOKEN_PATTERN = /t3oc1\.[A-Za-z0-9_-]{43}/g;
+const OTIS_CALLER_EXCERPT_PATTERN = /t3oc1\.[A-Za-z0-9_-]*/g;
 const SECRET_TOKEN_PATTERN =
   /\b(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|ghp_[A-Za-z0-9]+|xox[a-zA-Z]-[A-Za-z0-9-]+)\b/g;
 
 export function appendAcpStderrTail(current: string, chunk: string): string {
-  const next = `${current}${chunk}`;
+  const next = (current + chunk).replace(OTIS_CALLER_TOKEN_PATTERN, "[redacted]");
   return next.length <= ACP_STDERR_TAIL_MAX_CHARS ? next : next.slice(-ACP_STDERR_TAIL_MAX_CHARS);
 }
 
@@ -18,7 +21,7 @@ export function sanitizeAcpStderrExcerpt(
   homeDirectory: string,
   environment: NodeJS.ProcessEnv = process.env,
 ): string {
-  let result = text.replaceAll("\0", "");
+  let result = text.replaceAll("\0", "").replace(OTIS_CALLER_EXCERPT_PATTERN, "[redacted]");
   const homes = [environment.HOME, environment.USERPROFILE, homeDirectory].filter(
     (value): value is string => typeof value === "string" && value.length > 1,
   );

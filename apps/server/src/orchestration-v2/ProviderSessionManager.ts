@@ -72,6 +72,7 @@ import {
   expandEnvironmentReferences,
 } from "../mcp/mcpEnvironmentReferences.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
+import { selectedOtisCallerMcpServer } from "../mcp/resolveAgentTools.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -782,6 +783,17 @@ export const layerWithOptions = (
             };
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
+      const readOtisCallerSelection = Effect.fn("ProviderSessionManagerV2.readOtisCallerSelection")(
+        function* (threadId: ThreadId) {
+          if (Option.isNone(serverSettings)) return {};
+          return yield* Effect.gen(function* () {
+            const settings = yield* serverSettings.value.getSettings;
+            if (settings.otisCallerMcpServer === undefined) return {};
+            const thread = yield* projectionStore.getThread(threadId);
+            return selectedOtisCallerMcpServer(settings, thread.projectId, thread.toolOverrides);
+          }).pipe(Effect.orElseSucceed(() => ({})));
+        },
+      );
       const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
@@ -816,6 +828,8 @@ export const layerWithOptions = (
               Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
               Effect.orElseSucceed(() => false),
             );
+            const selection = yield* readOtisCallerSelection(threadId);
+            const selectedBridge = "name" in selection ? selection.name : undefined;
             const existing = yield* mcpSessions.read(threadId);
             if (existing !== undefined) {
               // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -833,6 +847,7 @@ export const layerWithOptions = (
                 );
               if (
                 resolved !== undefined &&
+                existing.otisCaller?.serverName === selectedBridge &&
                 resolved.thread.threadId === threadId &&
                 resolved.thread.providerInstanceId === providerInstanceId &&
                 resolved.capabilities.has("preview") === browserToolsAvailable &&
@@ -881,6 +896,7 @@ export const layerWithOptions = (
                 Effect.uninterruptible,
               );
             const credential = yield* mcpSessionRegistry.issue({
+              otisCallerMcpServer: selectedBridge,
               threadId,
               providerInstanceId,
               browserToolsAvailable,

@@ -8,7 +8,7 @@ import {
 } from "./chat/runtimeModeConfig";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { resolveNewThreadModelSelection, USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
@@ -1734,6 +1734,10 @@ export default function ChatView(props: ChatViewProps) {
     providerInstanceId: activeProviderInstanceId,
     model: activeUsageModel,
     providerDriver: activeProviderStatus?.driver ?? null,
+    account: serverConfig?.usageAccount ?? "jared",
+    supported:
+      activeProviderStatus?.slashCommands.some(({ name }) => name === USAGE_LIMITS_COMMAND.name) ??
+      false,
     providers: providerStatuses,
     sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
   });
@@ -2684,6 +2688,7 @@ export default function ChatView(props: ChatViewProps) {
       : false;
   const worktreeRepositoryChoices = useWorktreeRepositoryChoices(activeProject, {
     revalidateOnReturn: isLocalDraftThread || canOverrideServerThreadEnvMode,
+    discoverFromDisk: isLocalDraftThread,
   });
   const workspaceModesOffered = offersWorkspaceModes({
     isScratchProject: activeProjectIsScratch,
@@ -4667,6 +4672,9 @@ export default function ChatView(props: ChatViewProps) {
                     providerInstanceId: activeProviderInstanceId,
                     model: activeUsageModel,
                     providers: providerStatuses,
+                    environmentId,
+                    providerDriver: activeProviderStatus?.driver ?? null,
+                    account: serverConfig?.usageAccount ?? "jared",
                     sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
                     contextWindow: activeContextWindow,
                   }}

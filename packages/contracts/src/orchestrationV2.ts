@@ -77,6 +77,7 @@ import {
   PullRequestWatchUntil,
 } from "./threadPullRequest.ts";
 import {
+  DEFAULT_RUNTIME_MODE,
   ProviderApprovalDecision,
   ProviderApprovalFullAccessOverride,
   ProviderApprovalPushHooks,
@@ -2889,6 +2890,17 @@ export const OrchestrationV2ThreadShellSnapshot = Schema.Struct({
 export type OrchestrationV2ThreadShellSnapshot = typeof OrchestrationV2ThreadShellSnapshot.Type;
 
 export const OrchestrationV2ShellSnapshot = Schema.Struct({
+  voice: Schema.optionalKey(
+    Schema.Struct({
+      coverage: Schema.Literals(["complete", "unavailable"]),
+      count: Schema.Int,
+      openCalls: Schema.Array(Schema.Struct({ callId: Schema.String, threadId: Schema.String })),
+      activeSessions: Schema.Array(
+        Schema.Struct({ threadId: Schema.String, status: Schema.String }),
+      ),
+      observedAt: Schema.String,
+    }),
+  ),
   ...OrchestrationV2ThreadShellSnapshot.fields,
   projects: Schema.Array(OrchestrationProjectShell),
   olderSettled: Schema.optionalKey(OrchestrationV2OlderSettledThreads),
@@ -3474,7 +3486,7 @@ export const OrchestrationV2Command = Schema.Union([
     title: TrimmedNonEmptyString,
     titleRenamed: Schema.optional(Schema.Boolean),
     modelSelection: ModelSelection,
-    runtimeMode: RuntimeMode,
+    runtimeMode: RuntimeMode.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE))),
     interactionMode: ProviderInteractionMode,
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
@@ -4428,7 +4440,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   title: TrimmedNonEmptyString,
   generateTitle: Schema.optional(Schema.Boolean),
   modelSelection: ModelSelection,
-  runtimeMode: RuntimeMode,
+  runtimeMode: RuntimeMode.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE))),
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   /** The group a new thread starts in. Ignored for an existing thread or while Thread groups is off. */

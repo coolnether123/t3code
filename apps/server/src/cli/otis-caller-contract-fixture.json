@@ -1,0 +1,144 @@
+{
+  "request": {
+    "kind": "otis-caller",
+    "thread": "thread:delegated-task:command%3Amcp%3Aaafffab1-e811-458a-ae83-558e542c61ff%3Adelegate-task%3Areview-mobile-reconnect-opus-20260815",
+    "token": "<replace-with-inert-test-input>"
+  },
+  "answer": {
+    "environmentId": "environment:fixture-desktop",
+    "runtime": {
+      "pid": 1234,
+      "startedAt": "2026-12-07T12:00:00.000Z"
+    },
+    "threadId": "thread:delegated-task:command%3Amcp%3Aaafffab1-e811-458a-ae83-558e542c61ff%3Adelegate-task%3Areview-mobile-reconnect-opus-20260815",
+    "providerInstanceId": "fixture-provider",
+    "status": "vouched"
+  },
+  "successExitCode": 0,
+  "refusals": [
+    {
+      "name": "wrongThread",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "wrongEnvironment",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "tampered",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "wrongPrefix",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "missingCredential",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "unknownThread",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "archivedThread",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "expiredCredential",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "revokedCredential",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "serverRestart",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "runtimeMismatch",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "nonLoopbackPeer",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "invalidThreadOrNonStringToken",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: T3 could not vouch for this caller. Start a new provider session or a new T3 thread to load the credential.\n"
+    },
+    {
+      "name": "unknownField",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: Request contains an unknown field.\n"
+    },
+    {
+      "name": "invalidJson",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: Request must contain one valid JSON object.\n"
+    },
+    {
+      "name": "nonLoopbackOrigin",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: Agent CLI requires a bare loopback HTTP server origin from the selected data directory.\n"
+    },
+    {
+      "name": "noRecordedRuntime",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: No running server is recorded for this data directory. Agent commands have no offline fallback.\n"
+    },
+    {
+      "name": "environmentDescriptorMismatch",
+      "exitCode": 1,
+      "stderrPrefix": "Agent request rejected: ",
+      "stderr": "Agent request rejected: Server descriptor does not match the selected environment. No token was issued or transmitted.\n"
+    }
+  ],
+  "threadIds": [
+    {
+      "kind": "uuid",
+      "threadId": "3d7212e5-51ed-41c5-a1d9-140f0635ea00"
+    },
+    {
+      "kind": "delegated",
+      "commandId": "command:mcp:aafffab1-e811-458a-ae83-558e542c61ff:delegate-task:review-mobile-reconnect-opus-20260815",
+      "threadId": "thread:delegated-task:command%3Amcp%3Aaafffab1-e811-458a-ae83-558e542c61ff%3Adelegate-task%3Areview-mobile-reconnect-opus-20260815"
+    },
+    {
+      "kind": "longDelegated",
+      "commandId": "command:mcp:aafffab1-e811-458a-ae83-558e542c61ff:delegate-task:review-mobile-reconnect-opus-20260815:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:project:done",
+      "threadId": "thread:delegated-task:command%3Amcp%3Aaafffab1-e811-458a-ae83-558e542c61ff%3Adelegate-task%3Areview-mobile-reconnect-opus-20260815%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Aproject%3Adone"
+    }
+  ]
+}

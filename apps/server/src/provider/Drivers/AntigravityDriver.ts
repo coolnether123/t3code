@@ -2,9 +2,11 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   AntigravitySettings,
+  DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
   ProviderDriverKind,
   type ProviderInstallState,
   ProviderSetupError,
+  type ServerProviderUsageLimits,
   RuntimeMode,
   type ServerProvider,
   settingsSecretLiteral,
@@ -19,8 +21,9 @@ import {
   type ProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import type { ProviderMaintenanceManagedAction } from "@t3tools/provider-core/server/maintenance";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import {
   NodeRuntimeUnavailableError,
   nodeRuntimeUnavailableMessage,
@@ -31,15 +34,17 @@ import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
-import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -110,6 +115,17 @@ import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIden
 import { readProviderStatusCache, resolveProviderStatusCachePath } from "../providerStatusCache.ts";
 import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./AntigravitySkills.ts";
 
+import {
+  ANTIGRAVITY_QUOTA_HISTORY_FILE,
+  appendClaudeQuotaReadings,
+  decodeClaudeQuotaHistory,
+  emptyClaudeQuotaHistory,
+} from "../../usage/claudeQuotaHistory.ts";
+
+const historyWriteLock = Semaphore.makeUnsafe(1);
+const quotaHistoryJson = Schema.fromJsonString(Schema.Unknown);
+const decodeQuotaHistoryJson = Schema.decodeUnknownEffect(quotaHistoryJson);
+const encodeQuotaHistoryJson = Schema.encodeEffect(quotaHistoryJson);
 const DRIVER = ProviderDriverKind.make("antigravity");
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
 const isNodeRuntimeUnavailableError = Schema.is(NodeRuntimeUnavailableError);
@@ -392,9 +408,9 @@ export const AntigravityDriver: ProviderDriver<
     instanceId,
     displayName,
     accentColor,
+    usageAccess = Effect.succeed(false),
     environment,
     enabled,
-    usageAccess = Effect.succeed(false),
     config,
   }) {
     const digest = yield* Digest.Digest;
@@ -414,6 +430,7 @@ export const AntigravityDriver: ProviderDriver<
     const settings = { ...config, enabled } satisfies AntigravitySettings;
     const auth: AntigravityAuthConfig = {
       authMethod: settings.authMethod,
+      oauthPersonalStorage: settings.oauthPersonalStorage,
       // The instance registry has already read a referenced key from its secret provider.
       apiKey: settingsSecretLiteral(settings.apiKey),
       gcpProject: settings.gcpProject,
@@ -1086,8 +1103,52 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
+    const refreshCatalogSession = Effect.fn("AntigravityDriver.refreshCatalogSession")(function* (
+      publish:
+        | ((
+            started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
+            runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
+          ) => Effect.Effect<void>)
+        | undefined,
+    ) {
+      const processScope = yield* Scope.make();
+      yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
+      yield* authFlow
+        .withProcess(
+          Scope.close(processScope, Exit.void),
+          Effect.gen(function* () {
+            const runtime = yield* makeDisposableRuntime({});
+            const started = yield* runtime.start();
+            if (publish !== undefined) yield* publish(started, runtime);
+          }),
+        )
+        .pipe(Effect.provideService(Scope.Scope, processScope));
+    }, Effect.scoped);
+    const historyPath = path.join(host.paths.stateDir, ANTIGRAVITY_QUOTA_HISTORY_FILE);
+    const saveQuota = Effect.fn("AntigravityDriver.saveQuota")(
+      function* (limits: ServerProviderUsageLimits) {
+        if (limits.windows.length === 0) return;
+        const prior = yield* fileSystem.readFileString(historyPath).pipe(
+          Effect.flatMap(decodeQuotaHistoryJson),
+          Effect.map(decodeClaudeQuotaHistory),
+          Effect.orElseSucceed(() => emptyClaudeQuotaHistory),
+        );
+        const next = appendClaudeQuotaReadings(
+          prior,
+          limits.windows.map((window) => ({ ...window, id: instanceId + "/" + window.id })),
+          Date.parse(limits.checkedAt),
+        );
+        const contents = yield* encodeQuotaHistoryJson(next);
+        yield* writeFileStringAtomically({ filePath: historyPath, contents });
+      },
+      historyWriteLock.withPermits(1),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.ignoreCause({ log: true }),
+    );
     const usage = yield* makeAntigravityUsageProbe({
       profileDirectory,
+      oauthPersonalStorage: settings.oauthPersonalStorage,
       authMethod: auth.authMethod,
       environment: processEnvironment,
       executable: installation.acquire(settings.binaryPath, processEnvironment),
@@ -1131,10 +1192,28 @@ export const AntigravityDriver: ProviderDriver<
         ),
       ),
       probe,
-      probeUsage: usage.probe,
+      probeUsage: usage.probe.pipe(Effect.tap(saveQuota)),
       usageAccess,
       clearUsage: usage.clear,
       readAccountEmail: usage.accountEmail,
+      ...(host.shouldSampleQuotaHistory &&
+      (auth.authMethod === "oauth-personal" || auth.authMethod === "oauth-business")
+        ? {
+            quotaSampling: {
+              allowed: host.shouldSampleQuotaHistory,
+              interval: host.settings.get.pipe(
+                Effect.map((settings) => {
+                  const interval =
+                    resolveServerBackgroundActivitySettings(settings).providerHealthRefreshInterval;
+                  return Duration.toMillis(interval) > 0
+                    ? interval
+                    : DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL;
+                }),
+                Effect.orElseSucceed(() => DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL),
+              ),
+            },
+          }
+        : {}),
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
       ...(rememberedRuntimeModes ? { rememberedRuntimeModes } : {}),
       rememberRuntimeModes: (modes) =>
@@ -1178,6 +1257,7 @@ export const AntigravityDriver: ProviderDriver<
       makeRuntime,
       withProcess: authFlow.withProcess,
       defaultModel,
+      ...(settings.mcpServers === undefined ? {} : { additionalMcpServers: settings.mcpServers }),
       supportsNativeGoals: provider.snapshot.getSnapshot.pipe(
         Effect.map(
           (snapshot) => snapshot.slashCommands?.some((command) => command.name === "goal") === true,
@@ -1217,20 +1297,8 @@ export const AntigravityDriver: ProviderDriver<
 
     const refreshModels = Effect.fn("AntigravityDriver.refreshModels")(
       function* () {
-        const processScope = yield* Scope.make();
-        yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
-        yield* authFlow
-          .withProcess(
-            Scope.close(processScope, Exit.void),
-            Effect.gen(function* () {
-              const runtime = yield* makeDisposableRuntime({});
-              const started = yield* runtime.start();
-              yield* publishCatalog(started, runtime);
-            }),
-          )
-          .pipe(Effect.provideService(Scope.Scope, processScope));
+        yield* refreshCatalogSession(publishCatalog);
       },
-      Effect.scoped,
       Effect.timeoutOrElse({
         duration: "90 seconds",
         orElse: () =>

@@ -1897,7 +1897,7 @@ function codexThreadRuntimeParams(input: {
       : {
           // Override only T3's servers so launch-argument MCP servers survive;
           // the user's servers go in the same way, one key each.
-          ...codexUserMcpServers(tools.servers, input.threadId),
+          ...codexUserMcpServers(tools.servers, input.threadId, mcpSession),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -1968,6 +1968,7 @@ function codexThreadRuntimeParams(input: {
 function codexUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
   threadId: ThreadId | null,
+  session: McpProviderSession.McpProviderSessionConfig | undefined,
 ): Record<string, Schema.Json> {
   return Object.fromEntries(
     servers.map((server) => [
@@ -1976,10 +1977,14 @@ function codexUserMcpServers(
         ? {
             command: server.transport.command,
             args: [...server.transport.args],
-            env: {
-              ...mcpServerVariableRecord(server.transport.env),
-              ...(threadId === null ? {} : { [PortScanner.AGENT_THREAD_ENV]: threadId }),
-            },
+            env: McpProviderSession.withOtisCallerEnvironment(
+              {
+                ...mcpServerVariableRecord(server.transport.env),
+                ...(threadId === null ? {} : { [PortScanner.AGENT_THREAD_ENV]: threadId }),
+              },
+              server.definedBy === "settings" ? session : undefined,
+              server.name,
+            ),
           }
         : {
             url: server.transport.url,

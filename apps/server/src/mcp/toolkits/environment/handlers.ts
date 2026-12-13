@@ -3,9 +3,11 @@ import {
   type McpServerProjectOverride,
   type McpServerVariable,
   OrchestratorMcpFailure,
+  OTIS_BRIDGE_OPERATOR_MESSAGE,
   type ProjectId,
   type SecretRef,
   type ServerSettings,
+  type ServerSettingsError,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -31,7 +33,7 @@ function cutInstructions(text: string, limit: number) {
   for (const { index, segment } of graphemes.segment(text)) {
     count += Array.from(segment).length;
     if (count > limit) {
-      // Segmenter splits some dependent vowel signs (Myanmar ါ) off their letter; drop the letter too.
+      // Segmenter splits some dependent vowel signs (Myanmar á€«) off their letter; drop the letter too.
       let end = index;
       while (end > 0 && MARK.test(text.slice(end, end + 2))) end = starts.pop() ?? 0;
       return { text: text.slice(0, end), truncated: true };
@@ -40,6 +42,14 @@ function cutInstructions(text: string, limit: number) {
   }
   return { text, truncated: false };
 }
+const protectedBridge = () =>
+  new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message: OTIS_BRIDGE_OPERATOR_MESSAGE,
+  });
+
+const settingsFailure = (error: ServerSettingsError) =>
+  error.operation === "write-operator-setting" ? protectedBridge() : unavailable();
 
 export function preferences(settings: ServerSettings) {
   const {
@@ -325,7 +335,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         yield* check;
         const { settings } = yield* access;
         return preferences(
-          yield* settings.updateSettings(patch).pipe(Effect.mapError(unavailable)),
+          yield* settings.updateSettings(patch, "agent").pipe(Effect.mapError(settingsFailure)),
         );
       });
       return yield* scope.thread === undefined
@@ -350,6 +360,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         const { caller } = yield* check;
         const { settings } = yield* access;
         const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
+        if (name === current.otisCallerMcpServer) return yield* protectedBridge();
         if (projectId !== undefined) {
           yield* requireProject(projectId);
           const entry =
@@ -362,8 +373,8 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
                   caller?.projectId,
                 );
           const saved = yield* settings
-            .updateProjectMcpServer(projectId, name, entry)
-            .pipe(Effect.mapError(unavailable));
+            .updateProjectMcpServer(projectId, name, entry, "agent")
+            .pipe(Effect.mapError(settingsFailure));
           return mcpServersView(saved.projectSettingsOverrides[projectId]?.mcpServers ?? {});
         }
         const config =
@@ -376,7 +387,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
             Effect.mapError((error) =>
               error._tag === "ProviderMcpSignInError"
                 ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.detail })
-                : unavailable(),
+                : settingsFailure(error),
             ),
           );
         return mcpServersView(saved.mcpServers);
