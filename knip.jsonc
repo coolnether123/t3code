@@ -33,6 +33,10 @@
       "entry": [
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
+        // Windows release and nightly commands run directly from PowerShell or the scheduler.
+        "t3-*.mjs",
+        "lib/nightly-related-tests.mjs",
+        "usage-export.mjs",
         "knip-schemas.ts",
         "linux-after-pack.ts",
         "mobile-behavior/fake-fx.ts",
