@@ -18,6 +18,8 @@ export const ServerProviderUsageWindow = Schema.Struct({
   modelIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   providerIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  /** Last report for this window when a sparse update advances the enclosing snapshot. */
+  reportedAt: Schema.optional(IsoDateTime),
   resetsAt: Schema.optional(IsoDateTime),
   windowDurationMins: Schema.optional(NonNegativeInt),
 });
@@ -177,6 +179,7 @@ export const UsageLimitsReport = Schema.Struct({
       email: Schema.optional(TrimmedNonEmptyString),
       sourceLabel: Schema.optional(TrimmedNonEmptyString),
       instanceId: Schema.optional(ProviderInstanceId),
+      instanceIds: Schema.optional(Schema.Array(ProviderInstanceId)),
       resetCreditInput: Schema.optional(ProviderConsumeResetCreditInput),
       displayName: Schema.optional(Schema.String),
       accentColor: Schema.optional(Schema.String),

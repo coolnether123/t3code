@@ -25,6 +25,17 @@ export interface ProviderTotals {
   readonly tokenShare: number;
 }
 
+/** Usage per configured account; `account` is null for unlabeled sources. */
+export interface AccountTotals {
+  readonly account: string | null;
+  readonly costUsd: number;
+  readonly totalTokens: number;
+  readonly records: number;
+  readonly unpricedRecords: number;
+  readonly costShare: number;
+  readonly tokenShare: number;
+}
+
 export interface ModelTotals {
   readonly model: string;
   readonly provider: UsageProviderKind;
@@ -56,6 +67,16 @@ export interface HourlyTotals {
   readonly costUsd: number;
   readonly totalTokens: number;
   readonly byProvider: ReadonlyMap<UsageProviderKind, { costUsd: number; totalTokens: number }>;
+  /** Model rollups for this hour, keyed as `${provider}:${model}`. */
+  readonly byModel: ReadonlyMap<string, HourlyModelTotals>;
+}
+
+export interface HourlyModelTotals {
+  readonly model: string;
+  readonly provider: UsageProviderKind;
+  readonly costUsd: number;
+  readonly totalTokens: number;
+  readonly records: number;
 }
 
 export interface CostQuality {
@@ -87,6 +108,12 @@ export interface UsageContractMismatch {
 }
 
 export interface MergedUsage {
+  readonly codexServiceTiers?: {
+    readonly fastCostUsd: number;
+    readonly fastRecords: number;
+    readonly userReportedRecords: number;
+    readonly unknownRecords: number;
+  };
   readonly costUsd: number;
   readonly uncachedInputTokens: number;
   readonly cachedInputTokens: number;
@@ -97,6 +124,7 @@ export interface MergedUsage {
   readonly records: number;
   readonly sessions: number;
   readonly providers: readonly ProviderTotals[];
+  readonly accounts: readonly AccountTotals[];
   readonly models: readonly ModelTotals[];
   readonly daily: readonly DailyTotals[];
   readonly hourly: readonly HourlyTotals[];
@@ -161,7 +189,10 @@ function claimSources(
   environments: readonly EnvironmentUsage[],
   sourceKey: (fingerprint: UsageSourceFingerprint) => string,
 ): {
-  readonly ownerScanByFingerprint: ReadonlyMap<string, { readonly source: UsageSource }>;
+  readonly ownerScanByFingerprint: ReadonlyMap<
+    string,
+    { readonly environment: EnvironmentUsage; readonly source: UsageSource }
+  >;
   readonly supplementalBucketsByEnvironment: ReadonlyMap<EnvironmentId, ReadonlySet<UsageBucket>>;
   readonly sessionsByFingerprint: ReadonlyMap<string, number>;
   readonly duplicates: readonly string[];
@@ -245,7 +276,10 @@ function claimSources(
 
 function ownedContribution(
   environment: EnvironmentUsage,
-  ownerScanByFingerprint: ReadonlyMap<string, { readonly source: UsageSource }>,
+  ownerScanByFingerprint: ReadonlyMap<
+    string,
+    { readonly environment: EnvironmentUsage; readonly source: UsageSource }
+  >,
   supplementalBuckets: ReadonlySet<UsageBucket>,
   sessionsByFingerprint: ReadonlyMap<string, number>,
   sourceKey: (fingerprint: UsageSourceFingerprint) => string,
@@ -261,7 +295,8 @@ function ownedContribution(
     const key = sourceKey(source.fingerprint);
     // By source, not environment: one server can reach a directory through two
     // mounts, and only the winning reading may count.
-    if (ownerScanByFingerprint.get(key)?.source === source) {
+    const owner = ownerScanByFingerprint.get(key);
+    if (owner?.environment === environment && owner.source === source) {
       const provider = source.fingerprint.provider;
       ownedProviders.add(provider);
       ownedSources.add(`${provider}\u0000${source.fingerprint.resolvedHomePath}`);
@@ -310,6 +345,7 @@ const EMPTY_MERGED: MergedUsage = {
   records: 0,
   sessions: 0,
   providers: [],
+  accounts: [],
   models: [],
   daily: [],
   hourly: [],
@@ -374,12 +410,22 @@ export function mergeUsage(
   let cacheSavingsUsd = 0;
   let providerReportedRecords = 0;
   let unpricedRecords = 0;
+  const codexServiceTiers = {
+    fastCostUsd: 0,
+    fastRecords: 0,
+    userReportedRecords: 0,
+    unknownRecords: 0,
+  };
   const categoryCost = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
   const speedCost = { fast: 0, ultrafast: 0, premium: 0 };
 
   const providerAccumulator = new Map<
     UsageProviderKind,
     { costUsd: number; totalTokens: number; records: number; sessions: number }
+  >();
+  const accountAccumulator = new Map<
+    string | null,
+    { costUsd: number; totalTokens: number; records: number; unpricedRecords: number }
   >();
   const modelAccumulator = new Map<
     string,
@@ -409,6 +455,16 @@ export function mergeUsage(
       costUsd: number;
       totalTokens: number;
       byProvider: Map<UsageProviderKind, { costUsd: number; totalTokens: number }>;
+      byModel: Map<
+        string,
+        {
+          model: string;
+          provider: UsageProviderKind;
+          costUsd: number;
+          totalTokens: number;
+          records: number;
+        }
+      >;
     }
   >();
   const contributingEnvironments: EnvironmentId[] = [];
@@ -438,6 +494,16 @@ export function mergeUsage(
 
     for (const bucket of buckets) {
       const tokens = bucketTokens(bucket);
+      if (bucket.provider === "codex") {
+        if (bucket.serviceTier === "priority" || bucket.serviceTier === "fast") {
+          codexServiceTiers.fastCostUsd += bucket.costUsd;
+          codexServiceTiers.fastRecords += bucket.records;
+        }
+        if (bucket.serviceTierSource === "userReported")
+          codexServiceTiers.userReportedRecords += bucket.records;
+        if (bucket.serviceTier === undefined || bucket.serviceTier === "unknown")
+          codexServiceTiers.unknownRecords += bucket.records;
+      }
 
       costUsd += bucket.costUsd;
       cacheSavingsUsd += bucket.cacheSavingsUsd;
@@ -469,6 +535,18 @@ export function mergeUsage(
       provider.totalTokens += tokens;
       provider.records += bucket.records;
       providerAccumulator.set(bucket.provider, provider);
+
+      const account = accountAccumulator.get(bucket.account ?? null) ?? {
+        costUsd: 0,
+        totalTokens: 0,
+        records: 0,
+        unpricedRecords: 0,
+      };
+      account.costUsd += bucket.costUsd;
+      account.totalTokens += tokens;
+      account.records += bucket.records;
+      account.unpricedRecords += bucket.unpricedRecords;
+      accountAccumulator.set(bucket.account ?? null, account);
 
       const modelKey = `${bucket.provider} ${bucket.model}`;
       const model = modelAccumulator.get(modelKey) ?? {
@@ -524,6 +602,7 @@ export function mergeUsage(
           costUsd: 0,
           totalTokens: 0,
           byProvider: new Map<UsageProviderKind, { costUsd: number; totalTokens: number }>(),
+          byModel: new Map(),
         };
         hour.costUsd += bucket.costUsd;
         hour.totalTokens += tokens;
@@ -534,6 +613,19 @@ export function mergeUsage(
         hourProvider.costUsd += bucket.costUsd;
         hourProvider.totalTokens += tokens;
         hour.byProvider.set(bucket.provider, hourProvider);
+
+        const hourlyModelKey = `${bucket.provider}:${bucket.model}`;
+        const hourlyModel = hour.byModel.get(hourlyModelKey) ?? {
+          model: bucket.model,
+          provider: bucket.provider,
+          costUsd: 0,
+          totalTokens: 0,
+          records: 0,
+        };
+        hourlyModel.costUsd += bucket.costUsd;
+        hourlyModel.totalTokens += tokens;
+        hourlyModel.records += bucket.records;
+        hour.byModel.set(hourlyModelKey, hourlyModel);
         hourlyAccumulator.set(bucket.hourStart, hour);
       }
     }
@@ -552,6 +644,15 @@ export function mergeUsage(
       tokenShare: totalTokens === 0 ? 0 : totals.totalTokens / totalTokens,
     }))
     .sort((a, b) => b.costUsd - a.costUsd);
+
+  const accounts: AccountTotals[] = [...accountAccumulator.entries()]
+    .map(([account, totals]) => ({
+      account,
+      ...totals,
+      costShare: costUsd === 0 ? 0 : totals.costUsd / costUsd,
+      tokenShare: totalTokens === 0 ? 0 : totals.totalTokens / totalTokens,
+    }))
+    .sort((a, b) => b.costUsd - a.costUsd || b.totalTokens - a.totalTokens);
 
   const models: ModelTotals[] = [...modelAccumulator.entries()]
     .map(([key, totals]) => ({
@@ -582,6 +683,7 @@ export function mergeUsage(
   );
 
   return {
+    codexServiceTiers,
     costUsd,
     uncachedInputTokens,
     cachedInputTokens,
@@ -592,6 +694,7 @@ export function mergeUsage(
     records,
     sessions,
     providers,
+    accounts,
     models,
     daily,
     hourly,

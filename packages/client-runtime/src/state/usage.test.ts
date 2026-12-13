@@ -31,6 +31,48 @@ const summary: UsageSummary = {
 const registries: AtomRegistry.AtomRegistry[] = [];
 afterEach(() => {
   for (const registry of registries.splice(0)) registry.dispose();
+  vi.restoreAllMocks();
+});
+
+describe("usage limit refresh", () => {
+  it("throttles automatic refreshes per environment but allows manual refresh", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(10_000);
+    const refresh = vi.fn().mockResolvedValue("updated");
+
+    expect(await refreshUsageLimits(EnvironmentId.make("limit-throttle"), refresh, true)).toBe(
+      "updated",
+    );
+    expect(await refreshUsageLimits(EnvironmentId.make("limit-throttle"), refresh, true)).toBe(
+      undefined,
+    );
+    expect(await refreshUsageLimits(EnvironmentId.make("limit-throttle"), refresh)).toBe("updated");
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("queues one fresh read for manual taps during an automatic read", async () => {
+    const first = Promise.withResolvers<string>();
+    const second = Promise.withResolvers<string>();
+    const secondStarted = Promise.withResolvers<void>();
+    const refresh = vi
+      .fn(() => {
+        secondStarted.resolve();
+        return second.promise;
+      })
+      .mockImplementationOnce(() => first.promise);
+    const environmentId = EnvironmentId.make("limit-pending");
+    const automatic = refreshUsageLimits(environmentId, refresh, true);
+    const manual = refreshUsageLimits(environmentId, refresh);
+    const queuedTap = refreshUsageLimits(environmentId, refresh);
+    expect(await refreshUsageLimits(environmentId, refresh, true)).toBeUndefined();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    first.resolve("automatic");
+    expect(await automatic).toBe("automatic");
+    await secondStarted.promise;
+    const runningTap = refreshUsageLimits(environmentId, refresh);
+    second.resolve("fresh");
+    expect(await Promise.all([manual, queuedTap, runningTap])).toEqual(["fresh", "fresh", "fresh"]);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
 });
 
 function harness(ids = ["a"], modelFilters: Record<string, UsageModelFilter> = {}) {

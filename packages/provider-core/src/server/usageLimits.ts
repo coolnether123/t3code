@@ -53,6 +53,7 @@ export function applyUsageLimitsUpdate(input: {
   readonly previous: ServerProviderUsageLimits | undefined;
   readonly update: ProviderUsageLimitsUpdate;
   readonly checkedAt: string;
+  readonly trackWindowReadTimes?: boolean;
 }): ServerProviderUsageLimits | undefined {
   const { previous, update } = input;
   if (update.windows.length === 0 || previous?.unavailable?.reason === "unsupported") {
@@ -73,13 +74,21 @@ export function applyUsageLimitsUpdate(input: {
         ? { windowDurationMins: existing.windowDurationMins }
         : {}),
     };
+    merged.set(window.id, next);
     if (existing === undefined || !usageWindowEquals(existing, next)) {
-      merged.set(window.id, next);
       changed = true;
     }
   }
   if (!changed && previous !== undefined) {
     return previous;
+  }
+  if (previous !== undefined && input.trackWindowReadTimes !== false) {
+    const reportedIds = new Set(update.windows.map((window) => window.id));
+    for (const window of previous.windows) {
+      if (!reportedIds.has(window.id) && window.reportedAt === undefined) {
+        merged.set(window.id, { ...window, reportedAt: previous.checkedAt });
+      }
+    }
   }
   const unavailable =
     previous === undefined ? { reason: "probeFailed" as const } : previous.unavailable;
@@ -107,6 +116,7 @@ function usageWindowEquals(a: ServerProviderUsageWindow, b: ServerProviderUsageW
         b.providerIds !== undefined &&
         a.providerIds.length === b.providerIds.length &&
         a.providerIds.every((id, index) => id === b.providerIds?.[index]))) &&
+    a.reportedAt === b.reportedAt &&
     a.resetsAt === b.resetsAt &&
     a.windowDurationMins === b.windowDurationMins
   );
