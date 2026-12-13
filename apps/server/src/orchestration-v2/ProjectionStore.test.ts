@@ -3572,6 +3572,12 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
         userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
       })
       .pipe(Effect.withTracer(tracer));
+    const shell = yield* store.getThreadShell(threadId);
+    assert.equal(shell?.pendingRuntimeRequest?.text, "rm -rf build");
+    assert.equal(
+      ProjectionStore.threadShellFromProjection(snapshot.projection).pendingRuntimeRequest?.text,
+      shell?.pendingRuntimeRequest?.text,
+    );
     const sql = yield* SqlClient.SqlClient;
     const query = statements.find(
       (statement) =>

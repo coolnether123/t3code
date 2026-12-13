@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Nodes } from "mdast";
@@ -171,6 +171,40 @@ function findCodeSpanEnd(
     }
   }
   return -1;
+}
+
+const decodeMessageId = Schema.decodeUnknownOption(MessageId);
+
+export function formatThreadMessageLink(
+  thread: ScopedThreadRef,
+  messageId: MessageId,
+  origin = DEFAULT_HOSTED_APP_URL,
+): string {
+  const url = new URL(hostedThreadLink(thread, origin));
+  url.searchParams.set("message", messageId);
+  return url.href;
+}
+
+export function threadMessageFromLocation(href: string, thread: ScopedThreadRef) {
+  try {
+    const url = new URL(href, DEFAULT_HOSTED_APP_URL);
+    const parts = url.pathname.replace(/^\/threads\//, "/").split("/");
+    if (
+      parts.length !== 3 ||
+      decodeURIComponent(parts[1] ?? "") !== thread.environmentId ||
+      decodeURIComponent(parts[2] ?? "") !== thread.threadId ||
+      !url.searchParams.has("message")
+    )
+      return null;
+    const values = url.searchParams.getAll("message");
+    url.searchParams.delete("message");
+    return {
+      messageId: values.length === 1 ? Option.getOrNull(decodeMessageId(values[0])) : null,
+      cleanHref: url.pathname + url.search + url.hash,
+    };
+  } catch {
+    return null;
+  }
 }
 
 const decodeThreadId = Schema.decodeUnknownOption(ThreadId);

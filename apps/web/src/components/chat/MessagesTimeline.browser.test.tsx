@@ -1439,6 +1439,24 @@ describe("MessagesTimeline agent messages", () => {
       range.startContainer.parentElement?.closest("[data-thread-find-highlights]"),
     ).not.toBeNull();
   });
+
+  it("reveals and highlights the exact message named by a thread link", async () => {
+    setup();
+    const linked = "linked-message";
+    const text = `${"Read the next file.\n\n".repeat(16)}The message this link points to.`;
+    await using screen = await renderTimeline(
+      [message("A different message"), message(text, { createdBy: "agent" }, linked)],
+      {
+        messageLink: { key: "link-1", messageId: MessageId.make(linked), finish: vi.fn() },
+      },
+    );
+    await vi.waitFor(() => {
+      const row = screen.container.querySelector('[data-message-link-highlighted="true"]');
+      expect(row?.textContent).toContain("The message this link points to.");
+      expect(row?.textContent).not.toContain("A different message");
+      expect(screen.button(/^Agent/).getAttribute("aria-expanded")).toBe("true");
+    });
+  });
 });
 
 describe("MessagesTimeline attachments", () => {

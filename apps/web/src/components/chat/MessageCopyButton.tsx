@@ -1,6 +1,9 @@
+import type { MessageId, ScopedThreadRef } from "@t3tools/contracts";
+import { formatThreadMessageLink } from "@t3tools/shared/threadLinks";
+import { configuredHostedAppUrl } from "~/hostedPairing";
 import { useGT } from "gt-react";
 import { memo, useRef } from "react";
-import { CheckIcon, CopyIcon, type LucideIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, LinkIcon, type LucideIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import {
@@ -59,3 +62,21 @@ export const MessageCopyButton = memo(function MessageCopyButton({
     </SharedTooltipTrigger>
   );
 });
+
+export function MessageLinkCopyButton({
+  threadRef,
+  messageId,
+}: {
+  threadRef: ScopedThreadRef;
+  messageId: MessageId;
+}) {
+  const gt = useGT();
+  return (
+    <MessageCopyButton
+      text={formatThreadMessageLink(threadRef, messageId, configuredHostedAppUrl())}
+      label={gt`Copy message link`}
+      icon={LinkIcon}
+      variant="ghost"
+    />
+  );
+}

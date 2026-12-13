@@ -1508,6 +1508,8 @@ type ShellThreadRow = {
   readonly blocking_run_background_wake: number;
   readonly blocking_failure_payload_json: string | null;
   readonly pending_request_payload_json: string | null;
+  readonly pending_request_card_json: string | null;
+  readonly latest_conversation_message_json: string | null;
   readonly pending_secret_request_payload_json: string | null;
   readonly pending_link_request_payload_json: string | null;
   readonly latest_user_message_at: string | null;
@@ -2052,12 +2054,33 @@ function buildVisibleTurnItems(input: {
   );
 }
 
+function sidebarQuestion(
+  message: OrchestrationV2ThreadProjection["messages"][number] | undefined,
+): NonNullable<OrchestrationV2ThreadShell["waitingQuestion"]> | null {
+  if (message?.role !== "assistant" || message.streaming) return null;
+  const text = message.text
+    .trim()
+    .split(/\r?\n[\t ]*\r?\n/)
+    .at(-1)
+    ?.trim();
+  if (!text?.endsWith("?") || text.startsWith("```") || text.startsWith("~~~")) return null;
+  return { id: message.id, text };
+}
+
 function pendingRuntimeRequestSummary(
   request: OrchestrationV2ThreadProjection["runtimeRequests"][number] | null,
+  card?: OrchestrationV2TurnItem,
 ): OrchestrationV2PendingRuntimeRequestSummary | null {
   if (request === null) return null;
+  const text =
+    card?.type === "approval_request"
+      ? [card.prompt, card.reason].filter(Boolean).join("\n")
+      : card?.type === "user_input_request"
+        ? card.questions.map((question) => question.question).join("\n")
+        : "";
   return {
     id: request.id,
+    ...(text.trim() ? { text } : {}),
     kind: request.kind,
     createdAt: request.createdAt,
     blocking: request.responseCapability.type !== "message",
@@ -2075,6 +2098,7 @@ function secretRequestAsPendingInput(
     createdAt: item.startedAt ?? item.updatedAt,
     blocking: true,
     userOnly: true,
+    ...(item.reason.trim() ? { text: item.reason } : {}),
   };
 }
 
@@ -2140,14 +2164,21 @@ export function threadShellFromProjection(
         null)
       : null;
   const runlessWorkStatus = runlessWorkActivityStatus(runlessWork?.status ?? null);
-  let pendingRuntimeRequest = pendingRuntimeRequestSummary(
+  const pendingRequest =
     projection.runtimeRequests
       .filter((request) => request.status === "pending")
       .toSorted(
         (left, right) =>
           Number(left.kind === "user_input") - Number(right.kind === "user_input") ||
           DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt),
-      )[0] ?? null,
+      )[0] ?? null;
+  let pendingRuntimeRequest = pendingRuntimeRequestSummary(
+    pendingRequest,
+    projection.turnItems.findLast(
+      (item) =>
+        (item.type === "user_input_request" || item.type === "approval_request") &&
+        item.requestId === pendingRequest?.id,
+    ),
   );
 
   const userMessages = projection.messages
@@ -2285,6 +2316,11 @@ export function threadShellFromProjection(
     // Thread detail owns message bodies. Keeping them out of shell rows makes
     // initial hydration and streaming updates independent of transcript size.
     latestVisibleMessage: null,
+    waitingQuestion: sidebarQuestion(
+      projection.messages.findLast(
+        (message) => message.role !== "system" && idleCompactionOf(message) === undefined,
+      ),
+    ),
     latestUserMessageAt: latestUserMessage?.updatedAt ?? null,
     latestUserAuthoredMessageAt,
     hasActionableProposedPlan: projection.plans.some(
@@ -2424,6 +2460,7 @@ type ShellThreadState = {
   readonly lastErrorCode: OrchestrationV2ThreadShell["lastErrorCode"];
   readonly usageLimitResetAt: OrchestrationV2ThreadShell["usageLimitResetAt"];
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
+  readonly waitingQuestion?: OrchestrationV2ThreadShell["waitingQuestion"];
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
@@ -2519,6 +2556,7 @@ function shellFromState(input: {
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
     pendingGuestMessageCount: pendingGuestMessageCount(input.state.thread.guestShare),
     latestVisibleMessage: null,
+    waitingQuestion: input.state.waitingQuestion ?? null,
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
@@ -10646,7 +10684,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         threadIds,
         groupId,
         listedOnly = false,
-      }: ShellSnapshotOptions & { readonly listedOnly?: boolean } = {},
+        includeSidebarText = true,
+      }: ShellSnapshotOptions & {
+        readonly listedOnly?: boolean;
+        readonly includeSidebarText?: boolean;
+      } = {},
     ) =>
       sql<ShellThreadRow>`
             SELECT
@@ -10740,15 +10782,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ORDER BY item.updated_at DESC, item.ordinal DESC, item.turn_item_id DESC
                 LIMIT 1
               ) AS blocking_failure_payload_json,
-              (
-                SELECT request.payload_json
-                FROM orchestration_v2_projection_runtime_requests request
-                WHERE request.thread_id = t.thread_id
-                  AND request.status = 'pending'
-                ORDER BY (request.kind = 'user_input') ASC,
-                  request.created_at DESC, request.runtime_request_id DESC
+              pending_request.payload_json AS pending_request_payload_json,
+              CASE WHEN ${includeSidebarText ? 1 : 0} THEN (
+                SELECT item.payload_json FROM orchestration_v2_projection_turn_items item
+                WHERE pending_request.runtime_request_id IS NOT NULL
+                  AND item.thread_id = t.thread_id AND item.node_id = pending_request.node_id
+                  AND item.type IN ('approval_request', 'user_input_request')
+                  AND json_extract(item.payload_json, '$.requestId') = pending_request.runtime_request_id
+                ORDER BY item.ordinal DESC, item.turn_item_id DESC
                 LIMIT 1
-              ) AS pending_request_payload_json,
+              ) END AS pending_request_card_json,
+              CASE WHEN ${includeSidebarText ? 1 : 0} THEN (
+                SELECT CASE WHEN message.role = 'assistant'
+                  AND json_extract(message.payload_json, '$.streaming') = 0
+                  AND rtrim(json_extract(message.payload_json, '$.text'), char(9, 10, 13, 32)) LIKE '%?'
+                  THEN message.payload_json END
+                FROM orchestration_v2_projection_messages message
+                WHERE message.thread_id = t.thread_id AND message.role IN ('assistant', 'user')
+                  AND NOT ${isIdleCompactionMessage("message")}
+                ORDER BY message.created_at DESC, message.message_id DESC
+                LIMIT 1
+              ) END AS latest_conversation_message_json,
               (
                 SELECT secret.payload_json
                 -- Keep runs outermost and read only live items, so a running run's settled
@@ -10811,6 +10865,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND plan.status = 'active'
               ) AS has_actionable_proposed_plan
             FROM orchestration_v2_projection_threads t
+            LEFT JOIN orchestration_v2_projection_runtime_requests pending_request
+              ON pending_request.runtime_request_id = (
+                SELECT request.runtime_request_id
+                FROM orchestration_v2_projection_runtime_requests request
+                WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+                ORDER BY (request.kind = 'user_input') ASC,
+                  request.created_at DESC, request.runtime_request_id DESC
+                LIMIT 1
+              )
             LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = (
               SELECT r.run_id
               FROM orchestration_v2_projection_runs r
@@ -11457,6 +11520,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           row.pending_request_payload_json !== null
             ? pendingRuntimeRequestSummary(
                 yield* decodeRuntimeRequestPayload(row.pending_request_payload_json),
+                row.pending_request_card_json === null
+                  ? undefined
+                  : yield* decodeTurnItemPayload(row.pending_request_card_json),
               )
             : null;
         if (
@@ -11576,6 +11642,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             row.last_error,
           ),
           pendingRuntimeRequest,
+          waitingQuestion:
+            row.latest_conversation_message_json === null
+              ? null
+              : sidebarQuestion(yield* decodeMessagePayload(row.latest_conversation_message_json)),
           latestUserMessageAt:
             row.latest_user_message_at === null
               ? null
@@ -11894,6 +11964,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               const fetchedRows = yield* selectShellThreadRows(undefined, {
                 location: "active",
                 threadIds: candidateIds,
+                includeSidebarText: false,
               });
               threadRows =
                 childIds.size === 0
@@ -11905,7 +11976,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             } else {
               threadRows = yield* selectShellThreadRows(
                 threadId,
-                threadId === undefined ? { location: "active", listedOnly: true } : {},
+                threadId === undefined
+                  ? { location: "active", listedOnly: true, includeSidebarText: false }
+                  : { includeSidebarText: false },
               );
             }
             const ids = threadRows.map((row) => ThreadId.make(row.thread_id));
@@ -11959,7 +12032,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               latestRunCompletedAt: state.latestRunCompletedAt,
               latestRunStopRequested: state.latestRunStopRequested,
               latestRunBackgroundWake: state.latestRunBackgroundWake,
-              pendingRuntimeRequest: state.pendingRuntimeRequest,
+              pendingRuntimeRequest: state.pendingRuntimeRequest && {
+                id: state.pendingRuntimeRequest.id,
+                kind: state.pendingRuntimeRequest.kind,
+                createdAt: state.pendingRuntimeRequest.createdAt,
+                blocking: state.pendingRuntimeRequest.blocking,
+                ...(state.pendingRuntimeRequest.userOnly ? { userOnly: true } : {}),
+              },
               pendingBackgroundTasks: state.pendingBackgroundTasks,
             })),
           ),

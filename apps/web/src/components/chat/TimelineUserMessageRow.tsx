@@ -66,7 +66,7 @@ import {
   SnapShotAttachmentDetails,
 } from "./SnapShotAttachmentDetails";
 import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
-import { MessageCopyButton } from "./MessageCopyButton";
+import { MessageCopyButton, MessageLinkCopyButton } from "./MessageCopyButton";
 import { promptLinkFor } from "../promptLinks/copyPromptLink";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { formatBytes } from "../../lib/formatBytes";
@@ -404,11 +404,23 @@ function ThreadMovedRow(props: {
   );
 }
 
+function useLinkedMessageDisclosure(linkKey: string | undefined) {
+  const [expanded, setExpanded] = useState(linkKey !== undefined);
+  const [previousLinkKey, setPreviousLinkKey] = useState(linkKey);
+  if (linkKey !== previousLinkKey) {
+    setPreviousLinkKey(linkKey);
+    if (linkKey !== undefined) setExpanded(true);
+  }
+  return [expanded, setExpanded] as const;
+}
+
 /** Automation prompts are long, repeated runbooks; a folded bubble keeps them out of the way. */
 function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useLinkedMessageDisclosure(
+    ctx.messageLink?.messageId === row.message.id ? ctx.messageLink.key : undefined,
+  );
   const revealRef = findRevealRef(() => setExpanded(true));
   const { text, scheduledTaskId } = resolveUserMessagePresentation(row.message);
   const summary =
@@ -604,7 +616,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const userMessage = resolveUserMessagePresentation(row.message);
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = userMessage.attribution === "agent";
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useLinkedMessageDisclosure(
+    folded && ctx.messageLink?.messageId === row.message.id ? ctx.messageLink.key : undefined,
+  );
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const senderShell = useQuietThreadShell(folded ? senderRef : null);
   const senderTitle = senderShell?.title.trim() || row.message.linkedSender?.title.trim();
@@ -1020,6 +1034,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             variant="ghost"
           />
         )}
+        {ctx.threadRef && row.projectedItem?.item.type === "user_message" ? (
+          <MessageLinkCopyButton threadRef={ctx.threadRef} messageId={row.message.id} />
+        ) : null}
         {promptLink !== null && (
           <MessageCopyButton
             text={promptLink}

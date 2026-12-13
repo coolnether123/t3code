@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { mFallback } from "gt-i18n";
 import type { Nodes } from "mdast";
 import remarkParse from "remark-parse";
@@ -8,6 +8,7 @@ import type { M } from "gt-i18n";
 
 import {
   formatThreadLink,
+  formatThreadMessageLink,
   guessThreadLinkRef,
   hostedThreadLink,
   parseThreadLinkHref,
@@ -15,7 +16,9 @@ import {
   threadLinkCandidates,
   threadLinkLabelText,
   threadLinkRefs,
+  threadMessageFromLocation,
 } from "./threadLinks.ts";
+import { promptLinkAppPath, promptLinkDeepLink } from "./promptLinks.ts";
 import { parseMarkdownWithMath } from "./markdownMath.ts";
 import { relabelThreadLinks } from "./threadLinksCopy.ts";
 
@@ -278,6 +281,20 @@ describe("thread links", () => {
 });
 
 describe("hosted thread links", () => {
+  it("preserves the target message through the hosted and desktop thread routes", () => {
+    const thread = ref("local", "work.thread");
+    const messageId = MessageId.make("message:12");
+    const hosted = formatThreadMessageLink(thread, messageId);
+    const path = promptLinkAppPath(hosted);
+    expect(path).not.toBeNull();
+    expect(promptLinkAppPath(promptLinkDeepLink(path!))).toBe(path);
+    expect(threadMessageFromLocation(path! + "&panel=files", thread)).toEqual({
+      messageId,
+      cleanHref: "/local/work%2Ethread?panel=files",
+    });
+    expect(threadMessageFromLocation(path!, ref("another-host", "work.thread"))).toBeNull();
+  });
+
   it("reads either thread route on an app origin, and nothing else there", () => {
     const origins = ["https://t3.example.com:8443"];
     const thread = { environmentId: "env-1", threadId: "thread-1", hosted: true };
