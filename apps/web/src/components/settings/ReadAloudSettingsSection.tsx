@@ -233,7 +233,7 @@ function LocalSpeechModel({
               <T>Use model</T>
             </Button>
           )}
-          {install.state === "installed" && (
+          {install.state === "installed" && model.id !== "breeze-tts-2" && (
             <SharedTooltipTrigger
               render={
                 <Button

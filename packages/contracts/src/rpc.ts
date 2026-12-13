@@ -1,3 +1,6 @@
+import { UsageReportInput, UsageReport } from "./usage.ts";
+import { ResetCheckState } from "./resetCheck.ts";
+import { CommunityCheckState } from "./communityCheck.ts";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -518,6 +521,13 @@ import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
+  serverGetUsageReport: "server.getUsageReport",
+  serverGetResetCheck: "server.getResetCheck",
+  serverStartResetCheck: "server.startResetCheck",
+  serverCancelResetCheck: "server.cancelResetCheck",
+  serverGetCommunityCheck: "server.getCommunityCheck",
+  serverStartCommunityCheck: "server.startCommunityCheck",
+  serverCancelCommunityCheck: "server.cancelCommunityCheck",
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -676,6 +686,7 @@ export const WS_METHODS = {
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
   serverCheckOtlpEndpoint: "server.checkOtlpEndpoint",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
+  serverOpenOtis: "server.openOtis",
   serverPrepareTriage: "server.prepareTriage",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
@@ -831,8 +842,8 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
     /**
      * Usage limits view refreshed: refresh usage limit sources and provider usage limits in
      * parallel without full provider health checks, PATH/maintenance lookups, or model discovery.
-     * The config stream carries the result. Set `fresh` only for a user's refresh, so providers
-     * that read limits at most once per interval, such as Antigravity, read again now.
+     * The config stream carries the result. Background reads send `fresh: false`.
+     * Omitting it keeps a manual refresh from older clients fresh.
      */
     limitsOnly: Schema.optional(Schema.Boolean),
     /** Read secret references again; unlocking a vault can prompt on the host, so only explicit user refreshes ask. */
@@ -1304,6 +1315,12 @@ const WsServerListTextGeneratorModelsRpc = Rpc.make(WS_METHODS.serverListTextGen
   payload: ListTextGeneratorModelsInput,
   success: ListTextGeneratorModelsResult,
   error: Schema.Union([TextGeneratorError, EnvironmentAuthorizationError]),
+});
+
+const WsServerOpenOtisRpc = Rpc.make(WS_METHODS.serverOpenOtis, {
+  payload: Schema.Struct({ create: Schema.Boolean }),
+  success: Schema.NullOr(ThreadId),
+  error: Schema.Union([EnvironmentAuthorizationError, OrchestrationDispatchCommandError]),
 });
 
 const WsServerPrepareTriageRpc = Rpc.make(WS_METHODS.serverPrepareTriage, {
@@ -2531,6 +2548,7 @@ export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerCon
     discoveryDeltas: Schema.optional(Schema.Boolean),
     /** Send checkedAt-only provider and usage-limit polls as `checkStampsUpdated`; older clients reject the event type. */
     checkStampDeltas: Schema.optional(Schema.Boolean),
+    weeklyPlanReadings: Schema.optional(Schema.Boolean),
   }),
   success: ServerConfigStreamEvent,
   error: Schema.Union([KeybindingsConfigError, ServerSettingsError, EnvironmentAuthorizationError]),
@@ -2696,7 +2714,62 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
   { error: EnvironmentAuthorizationError },
 ) {}
 
+export const WsServerGetUsageReportRpc = Rpc.make(WS_METHODS.serverGetUsageReport, {
+  payload: UsageReportInput,
+  success: UsageReport,
+  error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+
+export const WsServerGetResetCheckRpc = Rpc.make(WS_METHODS.serverGetResetCheck, {
+  payload: Schema.Struct({}),
+  success: ResetCheckState,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerStartResetCheckRpc = Rpc.make(WS_METHODS.serverStartResetCheck, {
+  payload: Schema.Struct({}),
+  success: ResetCheckState,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerCancelResetCheckRpc = Rpc.make(WS_METHODS.serverCancelResetCheck, {
+  payload: Schema.Struct({}),
+  success: ResetCheckState,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerGetCommunityCheckRpc = Rpc.make(WS_METHODS.serverGetCommunityCheck, {
+  payload: Schema.Struct({}),
+  success: CommunityCheckState,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerStartCommunityCheckRpc = Rpc.make(WS_METHODS.serverStartCommunityCheck, {
+  payload: Schema.Struct({}),
+  success: CommunityCheckState,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsServerCancelCommunityCheckRpc = Rpc.make(WS_METHODS.serverCancelCommunityCheck, {
+  payload: Schema.Struct({}),
+  success: CommunityCheckState,
+  error: EnvironmentAuthorizationError,
+});
+
+export const LegacyUsageRpcGroup = RpcGroup.make(
+  WsServerGetUsageSummaryRpc,
+  WsServerGetUsageReportRpc,
+).middleware(RpcScopeAuthorization);
+
 export const WsRpcGroup = RpcGroup.make(
+  WsServerGetUsageReportRpc,
+  WsServerGetResetCheckRpc,
+  WsServerStartResetCheckRpc,
+  WsServerCancelResetCheckRpc,
+  WsServerGetCommunityCheckRpc,
+  WsServerStartCommunityCheckRpc,
+  WsServerCancelCommunityCheckRpc,
+
   WsIssuesListRpc,
   WsIssuesDetailRpc,
   WsIssuesCommentsRpc,
@@ -2781,6 +2854,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRetryResourceTelemetryRpc,
   WsServerCheckOtlpEndpointRpc,
   WsServerListTextGeneratorModelsRpc,
+  WsServerOpenOtisRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,

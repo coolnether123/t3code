@@ -1,3 +1,5 @@
+import { LegacyUsageRpcGroup } from "@t3tools/contracts";
+import * as UsageResetCheck from "./usage/UsageResetCheck.ts";
 import {
   AgentToolsListError,
   GitCommandError,
@@ -32,6 +34,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -48,6 +51,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
+  AuthSettingsWriteScope,
   type AuthEnvironmentScope,
   ProviderDriverKind,
   type ScheduledTaskListResult,
@@ -62,7 +66,7 @@ import {
   type EditorId,
   type ExecutionEnvironmentCapabilities,
   type FileManagerRevealKind,
-  type OrchestrationV2Command,
+  OrchestrationV2Command,
   type GitActionProgressEvent,
   type GitManagerServiceError,
   type MessageId,
@@ -346,10 +350,13 @@ import {
 } from "@t3tools/shared/usageLimits";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
+import { usageAccountForEnvironment } from "./usage/usageAggregation.ts";
+import { subscriptionQuotaProjection } from "./usage/subscriptionQuota.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
+const otisChatLock = Semaphore.makeUnsafe(1);
 const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
 const isOrchestratorThreadAlreadyExistsError = Schema.is(
   Orchestrator.OrchestratorThreadAlreadyExistsError,
@@ -364,7 +371,7 @@ const resolveDiscoveryForConfig = <A, E, R>(
     Effect.map(Option.getOrElse(onTimeout)),
   );
 
-const resolveAvailableEditorsForConfig = <A, E, R>(
+export const resolveAvailableEditorsForConfig = <A, E, R>(
   discovery: Effect.Effect<ReadonlyArray<A>, E, R>,
 ) => resolveDiscoveryForConfig(discovery, () => []);
 
@@ -395,7 +402,7 @@ const resolveEditorConfig = Effect.fn("ws.resolveEditorConfig")(function* <E, R>
   };
 });
 
-const withLateConfigDiscovery = <E, R>(
+export const withLateConfigDiscovery = <E, R>(
   config: ClientServerConfig,
   liveUpdates: Stream.Stream<ServerConfigStreamEvent, E, R>,
   launcher: EditorDiscovery,
@@ -534,6 +541,8 @@ const withLateConfigDiscovery = <E, R>(
             const next = { ...current, scratchWorkspaceRoot: event.root };
             return [next, [{ version: 1, type: "snapshot", config: next }]];
           }
+          case "weeklyPlanReadingsUpdated":
+            return [{ ...current, weeklyPlanReadings: event.payload }, [event]];
           case "keybindingsUpdated":
             return [{ ...current, ...event.payload }, [event]];
           case "providerStatuses":
@@ -559,7 +568,7 @@ const withLateConfigDiscovery = <E, R>(
 
 // Discoveries run side by side so the slowest one, not their sum, bounds the
 // server config snapshot. Each degrades on timeout rather than failing it.
-const resolveOpenDiscoveryForConfig = <T, D, E1, R1, E2, R2, E3, R3, E4, R4>(discovery: {
+export const resolveOpenDiscoveryForConfig = <T, D, E1, R1, E2, R2, E3, R3, E4, R4>(discovery: {
   readonly editors: Effect.Effect<ReadonlyArray<EditorId>, E1, R1>;
   readonly fileManagerRevealKind: Effect.Effect<FileManagerRevealKind | undefined, E2, R2>;
   readonly remoteOpenTargets: Effect.Effect<ReadonlyArray<T>, E3, R3>;
@@ -1229,6 +1238,8 @@ const isOtherWsRpc = (rpc: ServerWsRpc): rpc is Exclude<ServerWsRpc, SplitWsRpc>
 const serverWsRpcs = Array.from(ServerWsRpcGroup.requests.values());
 const SplitWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isSplitWsRpc));
 const OtherWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isOtherWsRpc));
+const ServerUsageRpcGroup = LegacyUsageRpcGroup.middleware(RpcInstrumentation);
+
 function toAuthAccessStreamEvent(
   change: Exclude<
     PairingGrantStore.BootstrapCredentialChange | SessionStore.SessionCredentialChange,
@@ -1282,7 +1293,11 @@ const MAX_CLIENT_APP_VERSION_LENGTH = 64;
 const MAX_CLIENT_BROWSER_LENGTH = 64;
 const MAX_CLIENT_DEVICE_MODEL_LENGTH = 80;
 
-function hasCompatibleOrchestrationProtocol(url: URL): boolean {
+export function isLegacyUsageProtocol(url: URL): boolean {
+  return !url.searchParams.has(ORCHESTRATION_PROTOCOL_QUERY_PARAM);
+}
+
+export function hasCompatibleOrchestrationProtocol(url: URL): boolean {
   return (
     url.searchParams.get(ORCHESTRATION_PROTOCOL_QUERY_PARAM) ===
     String(ORCHESTRATION_PROTOCOL_VERSION)
@@ -1297,7 +1312,7 @@ function readSettingsClient(url: URL) {
   };
 }
 
-function shouldUseBoundedThreadSnapshot(input: {
+export function shouldUseBoundedThreadSnapshot(input: {
   readonly acceptBoundedSnapshot?: boolean;
   readonly acceptDeferredWork?: boolean;
 }): boolean {
@@ -2122,6 +2137,8 @@ export const layerWsRpc = (
               Effect.orElseSucceed(() => null),
             );
       const usage = yield* UsageService.UsageService;
+      const resetCheck = yield* UsageResetCheck.UsageResetCheck;
+      const communityCheck = yield* UsageResetCheck.UsageCommunityCheck;
       const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
       const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
@@ -2148,6 +2165,22 @@ export const layerWsRpc = (
       const previewManager = yield* PreviewManager.PreviewManager;
       const portDiscovery = yield* PortScanner.PortDiscovery;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+      const canonicalQuota = Effect.fn("server.canonicalQuota")(function* (
+        report: Parameters<typeof subscriptionQuotaProjection>[0],
+      ) {
+        const providers = yield* providerRegistry.getProviders;
+        const now = yield* DateTime.now;
+        const env = yield* HostProcess.Environment;
+        const machine = yield* HostProcess.Hostname;
+        return subscriptionQuotaProjection(
+          report,
+          providers,
+          usageAccountForEnvironment(env),
+          machine,
+          DateTime.toEpochMillis(now),
+          yield* usageLimitSources.current,
+        );
+      });
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
       const acpRegistryCatalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
       const acpRegistryRuntimeCoordinator =
@@ -2514,6 +2547,8 @@ export const layerWsRpc = (
               : directEndpoints.resolve()),
         });
 
+        const hostEnvironment = yield* HostProcess.Environment;
+        const usageAccount = hostEnvironment.T3CODE_USAGE_ACCOUNT?.trim();
         return {
           environment:
             directFileAttachments && environment.capabilities.fileAttachments !== undefined
@@ -2527,6 +2562,7 @@ export const layerWsRpc = (
               : environment,
           auth,
           cwd: config.cwd,
+          ...(usageAccount ? { usageAccount } : {}),
           hostname: yield* HostProcess.Hostname,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
@@ -2655,7 +2691,12 @@ export const layerWsRpc = (
       );
 
       const mutateProject = Effect.fn("ws.projects.mutate")(function* (mutation: ProjectMutation) {
-        return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
+        return yield* mutateProjectWithClone(
+          projectService,
+          projectCloneTracker,
+          mutation,
+          currentSession.scopes.includes(AuthSettingsWriteScope) ? undefined : "agent",
+        );
       });
 
       const resolveSearchThreadInput = Effect.fn("ws.orchestrationV2.resolveSearchThreadInput")(
@@ -3386,7 +3427,8 @@ export const layerWsRpc = (
                 [
                   input.instanceId === undefined ? usageLimitSources.refresh : Effect.void,
                   providerRegistry.refreshUsageLimits(input.instanceId, {
-                    fresh: input.fresh === true,
+                    // Older phones send only limitsOnly when the user taps Refresh.
+                    fresh: input.fresh ?? true,
                   }),
                 ],
                 { concurrency: "unbounded", discard: true },
@@ -3755,11 +3797,136 @@ export const layerWsRpc = (
           processResourceMonitor.readHistory(input),
         [WS_METHODS.serverGetResourceTelemetryHistory]: (input) =>
           resourceTelemetry.readHistory(input),
-        [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
+        [WS_METHODS.serverGetUsageSummary]: Effect.fn("server.getUsageSummary")(function* (input) {
+          const summary = yield* usage.readSummary(input);
+          const quotaWindows =
+            input.quotaHistoryOnly && summary.quotaHistory !== undefined
+              ? (yield* canonicalQuota({
+                  quotaHistory: summary.quotaHistory,
+                  ...(summary.providerQuotaHistories === undefined
+                    ? {}
+                    : { providerQuotaHistories: summary.providerQuotaHistories }),
+                  ...(summary.antigravityQuota === undefined
+                    ? {}
+                    : { antigravityQuota: summary.antigravityQuota }),
+                })).quotaWindows
+              : undefined;
+          return {
+            ...summary,
+            ...(quotaWindows === undefined ? {} : { quotaWindows }),
+          };
+        }),
+        [WS_METHODS.serverGetUsageReport]: Effect.fn("server.getUsageReport")(function* (input) {
+          if (input.mode !== "quota") return yield* usage.readReport(input);
+          const { quotaIntervals, ...quotaInput } = input;
+          const report = yield* usage.readReport({
+            ...quotaInput,
+            refresh: false,
+            accounts: input.accounts ?? [usageAccountForEnvironment(hostEnvironment)],
+            ...(input.quotaSnapshotOnly
+              ? { limit: 512 }
+              : quotaIntervals === undefined
+                ? {}
+                : { quotaIntervals }),
+          });
+          if (report.mode !== "quota") return report;
+
+          return {
+            ...report,
+            ...(input.quotaSnapshotOnly
+              ? {
+                  providerQuotaHistories: [],
+                  quotaHistory: { ...report.quotaHistory, samples: [] },
+                  costs: [],
+                }
+              : {}),
+            ...(yield* canonicalQuota(report)),
+          };
+        }),
+        [WS_METHODS.serverGetResetCheck]: () => resetCheck.read,
+        [WS_METHODS.serverStartResetCheck]: () => resetCheck.start,
+        [WS_METHODS.serverCancelResetCheck]: () => resetCheck.cancel,
+        [WS_METHODS.serverGetCommunityCheck]: () => communityCheck.read,
+        [WS_METHODS.serverStartCommunityCheck]: () => communityCheck.start,
+        [WS_METHODS.serverCancelCommunityCheck]: () => communityCheck.cancel,
+
         [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
         [WS_METHODS.serverRetryResourceTelemetry]: (_input) => resourceTelemetry.retry,
         [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
         [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
+        [WS_METHODS.serverOpenOtis]: Effect.fn("Server.openOtis")(
+          function* ({ create }: { readonly create: boolean }) {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const file = path.join(config.stateDir, "otis-thread.json");
+            const json = yield* fs.readFileString(file).pipe(
+              Effect.catchIf(
+                (error) => error.reason._tag === "NotFound",
+                () => Effect.succeed(null),
+              ),
+            );
+            if (json !== null) {
+              const { threadId } = yield* Schema.decodeUnknownEffect(
+                Schema.fromJsonString(Schema.Struct({ threadId: ThreadId })),
+              )(json);
+              const thread = yield* threadManagement.getThreadShell(threadId);
+              if (thread && thread.deletedAt === null) return threadId;
+            }
+            if (!create) return null;
+            const project = (yield* projectStore.listShells()).find(
+              (entry) =>
+                path
+                  .normalize(entry.workspaceRoot)
+                  .toLowerCase()
+                  .replace(/[\\/]+$/, "") === "a:\\dev",
+            );
+            if (!project)
+              return yield* Effect.fail(
+                new OrchestrationDispatchCommandError({
+                  message: "Open the A:\\Dev project first.",
+                }),
+              );
+            const threadId = ThreadId.make(NodeCrypto.randomUUID());
+            const command = yield* Schema.decodeUnknownEffect(OrchestrationV2Command)({
+              type: "thread.create",
+              commandId: CommandId.make(NodeCrypto.randomUUID()),
+              threadId,
+              projectId: project.id,
+              title: "Otis",
+              titleRenamed: true,
+              createdBy: "user",
+              creationSource: "web",
+              modelSelection: {
+                instanceId: "claudeAgent",
+                model: "claude-opus-5-5",
+                options: [{ id: "effort", value: "high" }],
+              },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdAt: new Date().toISOString(),
+            });
+            yield* startup.enqueueCommand(
+              ThreadMessageIntake.dispatchCommand(command, {
+                managesProviders: canManageProviders,
+              }).pipe(Effect.provide(intakeContext)),
+            );
+            const temp = file + "." + threadId;
+            yield* fs.writeFileString(temp, JSON.stringify({ threadId }));
+            yield* fs.rename(temp, file);
+            return threadId;
+          },
+          otisChatLock.withPermits(1),
+          Effect.mapError((cause) =>
+            cause instanceof OrchestrationDispatchCommandError
+              ? cause
+              : new OrchestrationDispatchCommandError({
+                  message: "Could not open the Otis chat.",
+                  cause,
+                }),
+          ),
+        ),
         [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
         [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
         [WS_METHODS.serverReportClientActivity]: (input, metadata) =>
@@ -4596,7 +4763,21 @@ export const layerWsRpc = (
               );
 
               const liveUpdates = Stream.merge(
-                keybindingsUpdates,
+                input.weeklyPlanReadings === true
+                  ? Stream.merge(
+                      keybindingsUpdates,
+                      usage.weeklyPlanReadings.pipe(
+                        // Usage failing to start must not take settings and provider
+                        // statuses down with it; the strip just gets no readings.
+                        Stream.catchCause(() => Stream.empty),
+                        Stream.map((payload) => ({
+                          version: 1 as const,
+                          type: "weeklyPlanReadingsUpdated" as const,
+                          payload,
+                        })),
+                      ),
+                    )
+                  : keybindingsUpdates,
                 Stream.merge(
                   providerStatuses,
                   Stream.merge(
@@ -4781,7 +4962,11 @@ export const layer = Layer.unwrap(
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const url = requestUrl(request);
-        if (Option.isNone(url) || !hasCompatibleOrchestrationProtocol(url.value)) {
+        const legacyUsage = Option.isSome(url) && isLegacyUsageProtocol(url.value);
+        if (
+          Option.isNone(url) ||
+          (!legacyUsage && !hasCompatibleOrchestrationProtocol(url.value))
+        ) {
           return HttpServerResponse.jsonUnsafe(
             {
               code: "orchestration_protocol_incompatible",
@@ -4820,7 +5005,11 @@ export const layer = Layer.unwrap(
         );
         const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
           const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
-          yield* RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
+          yield* (
+            legacyUsage
+              ? RpcServer.make(ServerUsageRpcGroup, WS_RPC_SERVER_OPTIONS)
+              : RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS)
+          ).pipe(
             Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol, { ackWindow })),
             Effect.provide(
               Layer.merge(

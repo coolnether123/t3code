@@ -271,6 +271,8 @@ import {
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
+import { OtisChat } from "./sidebar/OtisChat";
+import { WeeklyLimits } from "./usage/WeeklyLimits";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import {
@@ -3509,6 +3511,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         className="min-h-full"
         fixedHeader={
           <SidebarGroup className="z-[1]">
+            {primaryEnvironmentId && (
+              <>
+                <OtisChat
+                  environmentId={primaryEnvironmentId}
+                  onOpen={(id) => void navigateToThread(scopeThreadRef(primaryEnvironmentId, id))}
+                />
+                <WeeklyLimits
+                  environmentId={primaryEnvironmentId}
+                  onOpen={() => {
+                    if (isMobile) setOpenMobile(false);
+                    void router.navigate({ to: "/usage" });
+                  }}
+                />
+              </>
+            )}
             <SidebarThreadHeader
               hasProjects={projectGroups.length > 0}
               projectScope={
