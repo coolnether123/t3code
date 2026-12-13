@@ -5,6 +5,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthAdministrativeClientScopes,
   AuthStandardClientScopes,
+  DEFAULT_RUNTIME_MODE,
   type AuthAccessTokenResult,
   type AuthBrowserSessionResult,
   type AuthClientMetadata,
@@ -91,6 +92,8 @@ const MCP_CLIENT_SESSION_TTL = Duration.days(30);
 // A peer link's session moves back out to its full lifetime when a call finds it this far
 // short, so a used link never expires and a busy one writes at most once per step.
 const PEER_LINK_RENEWAL_STEP = Duration.days(1);
+// limit-justified: Ordinary browser use can move the idle expiry at most once per day.
+const BROWSER_SESSION_RENEWAL_STEP = Duration.days(1);
 
 // A device pairing with its DPoP key renews the session itself, so the token can be short and
 // the device stays signed in while used. One idle for the whole window pairs again.
@@ -513,7 +516,10 @@ export class EnvironmentAuth extends Context.Service<
     readonly getDescriptor: () => Effect.Effect<ServerAuthDescriptor>;
     readonly getSessionState: (
       request: HttpServerRequest.HttpServerRequest,
-    ) => Effect.Effect<AuthSessionState, ServerAuthInternalError>;
+    ) => Effect.Effect<
+      { readonly state: AuthSessionState; readonly session?: AuthenticatedSession },
+      ServerAuthInternalError
+    >;
     readonly createBrowserSession: (
       credential: string,
       requestMetadata: AuthClientMetadata,
@@ -916,6 +922,29 @@ export const make = Effect.gen(function* () {
     ...config.devAllowedOrigins,
   ]);
 
+  const renewBrowserSession = Effect.fnUntraced(function* (session: AuthenticatedSession) {
+    if (!SessionStore.isSlidingBrowserSession(session) || session.expiresAt === undefined) {
+      return session;
+    }
+    const now = yield* DateTime.now;
+    const renewed = DateTime.add(now, {
+      milliseconds: Duration.toMillis(SessionStore.BROWSER_SESSION_TTL),
+    });
+    const extension = renewed.epochMilliseconds - session.expiresAt.epochMilliseconds;
+    if (extension < Duration.toMillis(BROWSER_SESSION_RENEWAL_STEP)) {
+      return session;
+    }
+    const expiresAt = yield* sessions
+      .extend(session.sessionId, renewed, BROWSER_SESSION_RENEWAL_STEP)
+      .pipe(mapSessionVerificationErrors);
+    if (Option.isNone(expiresAt)) {
+      return yield* new ServerAuthInvalidCredentialError({
+        diagnostic: "The browser session ended before it could be renewed.",
+      });
+    }
+    return { ...session, expiresAt: expiresAt.value };
+  });
+
   const authenticateRequest = (
     request: HttpServerRequest.HttpServerRequest,
   ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
@@ -963,29 +992,30 @@ export const make = Effect.gen(function* () {
             }),
           );
         }
-        return Effect.succeed(session);
+        return isBrowserCookieCredential(credential.source)
+          ? renewBrowserSession(session)
+          : Effect.succeed(session);
       }),
     );
   };
 
   const getSessionState: EnvironmentAuth["Service"]["getSessionState"] = (request) =>
     authenticateRequest(request).pipe(
-      Effect.map(
-        (session) =>
-          ({
-            authenticated: true,
-            auth: descriptor,
-            ...authScopeResponse(session.scopes),
-            sessionMethod: session.method,
-            sessionId: session.sessionId,
-            ...(session.expiresAt ? { expiresAt: DateTime.toUtc(session.expiresAt) } : {}),
-          }) satisfies AuthSessionState,
-      ),
+      Effect.map((session) => ({
+        session,
+        state: {
+          authenticated: true,
+          auth: descriptor,
+          ...authScopeResponse(session.scopes),
+          sessionMethod: session.method,
+          sessionId: session.sessionId,
+          ...(session.expiresAt ? { expiresAt: DateTime.toUtc(session.expiresAt) } : {}),
+        } satisfies AuthSessionState,
+      })),
       Effect.catchIf(isServerAuthCredentialError, () =>
         Effect.succeed({
-          authenticated: false,
-          auth: descriptor,
-        } satisfies AuthSessionState),
+          state: { authenticated: false, auth: descriptor } satisfies AuthSessionState,
+        }),
       ),
       Effect.withSpan("EnvironmentAuth.getSessionState"),
     );
@@ -1661,7 +1691,7 @@ export const make = Effect.gen(function* () {
               Effect.provideService(Digest.Digest, digest),
             );
           }
-          return {
+          return yield* renewBrowserSession({
             sessionId: session.sessionId,
             subject: session.subject,
             method: session.method,
@@ -1670,7 +1700,7 @@ export const make = Effect.gen(function* () {
               ? { proofKeyThumbprint: session.proofKeyThumbprint }
               : {}),
             ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
-          };
+          });
         }
       }
 
@@ -1717,7 +1747,7 @@ export const make = Effect.gen(function* () {
             sessionId: session.sessionId,
             label: session.client.label ?? "MCP client",
             access: session.scopes.includes(AuthOrchestrationOperateScope)
-              ? (session.runtimeModeCeiling ?? "approval-required")
+              ? (session.runtimeModeCeiling ?? DEFAULT_RUNTIME_MODE)
               : "read-only",
             peerLink: session.peerLink === true,
           } satisfies McpClientSession;

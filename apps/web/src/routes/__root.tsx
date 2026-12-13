@@ -46,6 +46,7 @@ import { Button } from "../components/ui/button";
 import { StandalonePage, StandalonePageHeader } from "../components/ui/standalone-page";
 import { SharedTooltipProvider } from "../components/ui/shared-tooltip";
 import { AnchoredToastProvider, ToastProvider } from "../components/ui/toast";
+import { watchBrowserSessionActivity } from "../environments/primary/auth";
 import { isElectron } from "../env";
 import { useClientSettings } from "../hooks/useSettings";
 import {
@@ -171,6 +172,10 @@ function RootRouteBranch() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const { authGateState } = Route.useRouteContext();
   const primaryEnvironmentAuthenticated = authGateState.status === "authenticated";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Watch browser activity while the primary session is open.
+  useEffect(() => {
+    if (primaryEnvironmentAuthenticated && !isElectron) return watchBrowserSessionActivity();
+  }, [primaryEnvironmentAuthenticated]);
   // A sync IPC read; the setting only changes across a relaunch.
   const [localEnvironmentDisabled] = useState(isLocalEnvironmentDisabled);
   const isWelcome = /^\/welcome\/?$/.test(pathname);

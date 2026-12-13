@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { installEnvironmentHttpTest } from "../test/environmentHttpTest";
 import { __setPrimaryHttpRunnerForTests } from "./lib/runtime";
 
-type TestWindow = {
+type TestWindow = EventTarget & {
   location: URL;
   history: {
     state: unknown;
@@ -58,18 +58,18 @@ const browserSession = (scopes: AuthBrowserSessionResult["scopes"]): AuthBrowser
 });
 
 function installTestBrowser(url: string) {
-  const testWindow: TestWindow = {
+  const testWindow: TestWindow = Object.assign(new EventTarget(), {
     location: new URL(url),
     history: {
       state: null,
-      replaceState: (data, _unused, nextUrl) => {
+      replaceState: (data: unknown, _unused: string, nextUrl?: string) => {
         testWindow.history.state = data;
         if (nextUrl !== undefined) {
           testWindow.location = new URL(nextUrl, testWindow.location.href);
         }
       },
     },
-  };
+  });
 
   vi.stubGlobal("window", testWindow);
   vi.stubGlobal("document", { title: "T3 Code" });
@@ -133,6 +133,89 @@ describe("resolveInitialServerAuthGateState", () => {
     vi.unstubAllEnvs();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("checks the browser session on activity in an open tab, at most once a day", async () => {
+    const checked = createSignal();
+    const session = vi.fn(() => {
+      checked.resolve();
+      return authenticatedSession(LOOPBACK_AUTH);
+    });
+    await installAuthApi({ session });
+    const { watchBrowserSessionActivity } = await import("./environments/primary/auth");
+    const day = 24 * 60 * 60 * 1000;
+    const now = vi.spyOn(Date, "now").mockReturnValue(0);
+    const stop = watchBrowserSessionActivity();
+    try {
+      window.dispatchEvent(new Event("keydown"));
+      expect(session).not.toHaveBeenCalled();
+      now.mockReturnValue(day);
+      expect(session).not.toHaveBeenCalled();
+      window.dispatchEvent(new Event("pointerdown"));
+      window.dispatchEvent(new Event("keydown"));
+      await checked.promise;
+      expect(session).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
+  });
+
+  it("backs off for a minute after an open-tab session check fails", async () => {
+    const { watchBrowserSessionActivity } = await import("./environments/primary/auth");
+    const offline = new HttpClientError.HttpClientError({
+      reason: new HttpClientError.TransportError({
+        request: HttpClientRequest.get("http://localhost/api/auth/session"),
+        cause: new TypeError("Failed to fetch"),
+      }),
+    });
+    const request = vi.fn(() => Promise.reject(offline));
+    __setPrimaryHttpRunnerForTests(request);
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const day = 24 * 60 * 60 * 1000;
+    const stop = watchBrowserSessionActivity();
+    try {
+      vi.setSystemTime(day);
+      window.dispatchEvent(new Event("pointerdown"));
+      await vi.advanceTimersByTimeAsync(15_000);
+      const attempts = request.mock.calls.length;
+      expect(attempts).toBeGreaterThan(0);
+
+      await vi.advanceTimersByTimeAsync(59_999);
+      window.dispatchEvent(new Event("pointerdown"));
+      window.dispatchEvent(new Event("keydown"));
+      expect(request).toHaveBeenCalledTimes(attempts);
+
+      await vi.advanceTimersByTimeAsync(1);
+      window.dispatchEvent(new Event("keydown"));
+      expect(request).toHaveBeenCalledTimes(attempts + 1);
+      await vi.advanceTimersByTimeAsync(15_000);
+    } finally {
+      stop();
+    }
+  });
+
+  it("checks again on activity after the clock moves back by more than a day", async () => {
+    const { watchBrowserSessionActivity } = await import("./environments/primary/auth");
+    const session = vi.fn(() => authenticatedSession(LOOPBACK_AUTH));
+    await installAuthApi({ session });
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const day = 24 * 60 * 60 * 1000;
+    const stop = watchBrowserSessionActivity();
+    try {
+      vi.setSystemTime(3 * day);
+      window.dispatchEvent(new Event("pointerdown"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(session).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(0);
+      window.dispatchEvent(new Event("keydown"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(session).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+    }
   });
 
   it("reuses an in-flight silent bootstrap attempt", async () => {
