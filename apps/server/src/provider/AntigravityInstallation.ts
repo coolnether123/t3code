@@ -13,6 +13,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
 import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
+import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 import * as Clock from "effect/Clock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -76,7 +77,11 @@ const ActiveRelease = Schema.Struct({ releaseId: ReleaseId });
 const InstalledRelease = Schema.Struct({
   releaseId: ReleaseId,
   version: Schema.String,
-  executable: Schema.Struct({ name: Schema.String, bytes: Schema.Number }),
+  executable: Schema.Struct({
+    name: Schema.String,
+    bytes: Schema.Number,
+    sha512: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{128}$/u))),
+  }),
 });
 type InstalledRelease = typeof InstalledRelease.Type;
 const encodeActiveRelease = Schema.encodeEffect(Schema.fromJsonString(ActiveRelease));
@@ -479,26 +484,20 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       ).pipe(Effect.andThen(effect)),
     );
 
-  const inspectManagedFile = Effect.fn("AntigravityInstallation.inspectManagedFile")(function* (
+  const hashExecutable = Effect.fn("AntigravityInstallation.hashExecutable")(function* (
     filePath: string,
-    expectedBytes: number,
   ) {
-    if (yield* isSymlink(filePath)) return "incomplete" as const;
-    const info = yield* fs.stat(filePath).pipe(
-      Effect.catchIf(
-        (error) => error.reason._tag === "NotFound",
-        () => Effect.succeed(null),
+    const hash = NodeCrypto.createHash("sha512");
+    yield* fs.stream(filePath).pipe(
+      Stream.runForEach((chunk) =>
+        Effect.sync(() => {
+          hash.update(chunk);
+        }),
       ),
     );
-    if (
-      info === null ||
-      info.type !== "File" ||
-      (platform !== "win32" && (info.mode & 0o111) === 0)
-    ) {
-      return "incomplete" as const;
-    }
-    return Number(info.size) === expectedBytes ? ("ok" as const) : ("changed" as const);
+    return hash.digest("hex");
   });
+  let lastManagedHash: { readonly fingerprint: string; readonly sha512: string } | undefined;
 
   const inspectRelease = Effect.fn("AntigravityInstallation.inspectRelease")(function* (
     releaseId: string,
@@ -557,7 +556,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     if (readResult._tag === "unreadable") return invalidRecord(readResult.error);
     const decoded = yield* decodeInstalledRelease(readResult.contents).pipe(Effect.option);
     if (Option.isNone(decoded)) return invalidRecord();
-    const record = decoded.value;
+    let record = decoded.value;
     if (record.releaseId === releaseId && record.executable.name !== cliExecutableName) {
       return {
         _tag: "repairable" as const,
@@ -577,16 +576,70 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       return incomplete();
     }
     const executablePath = path.join(directory, record.executable.name);
-    const executableStatus = yield* inspectManagedFile(executablePath, record.executable.bytes);
-    if (executableStatus === "incomplete") return incomplete();
-    if (executableStatus === "changed") {
-      return {
-        _tag: "repairable" as const,
-        error: installationError(
-          "resolve",
-          "The managed Antigravity runtime changed on disk. Reinstall it in Antigravity setup.",
-        ),
+    if (yield* isSymlink(executablePath)) return incomplete();
+    const info = yield* fs.stat(executablePath).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.succeed(null),
+      ),
+    );
+    if (
+      info === null ||
+      info.type !== "File" ||
+      (platform !== "win32" && (info.mode & 0o111) === 0)
+    )
+      return incomplete();
+    const bytes = Number(info.size);
+    const fingerprint = localBinaryFingerprint({
+      realExecutablePath: executablePath,
+      info,
+      extra: String(Option.getOrUndefined(info.birthtime)?.getTime()),
+    });
+    let changed = bytes !== record.executable.bytes;
+    if (!changed && record.executable.sha512 !== undefined) {
+      const sha512 =
+        lastManagedHash?.fingerprint === fingerprint
+          ? lastManagedHash.sha512
+          : yield* hashExecutable(executablePath);
+      lastManagedHash = { fingerprint, sha512 };
+      changed = sha512 !== record.executable.sha512;
+    }
+    if (changed) {
+      const verified =
+        platform === "win32" && bytes > 0 && bytes <= MAX_EXECUTABLE_BYTES
+          ? yield* verifyWindowsReplacement(executablePath, bytes).pipe(Effect.option)
+          : Option.none();
+      if (Option.isNone(verified)) {
+        return {
+          _tag: "repairable" as const,
+          error: installationError(
+            "resolve",
+            "The managed Antigravity runtime changed on disk. Reinstall it in Antigravity setup.",
+          ),
+        };
+      }
+      const { version, sha512 } = verified.value;
+      const updated = {
+        ...record,
+        version,
+        executable: { ...record.executable, bytes, sha512 },
       };
+      yield* Effect.gen(function* () {
+        const staging = yield* fs.makeTempDirectoryScoped({ directory, prefix: ".record-" });
+        const stagedRecord = path.join(staging, RELEASE_RECORD);
+        yield* fs.writeFileString(stagedRecord, yield* encodeInstalledRelease(updated), {
+          flag: "wx",
+          mode: 0o600,
+        });
+        yield* fs.rename(stagedRecord, recordPath);
+      }).pipe(Effect.scoped);
+      yield* Effect.logInfo("Recorded a verified replacement of the managed Antigravity runtime", {
+        previousVersion: record.version,
+        version,
+        releaseId,
+      });
+      record = updated;
+      lastManagedHash = { fingerprint, sha512 };
     }
     return {
       _tag: "valid" as const,
@@ -628,7 +681,9 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     ) {
       const spawnEnv: Record<string, string> = {};
       for (const [key, value] of Object.entries(processEnvironment)) {
-        if (value !== undefined) spawnEnv[key] = value;
+        if (value !== undefined && key.toUpperCase() !== "AGY_CLI_DISABLE_AUTO_UPDATE") {
+          spawnEnv[key] = value;
+        }
       }
       spawnEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
       const resolved = yield* resolveSpawnCommand(executablePath, args, { env: spawnEnv }).pipe(
@@ -1057,6 +1112,77 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       }),
     );
 
+  const verifyWindowsReplacement = Effect.fn("AntigravityInstallation.verifyWindowsReplacement")(
+    function* (executablePath: string, bytes: number) {
+      const invalid = installationError(
+        "verify",
+        "Could not verify the replacement Antigravity CLI.",
+      );
+      const temporary = yield* Effect.acquireRelease(
+        fs.makeTempDirectory({ prefix: "t3-agy-verify-" }),
+        (directory) =>
+          fs
+            .remove(directory, { recursive: true, force: true })
+            .pipe(retryWhileWindowsHoldsHandles, Effect.orDie),
+      );
+      const copy = path.join(temporary, cliExecutableName);
+      // Verify and probe a private copy so an in-place updater can't swap the executable between steps.
+      yield* fs.copyFile(executablePath, copy);
+      if (Number((yield* fs.stat(copy)).size) !== bytes) return yield* invalid;
+      const signed = yield* spawner.string(
+        ChildProcess.make(
+          windowsPowerShellPath(environment),
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$sig = Get-AuthenticodeSignature -LiteralPath $env:T3_AGY_VERIFY_PATH; " +
+              "if ($sig.Status -eq 'Valid' -and $sig.SignatureType -eq 'Authenticode' -and " +
+              "$sig.SignerCertificate.Subject -match '^CN=Google LLC, O=Google LLC,.*SERIALNUMBER=3582691,') " +
+              "{ 'verified' } else { exit 1 }",
+          ],
+          { env: { T3_AGY_VERIFY_PATH: copy } },
+        ),
+      );
+      if (signed.trim() !== "verified") return yield* invalid;
+      const sha512 = yield* hashExecutable(copy);
+      const probe = yield* runExternalProbeCommand(
+        copy,
+        ["--version"],
+        {
+          ...environment,
+          HOME: temporary,
+          USERPROFILE: temporary,
+          APPDATA: temporary,
+          LOCALAPPDATA: temporary,
+          GEMINI_HOME: temporary,
+        },
+        true,
+      );
+      const version = probe.output === null ? null : parseAntigravityCliVersion(probe.output);
+      if (version === null) return yield* invalid;
+      yield* validate(
+        {
+          executablePath: copy,
+          source: "managed",
+          version,
+          managedVersionDirectory: temporary,
+        },
+        version,
+      );
+      if (
+        (yield* hashExecutable(copy)) !== sha512 ||
+        (yield* isSymlink(executablePath)) ||
+        (yield* hashExecutable(executablePath)) !== sha512
+      ) {
+        return yield* invalid;
+      }
+      return { version, sha512 };
+    },
+    Effect.scoped,
+    withValidationTimeout,
+  );
+
   // Each update lands in its own directory. Best effort: a busy gate means a session is
   // resolving, so the next start or update finishes the cleanup.
   const pruneInactiveReleasesBody = Effect.gen(function* () {
@@ -1322,6 +1448,8 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         executable: {
           name: asset.executable.name,
           bytes: Number((yield* fs.stat(executablePath)).size),
+          sha512:
+            asset.format === "executable" ? asset.sha512 : yield* hashExecutable(executablePath),
         },
       };
       yield* fs.writeFileString(

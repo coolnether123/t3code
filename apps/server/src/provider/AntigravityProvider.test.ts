@@ -33,10 +33,30 @@ import {
   makeAntigravityProvider,
 } from "./AntigravityProvider.ts";
 import { mergeProviderSnapshot } from "./ProviderRegistry.ts";
+import { buildAntigravityAcpSpawnInput } from "./antigravityAuthSupport.ts";
 
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
 const instanceId = ProviderInstanceId.make("antigravity-test");
 const driver = ProviderDriverKind.make("antigravity");
+
+it("forces the updater opt-out when launching the managed CLI", () => {
+  const spawn = buildAntigravityAcpSpawnInput({
+    installation: { executablePath: "/managed/agy" },
+    profile: {
+      platform: "win32",
+      geminiHome: "/profile",
+      acpDirectory: "/profile/acp",
+      tokenPath: "/profile/acp/token",
+      browserCommand: "browser-helper",
+    },
+    cwd: "/workspace",
+    baseEnv: { AGY_CLI_DISABLE_AUTO_UPDATE: "false", agy_cli_disable_auto_update: "false" },
+  });
+
+  expect(spawn.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+  expect(spawn.env).not.toHaveProperty("agy_cli_disable_auto_update");
+  expect(spawn.extendEnv).toBe(false);
+});
 
 const initializeResult = {
   protocolVersion: 1,

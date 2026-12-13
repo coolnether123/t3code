@@ -420,6 +420,7 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly threadId: ThreadId;
     readonly runId: RunId;
     readonly willRetry?: boolean;
+    readonly skipSessionOpen?: boolean;
   }) => Effect.Effect<void, ProviderTurnStartError>;
   readonly failStartingRun: (input: {
     readonly threadId: ThreadId;
@@ -930,6 +931,7 @@ export const layer: Layer.Layer<
         readonly threadId: ThreadId;
         readonly runId: RunId;
         readonly willRetry?: boolean;
+        readonly skipSessionOpen?: boolean;
       },
       captureStartingRun: (run: OrchestrationV2Run) => void,
     ) {
@@ -1502,6 +1504,15 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
+      // The outbox may still own a run whose final failure could not be persisted.
+      if (input.skipSessionOpen === true) {
+        yield* settleStartFailure({
+          signal: "provider-session-open-failure",
+          title: "Provider session failed to open",
+          error: new Error(START_GAVE_UP_MESSAGE),
+        });
+        return;
+      }
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
