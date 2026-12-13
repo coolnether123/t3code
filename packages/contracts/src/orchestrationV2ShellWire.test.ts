@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
-import { ProjectId, RunId, ThreadId } from "./baseSchemas.ts";
+import { MessageId, ProjectId, RunId, ThreadId } from "./baseSchemas.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
 import {
   OrchestrationV2ArchivedShellSnapshot,
@@ -105,6 +105,7 @@ function makeFullThreadShell(
     pendingRuntimeRequest: null,
     pendingGuestMessageCount: 0,
     latestVisibleMessage: null,
+    waitingQuestion: null,
     latestUserMessageAt: null,
     latestUserAuthoredMessageAt: null,
     hasActionableProposedPlan: false,
@@ -145,6 +146,7 @@ describe("compact shell wire codec", () => {
       modelSelection: { instanceId: codexInstance, model: "gpt-5.4-codex" },
       runtimeMode: "approval-required",
       interactionMode: "plan",
+      waitingQuestion: { id: MessageId.make("message:question"), text: "Which report format?" },
       branch: "feature/compact-shell",
       worktreePath: "/Users/dev/worktrees/compact-shell",
       pullRequests: [

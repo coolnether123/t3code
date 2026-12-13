@@ -25089,5 +25089,15 @@
   "f706aecb14cff5d5": ["Wejście: ", ["tokens"], ", ", ["cached"], " z pamięci podręcznej"],
   "4dfea773d58f15a8": ["Wejście: ", ["tokens"]],
   "a9de1f058a7e1f55": ["Wyjście: ", ["tokens"]],
-  "eaf3beb8101eccd9": "Nic nie wybrano"
+  "eaf3beb8101eccd9": "Nic nie wybrano",
+  "dd5281883ae7a7ff": "Kopiuj link do wiadomości",
+  "41c22c38cd0baf48": "Otwórz czat, aby sprawdzić prośbę.",
+  "26ea1bc60a71e117": "Czekają na Twoją odpowiedź",
+  "cec6896ba887bea2": "Ostatnie czaty",
+  "9a726dafca1759f6": "Odpowiedz",
+  "0c74d1bfbb308dbd": "Odpowiedź",
+  "ffcfc3d5389fdadb": "Otwórz czat",
+  "74302cad49751327": "Odrzuć z komentarzem",
+  "3c1b66a2c683daa3": "Wyślij",
+  "227f6b58b54fedfa": "Nie udało się wysłać odpowiedzi. Spróbuj ponownie."
 }

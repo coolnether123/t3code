@@ -93,6 +93,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   pendingRuntimeRequest: "null",
   pendingGuestMessageCount: { default: 0 },
   latestVisibleMessage: "null",
+  waitingQuestion: "null",
   latestUserMessageAt: "null",
   latestUserAuthoredMessageAt: "null",
   hasActionableProposedPlan: { default: false },

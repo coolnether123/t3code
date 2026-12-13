@@ -1,3 +1,8 @@
+import {
+  SidebarAnswerPopover,
+  sidebarWaiting,
+  useSidebarAnswerAnchor,
+} from "./SidebarAnswerPopover";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -847,6 +852,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   } = props;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
+  const waiting = props.preview || thread.snoozedUntil ? null : sidebarWaiting(thread);
+  const answer = useSidebarAnswerAnchor(waiting !== null && !isRenaming && !thread.snoozedUntil);
+  const answerPopover =
+    answer.anchor && waiting ? (
+      <SidebarAnswerPopover
+        key={waiting.id}
+        anchor={answer}
+        thread={thread}
+        waiting={waiting}
+        onOpenChat={onThreadActivate}
+      />
+    ) : null;
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const canTriageThread = !useEnvironmentScopeDenied(
     thread.environmentId,
@@ -1070,8 +1087,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     event.preventDefault();
     onContextMenu(threadRef, { x: event.clientX, y: event.clientY }, contextMenuSourceOf(event));
   };
-  const handleKeyDown = (event: ReactKeyboardEvent) => {
-    if (event.target !== event.currentTarget) return;
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    answer.onRowKeyDown(event);
+    if (event.defaultPrevented || event.target !== event.currentTarget) return;
     if (
       event.key === "F2" &&
       !isRenaming &&
@@ -1824,7 +1842,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         ) : null}
         <ThreadHoverCardTrigger
           card={detailsTooltip}
-          disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging || props.preview}
+          disabled={
+            isRenaming ||
+            snoozeMenuOpen ||
+            sortable?.isDragging ||
+            props.preview ||
+            waiting !== null
+          }
           render={
             <div
               ref={rowRef}
@@ -1844,6 +1868,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               aria-busy={isRegeneratingTitle || undefined}
               className={cn(
                 rowSurfaceClassName,
+                waiting && "ring-1 ring-inset ring-warning/50",
                 outline && skipOffscreenClassName,
                 multiline
                   ? "flex flex-col justify-center px-2.5 py-1.5"
@@ -1852,8 +1877,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 outline ? "ps-3" : inFolder && "ps-9",
               )}
               onClick={handleClick}
-              onPointerEnter={intentPrefetch.onPointerEnter}
-              onPointerLeave={intentPrefetch.onPointerLeave}
+              aria-haspopup={waiting ? "dialog" : undefined}
+              aria-expanded={waiting ? answer.anchor !== null : undefined}
+              onFocus={(event) => {
+                if (event.target === event.currentTarget) answer.open(event.currentTarget);
+              }}
+              onBlur={answer.scheduleClose}
+              onPointerEnter={(event) => {
+                intentPrefetch.onPointerEnter?.(event);
+                if (event.pointerType === "mouse") answer.open(event.currentTarget);
+              }}
+              onPointerLeave={() => {
+                intentPrefetch.onPointerLeave?.();
+                answer.scheduleClose();
+              }}
               onPointerDown={intentPrefetch.onPointerDown}
               onDoubleClick={handleDoubleClick}
               onKeyDown={handleKeyDown}
@@ -2072,6 +2109,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </div>
           {multiline ? metaLine : null}
         </ThreadHoverCardTrigger>
+        {answerPopover}
       </li>
     );
   }
@@ -2093,7 +2131,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     >
       <ThreadHoverCardTrigger
         card={detailsTooltip}
-        disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging || props.preview}
+        disabled={
+          isRenaming || snoozeMenuOpen || sortable?.isDragging || props.preview || waiting !== null
+        }
         render={
           <div
             ref={rowRef}
@@ -2105,10 +2145,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             aria-current={accessibility.current}
             data-testid="sidebar-row-card"
             aria-busy={isRegeneratingTitle || undefined}
-            className={rowSurfaceClassName}
+            className={cn(rowSurfaceClassName, waiting && "ring-1 ring-inset ring-warning/50")}
             onClick={handleClick}
-            onPointerEnter={intentPrefetch.onPointerEnter}
-            onPointerLeave={intentPrefetch.onPointerLeave}
+            aria-haspopup={waiting ? "dialog" : undefined}
+            aria-expanded={waiting ? answer.anchor !== null : undefined}
+            onFocus={(event) => {
+              if (event.target === event.currentTarget) answer.open(event.currentTarget);
+            }}
+            onBlur={answer.scheduleClose}
+            onPointerEnter={(event) => {
+              intentPrefetch.onPointerEnter?.(event);
+              if (event.pointerType === "mouse") answer.open(event.currentTarget);
+            }}
+            onPointerLeave={() => {
+              intentPrefetch.onPointerLeave?.();
+              answer.scheduleClose();
+            }}
             onPointerDown={intentPrefetch.onPointerDown}
             onDoubleClick={handleDoubleClick}
             onKeyDown={handleKeyDown}
@@ -2264,6 +2316,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           {metaLine}
         </div>
       </ThreadHoverCardTrigger>
+      {answerPopover}
     </li>
   );
 });

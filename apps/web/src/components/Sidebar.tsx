@@ -127,6 +127,7 @@ import {
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
 import { resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
+import { SidebarRecent, SidebarWaiting } from "./sidebar/SidebarActivity";
 import {
   getThreadKeysToDeselectAfterDelete,
   useThreadSelectionStore,
@@ -1567,6 +1568,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ...(state ? { state } : {}),
     });
   };
+
+  const activateThread = useStableCallback((ref: ScopedThreadRef) => {
+    void navigateToThread(ref);
+  });
 
   const handleThreadFileDrop = async (threadRef: ScopedThreadRef, files: File[]) => {
     const landedBefore =
@@ -3554,6 +3559,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
+          {!isSearchingThreads ? (
+            <SidebarWaiting
+              threads={listedThreads}
+              projectNames={projectDisplayNameByKey}
+              projects={projectByKey}
+              selectedThreadKey={routeThreadKey}
+              onOpenChat={activateThread}
+            />
+          ) : null}
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <DndContext
@@ -3832,7 +3846,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                           timestampFormat={timestampFormat}
                           onThreadClick={handleThreadClickStable}
-                          onThreadActivate={navigateToThread}
+                          onThreadActivate={activateThread}
                           onStartRename={startThreadRename}
                           onRenameTitleChange={setRenamingTitle}
                           onCommitRename={commitThreadRename}
@@ -4165,6 +4179,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 </ul>
               </SidebarSortableContext>
             </DndContext>
+          ) : null}
+          {!isSearchingThreads ? (
+            <SidebarRecent
+              threads={listedThreads}
+              selectedThreadKey={routeThreadKey}
+              onOpenChat={activateThread}
+            />
           ) : null}
         </SidebarGroup>
       </SidebarContent>

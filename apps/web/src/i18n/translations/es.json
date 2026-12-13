@@ -23439,5 +23439,15 @@
   "f706aecb14cff5d5": ["Entrada: ", ["tokens"], ", ", ["cached"], " en caché"],
   "4dfea773d58f15a8": ["Entrada: ", ["tokens"]],
   "a9de1f058a7e1f55": ["Salida: ", ["tokens"]],
-  "eaf3beb8101eccd9": "Ninguna opción seleccionada"
+  "eaf3beb8101eccd9": "Ninguna opción seleccionada",
+  "dd5281883ae7a7ff": "Copiar enlace al mensaje",
+  "41c22c38cd0baf48": "Abre el chat para revisar la solicitud.",
+  "26ea1bc60a71e117": "Esperan tu respuesta",
+  "cec6896ba887bea2": "Chats recientes",
+  "9a726dafca1759f6": "Responder",
+  "0c74d1bfbb308dbd": "Respuesta",
+  "ffcfc3d5389fdadb": "Abrir chat",
+  "74302cad49751327": "Rechazar con comentarios",
+  "3c1b66a2c683daa3": "Enviar",
+  "227f6b58b54fedfa": "No se pudo enviar la respuesta. Inténtalo de nuevo."
 }

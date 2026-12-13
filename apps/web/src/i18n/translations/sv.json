@@ -23280,5 +23280,15 @@
   "f706aecb14cff5d5": ["Indata: ", ["tokens"], ", ", ["cached"], " cachade"],
   "4dfea773d58f15a8": ["Indata: ", ["tokens"]],
   "a9de1f058a7e1f55": ["Utdata: ", ["tokens"]],
-  "eaf3beb8101eccd9": "Inget valt"
+  "eaf3beb8101eccd9": "Inget valt",
+  "dd5281883ae7a7ff": "Kopiera meddelandelänken",
+  "41c22c38cd0baf48": "Öppna chatten för att granska begäran.",
+  "26ea1bc60a71e117": "Väntar på dig",
+  "cec6896ba887bea2": "Senaste chattar",
+  "9a726dafca1759f6": "Svara",
+  "0c74d1bfbb308dbd": "Svar",
+  "ffcfc3d5389fdadb": "Öppna chatten",
+  "74302cad49751327": "Avvisa med återkoppling",
+  "3c1b66a2c683daa3": "Skicka",
+  "227f6b58b54fedfa": "Det gick inte att skicka svaret. Försök igen."
 }

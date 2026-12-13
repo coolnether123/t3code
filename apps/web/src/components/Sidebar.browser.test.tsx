@@ -19,6 +19,7 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
   IssueTrackerKind,
+  MessageId,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -50,6 +51,7 @@ import {
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
 import { useEnvironmentIdentities } from "../state/environments";
+import { useEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -230,6 +232,100 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
     title: `Thread ${index}`,
   });
 }
+
+describe("sidebar activity", () => {
+  it("replies from a waiting row and keeps the current chat while showing local recent visits", async () => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const activeProject = { ...project("example"), title: "Example project" };
+    const first = threadShell(activeProject.id, 0);
+    const waiting = threadShell(activeProject.id, 1);
+    const question = "Which output format should the report use?";
+    const threads = [
+      first,
+      {
+        ...waiting,
+        runtime: {
+          status: "running" as const,
+          activeRunId: RunId.make("demo-run"),
+          providerInstanceId: waiting.providerInstanceId,
+          providerName: null,
+          lastError: null,
+          updatedAt: waiting.updatedAt,
+        },
+        source: {
+          ...waiting.source,
+          waitingQuestion: {
+            id: MessageId.make("demo-question"),
+            text: question,
+          },
+        },
+      },
+    ];
+    const initialVisits = useUiStateStore.getState().threadLastVisitedAtById;
+    stack.defer(() => useUiStateStore.setState({ threadLastVisitedAtById: initialVisits }));
+    useUiStateStore.setState({
+      threadLastVisitedAtById: {
+        [scopedThreadKey(scopeThreadRef(first.environmentId, first.id))]: first.createdAt,
+      },
+    });
+
+    const dispatch = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    vi.mocked(useOrchestrationCommand).mockReturnValue(dispatch);
+    stack.defer(() => {
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useEnvironmentScope).mockReset();
+      vi.mocked(useOrchestrationCommand).mockReset();
+    });
+
+    await using screen = await render(
+      <>
+        <style>{appCss}</style>
+        <SidebarProvider>
+          <div className="flex h-dvh w-72 min-w-0 flex-col overflow-hidden">
+            <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          </div>
+        </SidebarProvider>
+      </>,
+      { router: "/local/thread-0" },
+    );
+    const group = screen.getByRole("region", { name: "Waiting on you" });
+    const row = group.getByRole("button", { name: new RegExp(question.slice(0, -1)) });
+    await expect.element(group.getByText("Example project")).toBeVisible();
+    await expect.element(group.getByText(question)).toBeVisible();
+    const recent = screen.getByText("Recent chats", { exact: true });
+    await expect.element(recent).toBeVisible();
+    const recentList = recent.element().closest("details");
+    expect(recentList?.textContent).toContain("Thread 0");
+    expect(recentList?.textContent).not.toContain("Thread 1");
+
+    await userEvent.hover(row);
+    const dialog = page.getByRole("dialog", { name: "Thread 1" });
+    await expect.element(dialog.getByText(question)).toBeVisible();
+    expect(dialog.element().getBoundingClientRect().left).toBeGreaterThanOrEqual(
+      row.element().getBoundingClientRect().right,
+    );
+    const reply = dialog.getByRole("textbox", { name: "Reply" });
+    await userEvent.type(reply, "Use CSV{Shift>}{Enter}{/Shift}Include headers.{Enter}");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      environmentId: waiting.environmentId,
+      input: expect.objectContaining({
+        threadId: waiting.id,
+        dispatchMode: "queue",
+        message: expect.objectContaining({
+          role: "user",
+          text: "Use CSV\nInclude headers.",
+          attachments: [],
+        }),
+      }),
+    });
+    expect(screen.router?.state.location.pathname).toBe("/local/thread-0");
+  });
+});
 
 describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
@@ -550,12 +646,18 @@ describe("sidebar render isolation", () => {
         return ref.threadId === threads[2]!.id || ref.threadId === threads[3]!.id;
       }).length;
     await expect.element(row(0)).toHaveAttribute("aria-current", "page");
+    const rowOrder = () =>
+      Array.from(screen.container.querySelectorAll("[data-sidebar-row]"), (row) =>
+        row.getAttribute("data-sidebar-row"),
+      );
+    const initialOrder = rowOrder();
     const beforeSwitch = unaffectedRowRenders();
     expect(beforeSwitch).toBeGreaterThan(0);
 
     await userEvent.click(screen.getByText("Thread 1", { exact: true }));
     await expect.element(row(1)).toHaveAttribute("aria-current", "page");
     expect(unaffectedRowRenders() - beforeSwitch, "unaffected row renders").toBe(0);
+    expect(rowOrder()).toEqual(initialOrder);
 
     const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
     await userEvent.click(screen.getByText("Thread 3", { exact: true }), { modifiers: [modifier] });
