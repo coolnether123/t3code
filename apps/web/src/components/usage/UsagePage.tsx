@@ -1,3 +1,7 @@
+import { Link, useNavigate } from "@tanstack/react-router";
+import { UsagePrompts } from "./UsagePrompts";
+import { UsageModelHourlyChart } from "./UsageModelHourlyChart";
+import { CodexUsageButton } from "./CodexUsageButton";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { usesChatGptSharing } from "@t3tools/shared/usageLimits";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -13,10 +17,6 @@ import {
 import { CircleAlertIcon, ChevronDownIcon, InfoIcon, SlidersHorizontalIcon } from "lucide-react";
 import { T, useGT, useLocale, useMessages, Var, plural, part } from "gt-react";
 import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
-import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
-import * as Cause from "effect/Cause";
-import { environmentIdsKey, refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
   usageEnvironmentProgress,
@@ -31,6 +31,7 @@ import {
   type MergedUsage,
 } from "@t3tools/shared/usageMerge";
 
+import { cleanResetLedger } from "@t3tools/shared/usageResetReport";
 import { cn } from "../../lib/utils";
 import {
   handleHighlightedPinKeyDown,
@@ -42,12 +43,11 @@ import { usePrimarySettings } from "../../hooks/useSettings";
 import { resolveHour12 } from "../../timestampFormat";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
-import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
+import { primaryServerKeybindingsAtom } from "../../state/server";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
-import { useAtomCommand } from "../../state/use-atom-command";
 import {
   enumerateDays,
   enumerateHourStarts,
@@ -91,6 +91,7 @@ import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
 import {
+  accountSegments,
   breakdownHourLabel,
   costTypeSegments,
   modelShare,
@@ -123,8 +124,6 @@ function isUsageMetric(value: string | null | undefined): value is UsageMetric {
 function isUsageWindowDays(value: number): value is UsagePagePreferences["windowDays"] {
   return WINDOW_OPTIONS.some((option) => option.days === value);
 }
-
-const providerLabel = (provider: UsageProviderKind) => PROVIDER_PRESENTATION[provider].label;
 
 function usageLoading(
   showingKept: boolean,
@@ -184,6 +183,8 @@ function UsageModelDialogHost({
 }
 
 export function UsagePage() {
+  const navigate = useNavigate();
+  const [promptRefreshRevision, setPromptRefreshRevision] = useState(0);
   const [preferences, setPreferences] = useState(readUsagePagePreferences);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const hour12 = usePrimarySettings((settings) => resolveHour12(settings.timestampFormat));
@@ -193,9 +194,12 @@ export function UsagePage() {
   const shortcutTitle = (
     option: (typeof METRIC_OPTIONS)[number] | (typeof WINDOW_OPTIONS)[number],
   ) => {
-    const shortcut = shortcutLabelForCommand(keybindings, option.command, {
-      context: { usagePageOpen: true },
-    });
+    const shortcut =
+      "command" in option
+        ? shortcutLabelForCommand(keybindings, option.command, {
+            context: { usagePageOpen: true },
+          })
+        : null;
     return shortcut ? gt`${{ label: m(option.label) }} (${{ shortcut }})` : m(option.label);
   };
   const [windowSelection, setWindowSelection] = useState(() => ({
@@ -231,13 +235,9 @@ export function UsagePage() {
   const shownHourly = shownWindow.resolution === "hour";
   const refreshingUsage = isRefreshing && !showingLimits;
   const showingKept = shown !== null && shown.window !== window;
-  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const presentationsWithProviders = useAtomValue(
     environmentPresentations.presentationsWithProvidersAtom,
   );
-  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
-    reportFailure: false,
-  });
 
   const accessPrompts: UsageAccessPrompt[] = selectedEnvironments.flatMap((environment) =>
     environment.accessRequests.map((request) => ({
@@ -269,29 +269,6 @@ export function UsagePage() {
     if (nextMetric === "limits") setLimitsNow(Date.now());
     updatePreferences({ metric: nextMetric });
   };
-  const refreshLimits = (automatic = false) =>
-    // Settled so the timestamp still advances when a refresh throws.
-    settlePromise(() =>
-      Promise.all(
-        Array.from(presentations, ([environmentId, presentation]) => {
-          if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) return;
-          if (presentation.connection.phase === "connected" && presentation.serverConfig !== null) {
-            return refreshUsageLimits(
-              environmentId,
-              () =>
-                refreshProviders({
-                  environmentId,
-                  input: { limitsOnly: true, fresh: !automatic },
-                }),
-              automatic,
-            );
-          }
-        }),
-      ),
-    ).then((result) => {
-      setLimitsNow(Date.now());
-      if (!AsyncResult.isSuccess(result)) throw Cause.squash(result.cause);
-    });
   const onUsageKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (
       event.defaultPrevented ||
@@ -310,7 +287,9 @@ export function UsagePage() {
       return;
     }
     const metricOption = METRIC_OPTIONS.find((option) => option.command === command);
-    const periodOption = WINDOW_OPTIONS.find((option) => option.command === command);
+    const periodOption = WINDOW_OPTIONS.find(
+      (option) => "command" in option && option.command === command,
+    );
     if (!metricOption && !periodOption) return;
 
     event.preventDefault();
@@ -326,15 +305,11 @@ export function UsagePage() {
   }, []);
 
   const refreshWindow = () => {
+    setPromptRefreshRevision((revision) => revision + 1);
     if (refreshingRef.current) return;
 
     if (showingLimits) {
-      refreshingRef.current = true;
-      setIsRefreshing(true);
-      void refreshLimits().finally(() => {
-        refreshingRef.current = false;
-        setIsRefreshing(false);
-      });
+      setLimitsNow(Date.now());
       return;
     }
     const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
@@ -353,24 +328,6 @@ export function UsagePage() {
       setIsRefreshing(false);
     });
   };
-  const connectedLimitsEnvironments = environmentIdsKey(
-    [...presentations]
-      .filter(
-        ([environmentId, presentation]) =>
-          presentation.connection.phase === "connected" &&
-          presentation.serverConfig !== null &&
-          (selectedEnvironmentIds === null || selectedEnvironmentIds.has(environmentId)),
-      )
-      .map(([environmentId]) => environmentId),
-  );
-  const autoRefreshLimits = useEffectEvent(() => {
-    void refreshLimits(true);
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes provider limits from the server when the connected environment set changes
-  useEffect(() => {
-    if (showingLimits && connectedLimitsEnvironments) autoRefreshLimits();
-  }, [showingLimits, connectedLimitsEnvironments]);
-
   const days = enumerateDays(shownWindow.sinceDay, shownWindow.untilDay);
   const hours =
     shownWindow.sinceTime === undefined || shownWindow.untilTime === undefined
@@ -542,6 +499,46 @@ export function UsagePage() {
 
         <ScrollArea className="min-h-0 flex-1" observeContent>
           <WorkspacePageContainer width="wide">
+            <div className="mb-5 flex justify-end">
+              <Link to="/usage-resets" className="text-sm underline">
+                <T>Limits &amp; resets</T>
+              </Link>
+            </div>
+            {!showingLimits ? (
+              <UsagePrompts
+                environments={environments}
+                selectedEnvironmentIds={selectedEnvironmentIds}
+                window={window}
+                refreshRevision={promptRefreshRevision}
+              />
+            ) : null}
+            {!showingLimits && isPast24Hours ? (
+              <UsageModelHourlyChart
+                hours={hours}
+                hourly={merged.hourly}
+                timeZone={window.timeZone}
+              />
+            ) : null}
+            {!showingLimits && merged.codexServiceTiers ? (
+              <div
+                className="mb-4 text-xs text-muted-foreground"
+                aria-label={gt`Codex Fast Mode accounting`}
+              >
+                <CodexUsageButton
+                  onOpen={() => {
+                    void navigate({ to: "/usage-resets" });
+                  }}
+                >
+                  <T>Codex Fast Mode</T>
+                </CodexUsageButton>
+                <p>
+                  {gt`${{ cost: formatUsd(merged.codexServiceTiers.fastCostUsd) }} across ${{ count: formatCount(merged.codexServiceTiers.fastRecords) }} responses.`}
+                </p>
+                <p>
+                  {gt`${{ reported: formatCount(merged.codexServiceTiers.userReportedRecords) }} responses use user-reported windows. ${{ unknown: formatCount(merged.codexServiceTiers.unknownRecords) }} responses have no speed metadata.`}
+                </p>
+              </div>
+            ) : null}
             {accessPrompts.length > 0 ? (
               <UsageAccessQuestion prompts={accessPrompts} />
             ) : selectedEnvironments.length === 0 ? (
@@ -658,6 +655,19 @@ function UsageOverview({
   // scope.
   const loadingPartial = loading.partial === true;
   const unpricedShare = formatPercent(merged.costQuality.unpricedShare, undefined, locale);
+  const savedCodexValue = cleanResetLedger(
+    selectedEnvironments.flatMap((environment) =>
+      (environment.summary?.quotaCostSnapshots ?? []).filter((row) => {
+        const day = (value: string) =>
+          new Date(value).toLocaleDateString("en-CA", { timeZone: shownWindow.timeZone });
+        return (
+          row.untilTime < (environment.summary?.readAt ?? "") &&
+          day(row.sinceTime) >= shownWindow.sinceDay &&
+          day(row.untilTime) <= shownWindow.untilDay
+        );
+      }),
+    ),
+  ).reduce((sum, row) => sum + row.costUsd, 0);
   const loadingProviders = new Set(
     PROVIDER_ORDER.filter((provider) => loading.everyProvider || loading.providers.has(provider)),
   );
@@ -694,6 +704,14 @@ function UsageOverview({
 
   return (
     <div aria-busy={loadingPartial} className="flex flex-col gap-6">
+      {loadingPartial &&
+      metric === "cost" &&
+      !hiddenProviders.has("codex") &&
+      savedCodexValue > 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {gt`Saved Codex reset value: ${{ cost: formatUsd(savedCodexValue) }} across closed windows in this range. The transcript total below is still counting.`}
+        </p>
+      ) : null}
       {sourceMessages.map((message) => (
         <p key={message} className="mb-4 text-sm text-muted-foreground">
           {message}
@@ -777,7 +795,7 @@ function UsageOverview({
                     />
                     <ProviderMark provider={provider} className="size-4" />
                     <span className="flex min-w-0 items-baseline gap-1.5">
-                      <span className="truncate">{PROVIDER_PRESENTATION[provider].label}</span>
+                      <span className="truncate">{m(PROVIDER_PRESENTATION[provider].label)}</span>
                       <span
                         className={cn(
                           "shrink-0 whitespace-nowrap text-2xs text-muted-foreground tabular-nums",
@@ -910,6 +928,15 @@ function UsageOverview({
               ) : null}
             </>
           )}
+          {merged.accounts.some((entry) => entry.account !== null) ? (
+            <UsageShareBar
+              label={metric === "tokens" ? gt`Tokens by account` : gt`Cost by account`}
+              segments={accountSegments(merged.accounts, metric, gt`Unlabeled`)}
+              format={
+                metric === "tokens" ? formatTokens : (value: number) => formatUsd(value, locale)
+              }
+            />
+          ) : null}
         </section>
       ) : null}
 
@@ -1040,7 +1067,7 @@ function UsageOverview({
                   <th className="py-2 pl-2 font-normal">{shownHourly ? gt`Hour` : gt`Day`}</th>
                   {activeProviders.map((provider) => (
                     <th key={provider} className="py-2 pl-4 text-right font-normal">
-                      {PROVIDER_PRESENTATION[provider].label}
+                      {m(PROVIDER_PRESENTATION[provider].label)}
                     </th>
                   ))}
                   <th className="py-2 pl-4 text-right font-normal">
@@ -1124,11 +1151,12 @@ function ProviderMark({
   readonly provider: UsageProviderKind;
   readonly className: string;
 }) {
+  const m = useMessages();
   const presentation = PROVIDER_PRESENTATION[provider];
   return (
     <ProviderInstanceIcon
       driverKind={presentation.driverKind}
-      displayName={presentation.label}
+      displayName={m(presentation.label)}
       iconClassName={className}
     />
   );
@@ -1312,7 +1340,11 @@ function UsageEnvironmentFilter({
                     : progress.phase === "stale"
                       ? gt`Refreshing…`
                       : progress.phase === "partway"
-                        ? updatingProvidersLabel(progress.providers, providerLabel, m)
+                        ? updatingProvidersLabel(
+                            progress.providers,
+                            (provider) => m(PROVIDER_PRESENTATION[provider].label),
+                            m,
+                          )
                         : gt({ context: "environment usage status" })`Ready`;
           const showPinnedBreak = isPinnedSectionBoundary(
             orderedEnvironments,
@@ -1393,6 +1425,7 @@ function UsageProviderFilter({
   readonly onChange: (hiddenProviders: readonly UsageProviderKind[]) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const visible = PROVIDER_ORDER.filter((provider) => !hiddenProviders.has(provider));
   const label =
     visible.length === PROVIDER_ORDER.length
@@ -1400,7 +1433,7 @@ function UsageProviderFilter({
       : visible.length === 0
         ? gt`No providers`
         : visible.length === 1
-          ? PROVIDER_PRESENTATION[visible[0]!].label
+          ? m(PROVIDER_PRESENTATION[visible[0]!].label)
           : gt`${plural(
               { count: visible.length },
               {
@@ -1442,7 +1475,7 @@ function UsageProviderFilter({
           >
             <span className="flex min-w-0 items-center gap-2">
               <ProviderMark provider={provider} className="size-3.5" />
-              <span className="truncate">{PROVIDER_PRESENTATION[provider].label}</span>
+              <span className="truncate">{m(PROVIDER_PRESENTATION[provider].label)}</span>
             </span>
           </MenuCheckboxItem>
         ))}

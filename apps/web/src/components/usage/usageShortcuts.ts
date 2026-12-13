@@ -15,6 +15,8 @@ export const WINDOW_OPTIONS = [
   { days: 7, label: msg("7 days"), command: "usage.period.week" },
   { days: 30, label: msg("30 days"), command: "usage.period.month" },
   { days: 90, label: msg("90 days"), command: "usage.period.quarter" },
+  { days: 120, label: msg("120 days") },
+  { days: 365, label: msg("1 year") },
 ] as const;
 
 export function resolveUsageShortcut(

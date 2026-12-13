@@ -1,0 +1,106 @@
+import type { EnvironmentId } from "@t3tools/contracts";
+import { planQuotaTime, planRunOutTime } from "@t3tools/shared/usagePlanOutlook";
+import { QUOTA_STALE_MS, quotaDuration } from "@t3tools/shared/usageQuotaForecast";
+import { useGT } from "gt-react";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { usePlanReadings } from "./PlanOutlook";
+
+const shortTime = new Intl.DateTimeFormat(undefined, {
+  timeZone: "America/Chicago",
+  weekday: "short",
+  hour: "numeric",
+});
+
+const shortDay = new Intl.DateTimeFormat(undefined, {
+  timeZone: "America/Chicago",
+  weekday: "short",
+});
+
+export function WeeklyLimits({
+  environmentId,
+  onOpen,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly onOpen: () => void;
+}) {
+  const gt = useGT();
+  const { now, plans } = usePlanReadings(environmentId, null, true);
+  return (
+    <section
+      className="@container/plan-strip mb-1 border-b border-border pb-1"
+      aria-label={gt`Weekly limits`}
+    >
+      <h2 className="px-2.5 text-2xs text-muted-foreground">{gt`Weekly limits`}</h2>
+      {plans.map(({ plan, live, saved, outlook }) => {
+        const latest = "observed" in outlook ? outlook : undefined;
+        // Older Antigravity histories sometimes labeled a model balance as account-wide.
+        const modelOnly =
+          plan.id === "gemini" && live && !live.unavailable && live.windows.length > 0 && !latest;
+        const reading =
+          !modelOnly && saved && (!latest || saved.observed >= latest.observed) ? saved : latest;
+        const old = reading && now - reading.observed > QUOTA_STALE_MS;
+        const expired = reading && reading.reset <= now;
+        const remaining =
+          reading && Number(reading.remaining.toFixed(plan.id === "gemini" ? 1 : 0));
+        const forecast =
+          reading && saved?.reset === reading.reset && saved.remaining === reading.remaining
+            ? saved
+            : undefined;
+        const runsOut = !expired && !old && forecast?.runsOutAt;
+        const time =
+          reading && (expired ? shortDay : shortTime).format(reading.reset).replace(",", "");
+        const detail = !reading
+          ? gt`no reading yet`
+          : expired
+            ? gt`reset ${{ time }} · waiting for a reading`
+            : old
+              ? gt`read ${{ age: quotaDuration(now - reading.observed) }} ago`
+              : remaining === 0
+                ? gt`back ${{ time }}`
+                : runsOut
+                  ? gt`runs out ${{ time: shortTime.format(runsOut).replace(",", "") }}`
+                  : gt`resets ${{ time }}`;
+        const label =
+          reading && !expired
+            ? gt`${{ plan: plan.short }}: ${{ remaining }}% of the week left, resets ${{ time: planQuotaTime(reading.reset, now) }}.`
+            : [
+                plan.short,
+                expired && reading
+                  ? gt`reset ${{ time: planQuotaTime(reading.reset, now) }} · waiting for a reading`
+                  : detail,
+              ].join(". ");
+        const prediction = runsOut
+          ? gt`Predicted to run out about ${{ time: planRunOutTime(runsOut, now) }}.`
+          : !old && !expired && forecast?.unused !== undefined
+            ? gt`Prediction: about ${{ unused: Math.floor(forecast.unused) }}% unused at reset.`
+            : "";
+        const description = [label, old && !expired ? detail : "", prediction]
+          .filter(Boolean)
+          .join(" ");
+        return (
+          <Tooltip key={plan.id}>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  className={old || expired || !reading ? "text-muted-foreground" : undefined}
+                />
+              }
+              data-fleet-link=""
+              aria-label={description}
+              onClick={onOpen}
+            >
+              <span className="w-10 shrink-0 text-xs">{plan.short}</span>
+              <span className="whitespace-nowrap text-2xs tabular-nums @min-[300px]/plan-strip:text-xs">
+                {reading && !expired && <>{gt`${{ percent: remaining }}% left`} · </>}
+                <span className={runsOut ? "text-warning-foreground" : undefined}>{detail}</span>
+              </span>
+              {runsOut && <span className="size-1.5 shrink-0 rounded-full bg-warning" />}
+            </TooltipTrigger>
+            <TooltipPopup>{description}</TooltipPopup>
+          </Tooltip>
+        );
+      })}
+    </section>
+  );
+}
