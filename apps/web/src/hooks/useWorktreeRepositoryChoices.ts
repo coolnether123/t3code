@@ -16,6 +16,7 @@ interface WorktreeRepositoryChoices {
   readonly tracksGitRepositories: boolean;
   /** Reads the folders again; a repository gets its first commit outside the app. */
   readonly refresh: () => void;
+  readonly ready: boolean;
 }
 
 // A tab return fires both focus and visibilitychange; one read serves both.
@@ -25,6 +26,7 @@ const NO_TRACKED_FOLDERS: WorktreeRepositoryChoices = Object.freeze({
   choices: Object.freeze([]),
   tracksGitRepositories: false,
   refresh: () => {},
+  ready: false,
 });
 
 /**
@@ -37,14 +39,17 @@ export function useWorktreeRepositoryChoices(
     EnvironmentProject,
     "environmentId" | "id" | "workspaceRoot" | "trackedFolders"
   > | null,
-  options?: { readonly revalidateOnReturn?: boolean },
+  options?: { readonly revalidateOnReturn?: boolean; readonly discoverFromDisk?: boolean },
 ): WorktreeRepositoryChoices {
   const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
   const folders = useEnvironmentQuery(
     project !== null && tracksFolders
       ? filesystemEnvironment.listFolders({
           environmentId: project.environmentId,
-          input: { projectId: project.id },
+          input: {
+            projectId: project.id,
+            discovery: options?.discoverFromDisk === true ? "scan" : "snapshot",
+          },
         })
       : null,
   );
@@ -76,7 +81,7 @@ export function useWorktreeRepositoryChoices(
   if (folders.data === null) {
     // Unknown, whether loading or unreadable: the server decides, so a worktree send it cannot
     // serve fails there and never runs in the original checkouts.
-    return { choices: null, tracksGitRepositories: true, refresh: folders.refresh };
+    return { choices: null, tracksGitRepositories: true, refresh: folders.refresh, ready: false };
   }
   const choices = worktreeRepositoryChoices({
     folders: folders.data.folders,
@@ -87,5 +92,6 @@ export function useWorktreeRepositoryChoices(
     // A repository with no commit yet is no choice, but the worktree is still the server's to plan.
     tracksGitRepositories: folders.data.folders.some((folder) => folder.state === "git"),
     refresh: folders.refresh,
+    ready: folders.isSuccess && !folders.isPending,
   };
 }

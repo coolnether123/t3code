@@ -19,11 +19,13 @@ export type WorkspaceFolder = typeof WorkspaceFolder.Type;
 
 export const WorkspaceListFoldersInput = Schema.Struct({
   projectId: ProjectId,
+  /** `snapshot` verifies known paths for display. `scan` discovers current choices for actions. */
+  discovery: Schema.optional(Schema.Literals(["snapshot", "scan"])),
 });
 export type WorkspaceListFoldersInput = typeof WorkspaceListFoldersInput.Type;
 
 export const WorkspaceListFoldersResult = Schema.Struct({
-  /** The repositories found inside the project folder now, then the folders someone added. */
+  /** The discovered repositories that still exist, then the folders someone added. */
   folders: Schema.Array(WorkspaceFolder),
 });
 export type WorkspaceListFoldersResult = typeof WorkspaceListFoldersResult.Type;

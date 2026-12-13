@@ -103,10 +103,10 @@ function OtherRepositoryRows(props: {
   const folders = useEnvironmentQuery(
     filesystemEnvironment.listFolders({
       environmentId: props.environmentId,
-      input: { projectId: props.projectId },
+      input: { projectId: props.projectId, discovery: "scan" },
     }),
   );
-  if (folders.data === null) {
+  if (folders.isPending || folders.error !== null || folders.data === null) {
     return (
       <Text textRole="footnote" className="px-4 py-3 text-foreground-muted">
         {folders.error ?? gt`Loading repositories…`}

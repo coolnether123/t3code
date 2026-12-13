@@ -399,7 +399,7 @@ export function NewTaskRepositoriesPickerRouteScreen() {
   const flow = useNewTaskFlow();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const choices = flow.worktreeRepositoryChoices;
+  const choices = flow.worktreeRepositoryChoicesReady ? flow.worktreeRepositoryChoices : null;
   const selection = flow.worktreeRepositorySelection;
   const selected = new Set(selection.selected);
   const toggle = (repositoryPath: string) => {
