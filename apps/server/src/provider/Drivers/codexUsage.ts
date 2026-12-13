@@ -13,6 +13,7 @@ import {
 import type { UsageTokenTotals } from "@t3tools/contracts";
 
 import * as CodexUsageHistory from "../../usage/CodexUsageHistory.ts";
+import { normalizeServiceTier } from "../../usage/codexServiceTier.ts";
 import { resolveCodexHomeLayout } from "./CodexHomeLayout.ts";
 
 const TokenCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -82,6 +83,7 @@ const CodexUnreportedRequest = Schema.Struct({
   turnId: Schema.String,
   speed: CodexSpeed,
   sawThreadSettings: Schema.Boolean,
+  serviceTier: Schema.optionalKey(Schema.String),
   usage: CodexTokenUsage,
 });
 type CodexUnreportedRequest = typeof CodexUnreportedRequest.Type;
@@ -155,6 +157,7 @@ export const CodexScanState = Schema.Struct({
   modelProvider: Schema.mutableKey(Schema.String),
   turnId: Schema.mutableKey(Schema.String),
   sawThreadSettings: Schema.mutableKey(Schema.Boolean),
+  serviceTier: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   suppressingForkCopies: Schema.mutableKey(Schema.Boolean),
   forkCopyAnchorMs: Schema.mutableKey(Schema.Finite),
 });
@@ -207,7 +210,9 @@ function isForkCopy(state: CodexScanState, timestampMs: number): boolean {
  * Identified request-ledger entries report spending independently of context snapshots.
  * Legacy snapshots validate request deltas against cumulative counters.
  */
-export function parseCodexLine(line: string, state: CodexScanState): readonly UsageRecord[] {
+type CodexUsageRecord = UsageRecord & { readonly turnId?: string; readonly serviceTier?: string };
+
+export function parseCodexLine(line: string, state: CodexScanState): readonly CodexUsageRecord[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
@@ -217,7 +222,7 @@ export function parseCodexLine(line: string, state: CodexScanState): readonly Us
   return parseCodexRecord(parsed, state);
 }
 
-function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly UsageRecord[] {
+function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly CodexUsageRecord[] {
   if (typeof parsed !== "object" || parsed === null) return [];
 
   const record = parsed as Record<string, unknown>;
@@ -244,6 +249,11 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly Usag
   }
 
   if (record["type"] === "turn_context") {
+    const serviceTier = normalizeServiceTier(
+      payloadRecord["service_tier"] ?? payloadRecord["serviceTier"],
+    );
+    if (serviceTier === undefined) delete state.serviceTier;
+    else state.serviceTier = serviceTier;
     state.requestLedgerActive = false;
     if (typeof payloadRecord["model"] === "string") state.model = payloadRecord["model"];
     // Model carry is useful for usage, but history recovery needs this context's own identity.
@@ -423,7 +433,15 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly Usag
 
   return [
     ...unreported.map((request) => codexRequestRecord(state, request.usage, request)),
-    codexRequestRecord(state, last, codexAttribution(state, timestampMs)),
+    codexRequestRecord(
+      state,
+      last,
+      codexAttribution(
+        state,
+        timestampMs,
+        normalizeServiceTier(infoRecord["service_tier"] ?? payloadRecord["service_tier"]),
+      ),
+    ),
   ];
 }
 
@@ -433,21 +451,35 @@ function noteMalformedRecord(state: CodexScanState, timestampMs: number, count =
   for (let index = 0; index < count; index++) timestamps.push(timestampMs);
 }
 
-function codexAttribution(state: CodexScanState, timestampMs: number): CodexRequestAttribution {
+function codexAttribution(
+  state: CodexScanState,
+  timestampMs: number,
+  explicitTier?: string,
+): CodexRequestAttribution {
+  const serviceTier =
+    explicitTier ??
+    (state.sawThreadSettings
+      ? state.speed === "fast"
+        ? "priority"
+        : state.speed === "ultrafast"
+          ? "ultrafast"
+          : "default"
+      : state.serviceTier);
   return {
     timestampMs,
     model: state.model,
     turnId: state.turnId,
     speed: state.speed,
     sawThreadSettings: state.sawThreadSettings,
+    ...(serviceTier === undefined ? {} : { serviceTier }),
   };
 }
 
 function codexRequestRecord(
   state: CodexScanState,
   usage: CodexTokenUsage,
-  { timestampMs, model, turnId, speed, sawThreadSettings }: CodexRequestAttribution,
-): UsageRecord {
+  { timestampMs, model, turnId, speed, sawThreadSettings, serviceTier }: CodexRequestAttribution,
+): CodexUsageRecord {
   const inputTokens = usage.input_tokens;
   const cachedInputTokens = usage.cached_input_tokens;
   const cacheCreationTokens = usage.cache_write_input_tokens;
@@ -471,6 +503,8 @@ function codexRequestRecord(
     totals,
     reportedCostUsd: null,
     speed,
+    ...(turnId.length > 0 ? { turnId } : {}),
+    ...(serviceTier === undefined ? {} : { serviceTier }),
     ...(!sawThreadSettings &&
     state.modelProvider === "openai" &&
     state.sessionId.length > 0 &&

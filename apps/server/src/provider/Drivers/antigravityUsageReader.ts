@@ -6,6 +6,7 @@ import * as NodeUtil from "node:util";
 import { pipe } from "effect/Function";
 
 import type { UsageRecord } from "@t3tools/provider-core/server/usage";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -272,7 +273,7 @@ export interface UsageCandidate {
   timestampQuality: number;
 }
 
-class AntigravityDatabaseDecodeError extends Schema.TaggedError<AntigravityDatabaseDecodeError>()(
+export class AntigravityDatabaseDecodeError extends Schema.TaggedError<AntigravityDatabaseDecodeError>()(
   "AntigravityDatabaseDecodeError",
   { path: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
@@ -285,7 +286,7 @@ class AntigravityDatabaseDecodeError extends Schema.TaggedError<AntigravityDatab
 const GENERATION_PAGE_ROWS = 1;
 const STEP_PAGE_ROWS = 256;
 
-const readDatabase = Effect.fn("readDatabase")(function* (
+export const readAntigravityDatabase = Effect.fn("readAntigravityDatabase")(function* (
   path: string,
   sessionId: string,
   fallbackTimestamp: number,
@@ -483,7 +484,12 @@ function usageCandidates(
   return records;
 }
 
-export type AntigravityDatabaseData = Effect.Success<ReturnType<typeof readDatabase>>;
+export type AntigravityDatabaseData = Effect.Success<ReturnType<typeof readAntigravityDatabase>>;
+
+export class AntigravityDatabaseReader extends Context.Reference<typeof readAntigravityDatabase>(
+  "t3/AntigravityDatabaseReader",
+  { defaultValue: () => readAntigravityDatabase },
+) {}
 
 export interface CachedDatabase {
   readonly fingerprint: string;
@@ -943,6 +949,7 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
   sinceMs: number,
   cache?: AntigravityUsageCache,
 ) {
+  const readDatabase = yield* AntigravityDatabaseReader;
   const fileSystem = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const roots =
