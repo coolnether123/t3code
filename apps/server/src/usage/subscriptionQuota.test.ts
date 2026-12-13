@@ -160,14 +160,7 @@ describe("subscription quota", () => {
     expect(expired.quotaSubscriptions.every(({ resetCredit }) => resetCredit === undefined)).toBe(
       true,
     );
-    const excluded = subscriptionQuotaProjection(
-      quota([]),
-      providers,
-      "guest",
-      "pc",
-      now,
-      sources,
-    );
+    const excluded = subscriptionQuotaProjection(quota([]), providers, "guest", "pc", now, sources);
     expect(excluded.quotaSubscriptions).toEqual([]);
     expect(excluded.quotaWindows.map(({ account }) => account)).toEqual([
       "jared",
