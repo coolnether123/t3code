@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 import { runNightly, compareChecks } from "./t3-nightly-sync.mjs";
 import { newLintDiagnostics } from "./t3-nightly-lint.mjs";
+import { unwrapToolJob } from "./t3-tool-path.mjs";
 
 const taskId = "agenda-task:43f97c65571d4e89baa85b2349753c3d";
 const tag = "v0.1.3-nightly.20261024.3643";
@@ -142,7 +143,7 @@ async function scenario(kind) {
           return git(args, cwd, allowFailure);
         }
         if (args[0].endsWith("t3-build-job.mjs")) {
-          const job = JSON.parse(NodeFS.readFileSync(args[1], "utf8"));
+          const job = unwrapToolJob(JSON.parse(NodeFS.readFileSync(args[1], "utf8")));
           if (NodePath.basename(job.command).toLowerCase() === "powershell.exe") {
             if (kind === "build-failure")
               return { code: 1, text: "synthetic production build failure" };

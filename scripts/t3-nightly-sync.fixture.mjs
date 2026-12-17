@@ -7,6 +7,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import { selectNightly, compareChecks, runNightly } from "./t3-nightly-sync.mjs";
 import { releaseStatus } from "./t3-deploy.mjs";
+import { unwrapToolJob } from "./t3-tool-path.mjs";
 NodeTest.test("nightly selection sorts numeric sequence and ignores other tags", () => {
   NodeAssert.equal(
     selectNightly([
@@ -65,18 +66,53 @@ async function pcNight(t, kind) {
   git(["remote", "add", "origin", NodePath.join(root, "origin")]);
   git(["remote", "add", "upstream", NodePath.join(root, "upstream")]);
   write(NodePath.join(repository, "src/old.ts"), "export const original = 1;\n");
+  const catalog = "apps/web/src/i18n/translations/en.json";
+  const usage = "apps/web/src/state/usage.ts";
+  const catalogText = (entries) =>
+    `{\n${entries.map(([key, value]) => `  "${key}": "${value}"`).join(",\n")}\n}\n`;
+  if (kind === "resolvable") {
+    write(
+      NodePath.join(repository, catalog),
+      catalogText([
+        ["a", "A"],
+        ["z", "Z"],
+      ]),
+    );
+    write(NodePath.join(repository, usage), "export const usage = 1;\n");
+  }
   const base = commit(repository, "shared base");
   write(NodePath.join(repository, "docs/fork/FEATURES.md"), "Preserve src/fork.ts.\n");
   write(NodePath.join(repository, "src/fork.ts"), "export const fork = true;\n");
   if (kind === "conflict")
     write(NodePath.join(repository, "src/old.ts"), "export const original = 2;\n");
+  if (kind === "resolvable") {
+    write(
+      NodePath.join(repository, catalog),
+      catalogText([
+        ["a", "A"],
+        ["fork", "F"],
+        ["z", "Z"],
+      ]),
+    );
+    write(NodePath.join(repository, usage), "export const usage = 2;\n");
+  }
   const live = commit(repository, "PC fork");
   git(["push", "origin", "HEAD:refs/heads/deploy/jared-pc-nightly"]);
   const upstreamTree = NodePath.join(root, "upstream-source");
   git(["worktree", "add", "--detach", upstreamTree, base]);
   if (kind === "conflict")
     write(NodePath.join(upstreamTree, "src/old.ts"), "export const original = 3;\n");
-  else write(NodePath.join(upstreamTree, "src/upstream.ts"), "export const upstream = true;\n");
+  else if (kind === "resolvable") {
+    write(
+      NodePath.join(upstreamTree, catalog),
+      catalogText([
+        ["a", "A"],
+        ["up", "U"],
+        ["z", "Z"],
+      ]),
+    );
+    write(NodePath.join(upstreamTree, usage), "export const usage = 3;\n");
+  } else write(NodePath.join(upstreamTree, "src/upstream.ts"), "export const upstream = true;\n");
   commit(upstreamTree, "upstream main");
   git(["push", "upstream", "HEAD:refs/heads/main"], upstreamTree);
   git(["worktree", "remove", "--force", upstreamTree]);
@@ -145,7 +181,7 @@ async function pcNight(t, kind) {
       }
       if (args[0].endsWith("t3-nightly-task-links.mjs")) return { code: 0, text: "" };
       if (args[0].endsWith("t3-build-job.mjs")) {
-        const job = JSON.parse(NodeFS.readFileSync(args[1], "utf8"));
+        const job = unwrapToolJob(JSON.parse(NodeFS.readFileSync(args[1], "utf8")));
         if (NodePath.basename(job.command).toLowerCase() === "powershell.exe") {
           const sha = git(["rev-parse", "HEAD"], job.cwd).text;
           write(NodePath.join(releaseRoot, sha, "artifact.txt"), "");
@@ -207,6 +243,7 @@ async function pcNight(t, kind) {
     remoteCandidates: git(["ls-remote", "origin", "refs/heads/nightly/*"]).text,
     releaseRoot,
     artifactRoot,
+    repository,
   };
 }
 
@@ -217,10 +254,31 @@ NodeTest.test("a PC night with an upstream conflict stops clean and names the fi
   NodeAssert.deepEqual(night.entry.conflicts, ["src/old.ts"]);
   NodeAssert.match(night.entry.reason, /conflicts in 1 files: src\/old\.ts\. Nothing was merged/);
   NodeAssert.equal(night.outcome.exitCode, 1);
-  NodeAssert.equal(night.entry.worktree, undefined);
+  NodeAssert.notEqual(night.entry.worktreeRemoved, false);
   NodeAssert.deepEqual(night.deploys, []);
   NodeAssert.equal(night.localCandidates, "");
   NodeAssert.equal(night.remoteCandidates, "");
+});
+
+NodeTest.test("a PC night resolves catalog and fork-owned conflicts and deploys", async (t) => {
+  const night = await pcNight(t, "resolvable");
+  NodeAssert.equal(night.entry.result, "deployed", night.entry.reason);
+  NodeAssert.deepEqual(night.entry.resolution.catalogs, ["apps/web/src/i18n/translations/en.json"]);
+  NodeAssert.deepEqual(night.entry.resolution.forkOwned, ["apps/web/src/state/usage.ts"]);
+  NodeAssert.deepEqual(night.entry.resolution.unresolved, []);
+  NodeAssert.equal(night.deploys.length, 1);
+  const show = (path) =>
+    NodeChildProcess.spawnSync("git", ["show", `${night.entry.commit}:${path}`], {
+      cwd: night.repository,
+      encoding: "utf8",
+    }).stdout;
+  NodeAssert.deepEqual(Object.keys(JSON.parse(show("apps/web/src/i18n/translations/en.json"))), [
+    "a",
+    "fork",
+    "up",
+    "z",
+  ]);
+  NodeAssert.equal(show("apps/web/src/state/usage.ts"), "export const usage = 2;\n");
 });
 
 NodeTest.test("a PC night whose checks fail never publishes or deploys", async (t) => {

@@ -38,7 +38,9 @@ export function lintAgainstBase(root, files, base, artifact) {
     const existing = files.filter((file) => NodeFS.existsSync(NodePath.join(cwd, file)));
     if (existing.length === 0) return [];
     const diagnostics = [];
-    for (const [index, batch] of checkFileBatches(existing).entries()) {
+    // `vp exec effect-tsgo` reaches oxlint through a .cmd shim, and cmd.exe caps a command line
+    // at 8,191 characters, so lint batches stay well under it.
+    for (const [index, batch] of checkFileBatches(existing, 6_000).entries()) {
       const result = execute(
         process.execPath,
         [

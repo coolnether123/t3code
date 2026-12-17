@@ -6,6 +6,8 @@ import * as NodeNet from "node:net";
 import * as NodeEvents from "node:events";
 import { applyStoragePlan, nightlyStoragePlan } from "./t3-storage-policy.mjs";
 import { cleanWorktrees, detachWindowsBuildLinks } from "./t3-worktree-upkeep.mjs";
+import { resolveNightlyConflicts } from "./t3-merge-resolvers.mjs";
+import { toolPathArgs } from "./t3-tool-path.mjs";
 
 export function selectNightly(tags) {
   return tags
@@ -199,10 +201,19 @@ export async function runNightly(configFile, io = {}) {
     });
   const git = (...args) => run("git", args).text;
   const queue = (title, cwd, args, command = config.node, environment = {}) => {
-    const jobEnvironment = {
-      ...environment,
-      ...(pc && deployOnly === null ? { PATH: toolPath } : {}),
-    };
+    // The build queue rejects PATH and other environment overrides, so the job runs through a
+    // wrapper that sets them. The wrapper also trims the runner's oversized PATH for cmd.exe shims.
+    const toolDirs =
+      pc && deployOnly === null ? [NodePath.dirname(config.node), config.pnpmBin] : [];
+    const wrapped = toolDirs.length > 0 || Object.keys(environment).length > 0;
+    const jobArgs = wrapped
+      ? toolPathArgs(
+          NodePath.join(import.meta.dirname, "t3-tool-path.mjs"),
+          { path: toolDirs.filter(Boolean), env: environment },
+          command,
+          args,
+        )
+      : args;
     const definition = NodePath.join(artifact, `${NodeCrypto.randomUUID()}.job.json`);
     NodeFS.writeFileSync(
       definition,
@@ -210,11 +221,10 @@ export async function runNightly(configFile, io = {}) {
         requestId: NodeCrypto.randomUUID(),
         taskId: config.taskId,
         title,
-        command,
-        args,
+        command: wrapped ? config.node : command,
+        args: jobArgs,
         cwd,
         outputs: [artifact],
-        ...(Object.keys(jobEnvironment).length === 0 ? {} : { environment: jobEnvironment }),
         lane: "heavy",
         class: command === config.node ? "test-suite" : "build",
       }),
@@ -603,16 +613,13 @@ export async function runNightly(configFile, io = {}) {
         config.repository,
         true,
       );
+      // A conflicted preview no longer stops the night: the candidate merge replays recorded
+      // resolutions and runs the fork's resolvers, and only what they leave stops it.
       if (preview.code === 1) {
-        ledger.conflicts = preview.text.split(/\r?\n/).slice(1).filter(Boolean);
-        if (!ledger.conflicts.length)
+        ledger.previewConflicts = preview.text.split(/\r?\n/).slice(1).filter(Boolean);
+        if (!ledger.previewConflicts.length)
           throw new Error("Merge preview failed without conflict paths");
-        return skip(
-          "skipped-conflicts",
-          "Upstream merge has " + ledger.conflicts.length + " conflicts",
-        );
-      }
-      if (preview.code !== 0) throw new Error("Upstream merge preview failed");
+      } else if (preview.code !== 0) throw new Error("Upstream merge preview failed");
     }
     if (pc && !ledger.publishReady)
       return skip(
@@ -681,11 +688,19 @@ export async function runNightly(configFile, io = {}) {
     );
     ownedTree = true;
     createdBranch = dryRun ? branch : candidateBranch;
+    // rerere replays the resolutions recorded when a person merged an earlier nightly; the fork's
+    // resolvers then settle translation catalogs and fork-owned files.
     const merge = run(
       "git",
-      pc
-        ? ["merge", "--squash", "--no-commit", base]
-        : ["merge", "--no-ff", "--no-commit", upstreamCommit],
+      [
+        "-c",
+        "rerere.enabled=true",
+        "-c",
+        "rerere.autoupdate=true",
+        ...(pc
+          ? ["merge", "--squash", "--no-commit", base]
+          : ["merge", "--no-ff", "--no-commit", upstreamCommit]),
+      ],
       tree,
       true,
     );
@@ -693,8 +708,21 @@ export async function runNightly(configFile, io = {}) {
       ledger.conflicts = run("git", ["diff", "--name-only", "--diff-filter=U"], tree).text.split(
         /\r?\n/,
       );
-      if (pc && ledger.conflicts.some(Boolean))
-        return skip("skipped-conflicts", "Conflicts appeared during the candidate merge");
+      if (ledger.conflicts.some(Boolean)) {
+        // PC candidates start at upstream and squash the fork in, so the fork is index stage 3.
+        const resolution = resolveNightlyConflicts(tree, pc ? 3 : 2);
+        ledger.resolution = resolution;
+        ledger.conflicts = resolution.unresolved;
+        NodeFS.writeFileSync(
+          NodePath.join(artifact, "resolution.json"),
+          JSON.stringify(resolution, null, 2),
+        );
+      }
+      if (pc && ledger.conflicts.length)
+        return skip(
+          "skipped-conflicts",
+          `${ledger.conflicts.length} conflicts need a person: ${ledger.conflicts.join(", ")}`,
+        );
       const budgetPath = "apps/server/src/provider/agentContextBudget.json";
       if (ledger.conflicts.includes(budgetPath)) {
         const deltaPath = "docs/fork/agent-context-delta.json";
@@ -734,7 +762,7 @@ export async function runNightly(configFile, io = {}) {
         worker(`Merge conflicts: ${ledger.conflicts.join(", ")}`);
         return ledger;
       }
-      if (!ledger.contextBudget) {
+      if (!ledger.contextBudget && !ledger.resolution) {
         worker("Merge failed without conflicts; inspect commands.log");
         return ledger;
       }
