@@ -139,6 +139,8 @@ export const forkOwnedPaths = new Set([
   "apps/server/src/usage/usageScanCache.test.ts",
   "apps/server/src/usage/usageAggregation.ts",
   "apps/server/src/usage/usageAggregation.test.ts",
+  "apps/server/src/usage/usagePricing.ts",
+  "apps/server/src/usage/usagePricing.test.ts",
   "apps/web/src/state/usage.ts",
   "apps/web/src/components/chat/ThreadDetailsUsage.tsx",
   "apps/web/src/components/usage/UsageLimitsPooled.tsx",
