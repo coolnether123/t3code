@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$ArtifactRoot = 'H:\Dev\T3Sync\artifacts',
+    # The build queue only accepts outputs on an SSD.
+    [string]$ArtifactRoot = 'F:\Dev\Artifacts\T3Sync',
     [string]$WorktreeRoot = 'F:\Dev\Worktrees',
     [switch]$S4U
 )
