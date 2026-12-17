@@ -84,6 +84,7 @@ export class ReleaseTransaction {
         receipt.failure = String(error);
         receipt.finishedAt = new Date().toISOString();
         this.receipt(receipt);
+        if (error && typeof error === "object") error.receipt = receipt;
         throw error;
       }
       const previousGood = [...state.good];

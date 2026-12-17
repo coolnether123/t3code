@@ -1,3 +1,7 @@
+export const activeThread = (t) =>
+  Boolean(t.activeRunId) ||
+  Boolean(t.pendingRuntimeRequest) ||
+  !["idle", "completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(t.status);
 export function idleEvidence(pages, router) {
   if (!pages.length) return { idle: false, reason: "no-snapshot" };
   const first = pages[0];
@@ -17,17 +21,7 @@ export function idleEvidence(pages, router) {
     new Set(threads.map((t) => t.id)).size !== first.threadCount
   )
     return { idle: false, reason: "incomplete-thread-coverage" };
-  if (
-    threads.some(
-      (t) =>
-        t.activeRunId ||
-        t.pendingRuntimeRequest ||
-        !["idle", "completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
-          t.status,
-        ),
-    )
-  )
-    return { idle: false, reason: "active-thread" };
+  if (threads.some(activeThread)) return { idle: false, reason: "active-thread" };
   if (first.voice !== undefined) {
     return {
       idle: pages.every(

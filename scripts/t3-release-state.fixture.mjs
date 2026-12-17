@@ -195,7 +195,11 @@ NodeTest.test("idle evidence failure leaves release and data unchanged", async (
   f.adapter.waitForIdle = async () => {
     throw new Error("Open calls unknown");
   };
-  await NodeAssert.rejects(f.transaction.switchTo("one"), /Open calls unknown/);
+  await NodeAssert.rejects(
+    f.transaction.switchTo("one"),
+    (error) =>
+      /Open calls unknown/.test(error.message) && error.receipt.result === "preflight-failed",
+  );
   NodeAssert.equal(readReleaseState(f.root).current, "old");
   NodeAssert.equal(NodeFS.readFileSync(f.data, "utf8"), "old-schema");
   NodeAssert.equal(

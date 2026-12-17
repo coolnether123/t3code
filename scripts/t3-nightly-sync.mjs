@@ -389,6 +389,10 @@ export async function runNightly(configFile, io = {}) {
         config.deployConfig,
         NodePath.join(config.releaseRoot, sha),
         ledger.liveBefore,
+        // A manual deploy waits out busy chats; push-through skips the wait on Jared's word.
+        ...(deployOnly === null
+          ? []
+          : [process.argv.includes("--push-now") ? "--push-now" : "--wait-idle"]),
       ],
       config.repository,
       true,
@@ -400,6 +404,7 @@ export async function runNightly(configFile, io = {}) {
       throw new Error("Nightly deploy returned no transaction receipt");
     }
     ledger.deployId = receipt.id;
+    if (receipt.idle?.pushedThrough) ledger.interrupted = receipt.idle.interrupted;
     if (receipt.result === "preflight-failed") {
       if (receipt.failure?.includes("Nightly deployment requires zero active turns"))
         return skip("skipped-busy", receipt.failure);

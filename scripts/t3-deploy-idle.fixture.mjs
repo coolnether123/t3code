@@ -95,6 +95,17 @@ NodeTest.test(
     NodeAssert.equal((await adapter.waitForIdle()).idle, true);
     threads[0].activeRunId = "turn-in-flight";
     await NodeAssert.rejects(adapter.waitForIdle(), /zero active turns/);
+    const pushed = await productionAdapter(
+      { releaseRoot },
+      {
+        pushNow: true,
+        recordIdle: false,
+        cli: async () => ({ ...base, threads, threadCount: 1, listPage: { nextOffset: null } }),
+      },
+    ).waitForIdle();
+    NodeAssert.deepEqual(pushed.interrupted, [
+      { threadId: "retained", status: "idle", activeRunId: "turn-in-flight" },
+    ]);
     delete threads[0].activeRunId;
     let reads = 0;
     const paged = productionAdapter(

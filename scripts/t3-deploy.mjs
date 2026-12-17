@@ -5,7 +5,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeTimersPromises from "node:timers/promises";
 import { ReleaseTransaction, readReleaseState } from "./t3-release-state.mjs";
 import { supervisorCommand } from "./t3-supervisor.mjs";
-import { idleEvidence } from "./t3-deploy-idle.mjs";
+import { activeThread, idleEvidence } from "./t3-deploy-idle.mjs";
 import { applyStoragePlan, deployStoragePlan, samePath } from "./t3-storage-policy.mjs";
 import {
   checkDatabase,
@@ -190,9 +190,27 @@ export function productionAdapter(config, io = {}) {
           ? second
           : undefined;
       };
-      idle = io.checkIdleOnce
-        ? await confirmIdle()
-        : await until(confirmIdle, config.idleTimeoutSeconds ?? 3600);
+      if (io.pushNow) {
+        // Push-through skips the wait but records what the restart interrupts. Interrupted runs
+        // resume through the server's restart continuation (continueThreadsAfterServerUpdate).
+        const pages = await snapshotPages();
+        const threads = pages.flatMap((page) => page.threads);
+        idle = {
+          idle: false,
+          pushedThrough: true,
+          runtime: pages[0].runtime,
+          interrupted: threads.filter(activeThread).map((thread) => ({
+            threadId: thread.id,
+            status: thread.status,
+            activeRunId: thread.activeRunId ?? null,
+          })),
+          openCalls: pages[0].voice?.openCalls?.length ?? null,
+        };
+      } else {
+        idle = io.checkIdleOnce
+          ? await confirmIdle()
+          : await until(confirmIdle, config.idleTimeoutSeconds ?? 3600).catch(() => undefined);
+      }
       if (!idle) throw new Error("Nightly deployment requires zero active turns and calls");
       oldRuntime = idle.runtime;
       if (io.recordIdle !== false)
@@ -414,7 +432,10 @@ export function releaseStatus(root, now = Date.now()) {
   };
 }
 async function main() {
-  const [operation, configFile, candidate, proofModel, ownerOption] = process.argv.slice(2);
+  const [operation, configFile, candidate, proofModel, ...options] = process.argv.slice(2);
+  const ownerOption = options.includes("--switch-owners");
+  const pushNow = options.includes("--push-now");
+  const waitIdle = options.includes("--wait-idle");
   const config = readJson(configFile);
   config.modelSelection = {
     ...config.modelSelection,
@@ -433,7 +454,11 @@ async function main() {
     throw new Error("Require production health ports 3774, 6803 and 9445");
   if (nightly && !/^[a-f0-9]{40}$/.test(proofModel ?? ""))
     throw new Error("Nightly deployment requires the expected live commit");
-  if (ownerOption !== undefined && (!nightly || ownerOption !== "--switch-owners"))
+  if (
+    options.some((option) => !["--switch-owners", "--push-now", "--wait-idle"].includes(option)) ||
+    (options.length > 0 && !nightly) ||
+    (pushNow && waitIdle)
+  )
     throw new Error("Unknown deployment options");
   const supervisorScript = NodePath.join(import.meta.dirname, "t3-supervisor.mjs");
   if (
@@ -449,7 +474,9 @@ async function main() {
       nightly
         ? {
             expectedCurrent: proofModel,
-            checkIdleOnce: true,
+            // The 03:45 nightly checks once and reports skipped-busy; a manual deploy waits.
+            checkIdleOnce: !waitIdle,
+            pushNow,
             ...(ownerOption &&
             NodePath.resolve(config.supervisorScript ?? "").toLowerCase() !==
               supervisorScript.toLowerCase()
@@ -507,7 +534,11 @@ async function main() {
             : operation === "rollback-last"
               ? await transaction.rollbackLast(candidate)
               : operation === "deploy" || nightly
-                ? await transaction.switchTo(candidate)
+                ? await transaction.switchTo(candidate).catch((error) => {
+                    // A preflight failure is a receipt the caller must read, not a lost run.
+                    if (error.receipt) return error.receipt;
+                    throw error;
+                  })
                 : operation === "status"
                   ? releaseStatus(config.releaseRoot)
                   : (() => {
