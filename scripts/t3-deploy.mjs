@@ -5,7 +5,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeTimersPromises from "node:timers/promises";
 import { ReleaseTransaction, readReleaseState } from "./t3-release-state.mjs";
 import { supervisorCommand } from "./t3-supervisor.mjs";
-import { activeThread, idleEvidence } from "./t3-deploy-idle.mjs";
+import { activeThread, idleEvidence, pushThroughRequested } from "./t3-deploy-idle.mjs";
 import { applyStoragePlan, deployStoragePlan, samePath } from "./t3-storage-policy.mjs";
 import {
   checkDatabase,
@@ -194,11 +194,20 @@ export function productionAdapter(config, io = {}) {
         // Push-through skips the wait but records what the restart interrupts. Interrupted runs
         // resume through the server's restart continuation (continueThreadsAfterServerUpdate).
         const pages = await snapshotPages();
+        const runtime = pages[0].runtime;
+        if (
+          !runtime?.pid ||
+          pages.some(
+            (page) =>
+              page.runtime?.pid !== runtime.pid || page.runtime?.startedAt !== runtime.startedAt,
+          )
+        )
+          throw new Error("The live runtime changed during the push-through snapshot");
         const threads = pages.flatMap((page) => page.threads);
         idle = {
           idle: false,
           pushedThrough: true,
-          runtime: pages[0].runtime,
+          runtime,
           interrupted: threads.filter(activeThread).map((thread) => ({
             threadId: thread.id,
             status: thread.status,
@@ -434,7 +443,7 @@ export function releaseStatus(root, now = Date.now()) {
 async function main() {
   const [operation, configFile, candidate, proofModel, ...options] = process.argv.slice(2);
   const ownerOption = options.includes("--switch-owners");
-  const pushNow = options.includes("--push-now");
+  const pushNow = options.includes("--push-now") || pushThroughRequested();
   const waitIdle = options.includes("--wait-idle");
   const config = readJson(configFile);
   config.modelSelection = {
@@ -504,7 +513,7 @@ async function main() {
                 }
               : {}),
           }
-        : { checkIdleOnce: operation === "rollback-last" },
+        : { checkIdleOnce: operation === "rollback-last", pushNow: pushThroughRequested() },
     ),
   );
   const result =

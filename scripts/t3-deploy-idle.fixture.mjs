@@ -3,7 +3,7 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { idleEvidence } from "./t3-deploy-idle.mjs";
+import { idleEvidence, pushThroughRequested } from "./t3-deploy-idle.mjs";
 import { productionAdapter } from "./t3-deploy.mjs";
 const runtime = { pid: 1, startedAt: "2026-10-25T00:00:00Z" };
 NodeTest.test("a background call turn still blocks after the call has hung up", () => {
@@ -106,6 +106,26 @@ NodeTest.test(
     NodeAssert.deepEqual(pushed.interrupted, [
       { threadId: "retained", status: "idle", activeRunId: "turn-in-flight" },
     ]);
+    NodeAssert.equal(pushThroughRequested({ T3_DEPLOY_PUSH_THROUGH: "1" }), true);
+    NodeAssert.equal(pushThroughRequested({}), false);
+    let page = 0;
+    await NodeAssert.rejects(
+      productionAdapter(
+        { releaseRoot },
+        {
+          pushNow: true,
+          recordIdle: false,
+          cli: async (_release, { offset }) => ({
+            ...base,
+            runtime: { ...runtime, pid: ++page },
+            threads,
+            threadCount: 2,
+            listPage: { nextOffset: offset === 0 ? 1 : null },
+          }),
+        },
+      ).waitForIdle(),
+      /runtime changed/,
+    );
     delete threads[0].activeRunId;
     let reads = 0;
     const paged = productionAdapter(

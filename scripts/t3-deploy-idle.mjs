@@ -1,3 +1,5 @@
+// Jared's word to switch now (Otis #1, 12-17). Same as t3-deploy's --push-now.
+export const pushThroughRequested = (env = process.env) => env.T3_DEPLOY_PUSH_THROUGH === "1";
 export const activeThread = (t) =>
   Boolean(t.activeRunId) ||
   Boolean(t.pendingRuntimeRequest) ||
