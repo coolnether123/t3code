@@ -10,5 +10,8 @@ export function providerColors(scheme: "light" | "dark"): Record<UsageProviderKi
     antigravity: "#8c7bd1",
     pi: "#4d9f8a",
     muse: "#0866ff",
+    gemini: "#4e8cff",
+    chatgpt: "#10a37f",
+    aistudio: "#f9ab00",
   };
 }

@@ -1,5 +1,6 @@
 import { msg } from "gt-react";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
+import { m } from "~/i18n/forkMessages";
 import type { UsageQuotaSample, UsageSubscriptionWindow, UsageSummary } from "@t3tools/contracts";
 import { QUOTA_STALE_MS, QUOTA_WEEK_MS, quotaForecast } from "@t3tools/shared/usageQuotaForecast";
 

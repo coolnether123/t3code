@@ -31,6 +31,9 @@ export const PROVIDER_LABEL: Record<UsageProviderKind, string> = {
   antigravity: "Antigravity",
   pi: "Pi",
   muse: "Muse Code",
+  gemini: "Gemini",
+  chatgpt: "ChatGPT archive",
+  aistudio: "AI Studio archive",
 };
 
 export function useProviderColors(): Record<UsageProviderKind, string> {

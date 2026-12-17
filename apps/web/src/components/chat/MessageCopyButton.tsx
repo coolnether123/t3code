@@ -1,7 +1,7 @@
 import type { MessageId, ScopedThreadRef } from "@t3tools/contracts";
 import { formatThreadMessageLink } from "@t3tools/shared/threadLinks";
 import { configuredHostedAppUrl } from "~/hostedPairing";
-import { useGT } from "gt-react";
+import { useMessages, useGT } from "gt-react";
 import { memo, useRef } from "react";
 import { CheckIcon, CopyIcon, LinkIcon, type LucideIcon } from "lucide-react";
 import { Button } from "../ui/button";
@@ -29,11 +29,12 @@ export const MessageCopyButton = memo(function MessageCopyButton({
   variant?: "outline" | "ghost";
   className?: string;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const label = labelProp ?? gt`Copy message`;
   const ref = useRef<HTMLButtonElement>(null);
   const { copyToClipboard, isCopied } = useCopyToClipboard<void>({
-    onError: (error: Error) => showAnchoredCopyErrorToast(ref, error),
+    onError: (error: Error) => showAnchoredCopyErrorToast(ref, error, m),
     timeout: ANCHORED_COPY_TOAST_TIMEOUT_MS,
     ...(extraFlavors ? { extraFlavors } : {}),
   });

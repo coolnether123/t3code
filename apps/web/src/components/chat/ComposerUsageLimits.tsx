@@ -5,10 +5,10 @@ import type {
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
-import { msg, useGT } from "gt-react";
+import { mSource, msg, useGT } from "gt-react";
 import { GaugeIcon } from "lucide-react";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { SubscriptionQuotaList } from "../usage/UsageLimits";
@@ -21,7 +21,7 @@ export function usageLimitsBannerItem(
   id: string,
   selection: Parameters<typeof UsageLimitsBannerBody>[0],
   onDismiss: () => void,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ComposerBannerStackItem {
   return {
     id,
@@ -92,7 +92,7 @@ export function modelFallbackBannerItem(
     readonly onUseDefault: () => void;
     readonly onDismiss: () => void;
   },
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ComposerBannerStackItem {
   return {
     id: "fallback-model",

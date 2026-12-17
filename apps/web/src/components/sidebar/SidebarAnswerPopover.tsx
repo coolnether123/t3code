@@ -480,6 +480,7 @@ export function SidebarAnswerPopover({
             ) : null}
             {canApprove ? (
               <ComposerPendingApprovalActions
+                environmentId={environmentId}
                 requestId={approval.requestId}
                 canRespond={canOperate}
                 isResponding={sending}

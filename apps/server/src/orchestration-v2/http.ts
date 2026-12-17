@@ -222,6 +222,7 @@ export const layer = HttpApiBuilder.group(
         deferWork: boolean | DeferredWorkMode = false,
         pruneOffWindowMessages = false,
         includeDeleted = false,
+        detachPrompt = false,
       ) {
         return yield* threadManagement
           .getThreadSnapshotWindow(threadId, {
@@ -229,6 +230,7 @@ export const layer = HttpApiBuilder.group(
             deferWork,
             pruneOffWindowMessages,
             includeDeleted,
+            detachPrompt,
             userTurnLimit:
               anchorItemId === undefined
                 ? THREAD_HISTORY_PAGE_POLICY.maxUserTurns
@@ -433,11 +435,14 @@ export const layer = HttpApiBuilder.group(
             undefined,
             deferWork ? (args.query.deferTurns === "1" ? "turn" : true) : false,
             pruneOffWindowMessages,
+            false,
+            args.query.historyGap === "1",
           ).pipe(traceLocalHandlerWork);
           const bounded = buildBoundedThreadProjection({
             projection: snapshot.projection,
             snapshotSequence: snapshot.snapshotSequence,
             pruneOffWindowMessages,
+            detachedPrompt: snapshot.detachedPrompt,
           });
           const payload = {
             snapshotSequence: snapshot.snapshotSequence,
@@ -556,6 +561,7 @@ export const layer = HttpApiBuilder.group(
                     : args.query.deferWork === "1"
                       ? "deferred"
                       : undefined,
+              args.query.throughStart === "1",
             )
             .pipe(
               Effect.map((page) => {
