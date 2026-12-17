@@ -127,7 +127,8 @@ describe("Antigravity usage limits", () => {
         }
         const spawner = ChildProcessSpawner.make((command) => {
           if (command._tag !== "StandardCommand") return Effect.die("expected an agy command");
-          expect(command.args).toEqual(["usage", "--json"]);
+          expect(command.args[0]).toBe("--log-file");
+          expect(command.args.slice(2)).toEqual(["usage", "--json"]);
           expect(command.options.extendEnv).toBe(false);
           if (storage === "keyring") {
             expect(command.options.env).toMatchObject({
