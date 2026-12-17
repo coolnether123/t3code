@@ -184,7 +184,20 @@ export const make = (input: {
         },
         supportsRestartSteerReceipts: () => driver === "codex",
         events: Stream.fromQueue(events),
-        ensureThread: ({ threadId }) => Effect.succeed(newProviderThread(threadId, now, null)),
+        ensureThread: ({ threadId, forceNewNativeThread }) => {
+          const thread = newProviderThread(threadId, now, null);
+          return Effect.succeed(
+            forceNewNativeThread && thread.nativeThreadRef
+              ? {
+                  ...thread,
+                  nativeThreadRef: {
+                    ...thread.nativeThreadRef,
+                    nativeId: `replacement:${thread.nativeThreadRef.nativeId}`,
+                  },
+                }
+              : thread,
+          );
+        },
         resumeThread: Effect.fn("Story.StubAdapter.resumeThread")(function* ({ providerThread }) {
           if (input.config.scriptResumeThread) {
             yield* calls.suspend("resumeThread", {

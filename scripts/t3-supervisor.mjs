@@ -1,6 +1,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
@@ -244,6 +245,11 @@ async function supervise(configFile, mode) {
           ...process.env,
           PATH: `${NodePath.dirname(config.node)};${process.env.PATH}`,
           T3CODE_HOME: config.baseDir,
+          // The supervised Windows server shares Codex home with the desktop.
+          // oxlint-disable-next-line t3code/no-global-process-runtime -- This standalone supervisor starts before the server's Effect runtime.
+          ...(mode === "server" && NodeOS.platform() === "win32" && !config.fixtureLaunch
+            ? { T3CODE_CODEX_WRITER_HANDOFF: "true" }
+            : {}),
           ...(mode === "web"
             ? {
                 T3CODE_PORT_OFFSET: "1070",

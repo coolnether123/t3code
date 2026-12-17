@@ -1,7 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { ThreadId } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
 
 import { Provider, Story, Thread } from "../Story.ts";
 
@@ -91,6 +93,49 @@ describe("Regressions: Provider turn startup", () => {
         assert.isEmpty(contextHandoffs);
         assert.equal(turnItems.findLast((item) => item.type === "error")?.failure?.message, detail);
       }),
+    );
+  });
+
+  it.effect("hands off only T3 history on a confirmed Codex writer conflict when opted in", () => {
+    const thread = Thread.ref("pc-writer");
+    return scripted(
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.send(thread, "Keep this history")),
+      Story.call(Provider.openSession, { threadId: thread }),
+      Story.succeed(Provider.openSession),
+      Story.turnStarts(thread, "Keep this history"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.emit(Provider.streamEnded(thread)),
+      Story.when(Thread.send(thread, "Continue once")),
+      Story.call(Provider.openSession, { threadId: thread }),
+      Story.succeed(Provider.openSession),
+      Story.call(Provider.resumeThread, { threadId: thread }),
+      Story.fail(
+        Provider.resumeThread,
+        ({ driver, providerThreadId }) =>
+          new ProviderAdapter.ProviderAdapterThreadInUseError({
+            driver,
+            providerThreadId,
+            detail: "Another client has the writer.",
+            cause: new Error("Native conversation already has a writer"),
+          }),
+      ),
+      Story.turnStarts(thread, /Keep this history[\s\S]*Continue once/),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.runs(thread, ["completed", "completed"]),
+      Story.projection(thread, ({ contextHandoffs, providerThreads }) => {
+        assert.lengthOf(contextHandoffs, 1);
+        assert.equal(
+          providerThreads.at(-1)?.nativeThreadRef?.nativeId,
+          `replacement:native:codex:${thread}`,
+        );
+      }),
+    ).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({ env: { T3CODE_CODEX_WRITER_HANDOFF: "true" } }),
+        ),
+      ),
     );
   });
 

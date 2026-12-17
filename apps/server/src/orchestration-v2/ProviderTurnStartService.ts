@@ -27,6 +27,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -2616,14 +2617,36 @@ export const layer: Layer.Layer<
         resumedHandoffContext = undefined;
         resumedRetryHandoff = undefined;
         if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
-        // Another client is still writing to the native thread, or the provider may have
-        // resumed it without answering. A fresh session would split the conversation.
-        if (
-          resumed._tag === "Failure" &&
-          (resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
-            outcomeUnknown(resumed.failure))
-        ) {
-          return yield* loadFromProvider(Effect.fail(resumed.failure));
+        // A lost response may mean resume succeeded. Never send a second prompt in that case.
+        if (resumed._tag === "Failure") {
+          if (outcomeUnknown(resumed.failure)) {
+            return yield* loadFromProvider(Effect.fail(resumed.failure));
+          }
+          if (resumed.failure._tag === "ProviderAdapterThreadInUseError") {
+            // An explicit writer refusal happened before turn/start. On a shared PC use
+            // only T3's recorded history for a new native ID. Leave the other writer alone.
+            const allowHandoff = yield* Config.Boolean("T3CODE_CODEX_WRITER_HANDOFF").pipe(
+              Effect.orElseSucceed(() => false),
+            );
+            if (
+              !allowHandoff ||
+              session.driver !== "codex" ||
+              importedNativeSession ||
+              manualResume ||
+              abandonedTurn !== undefined ||
+              run.restartContinuationOfRunId !== undefined ||
+              attempt.reason === "steering_restart" ||
+              providerThread.goal != null ||
+              (providerThread.pendingBackgroundTasks?.length ?? 0) > 0 ||
+              !projection.providerTurns.some(
+                (turn) =>
+                  turn.providerThreadId === providerThread.id && isDeliveredProviderTurn(turn),
+              ) ||
+              (yield* hasPendingWork(providerThread))
+            ) {
+              return yield* loadFromProvider(Effect.fail(resumed.failure));
+            }
+          }
         }
 
         yield* Effect.logWarning("Recovering provider context in a fresh native session", {
