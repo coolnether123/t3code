@@ -7985,7 +7985,11 @@
           [
             "term",
             "select",
-            { "cr": "change request", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "change request",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ]
       }
@@ -12694,6 +12698,8 @@
   "f5d986fad54b4670": "添加到 PATH",
   "c011eb89810bf920": "Refresh Today to try again.",
   "213a8bcf3e1eef7b": "Today is unavailable. Try refreshing.",
+  "574450b7afe457be": "Check the latest request from Support and decide if it needs a reply.",
+  "47765d5ae58682e4": "Details and chat",
   "7f5a37821edc1814": "已允许",
   "86a2917f997a6e61": "允许",
   "7293917d0331ceb3": "无法检查权限，稍后会自动重试。",
@@ -12912,7 +12918,17 @@
   "ec4bf0bce12d6b9c": "正在关联…",
   "3e42814d5a07cf27": "关联",
   "2fa87a620c5db1e0": "关联 PR",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " 想要合并到 ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 想要合并到 ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "无法保存维护者权限",
   "df7748381aa2e73b": [
     "复制 ",
@@ -14628,7 +14644,14 @@
   "90084d8fffa782d8": "由你关联",
   "d7ed527e069220cf": "从本会话创建",
   "8f6d43742110dd63": "由智能体关联",
-  "a3d03da7c8b9912e": ["关联于", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "关联于",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "在堆叠中发现",
   "edd5611a96a67013": "已忽略",
   "3d6039f3e56f6448": "等待托管平台状态",
@@ -14654,8 +14677,24 @@
   "4b45e056cfaefaf6": "从会话中忽略",
   "5f029a6440de2840": "已关联项不可用",
   "f4c3f09d10b451b3": "此会话的环境不可用。",
-  "d2645d42c8609ac7": [["count", "plural", { "other": ["已关联 ", ["count"], " 个"] }]],
-  "5b244ccb8a5d771e": [["count", "plural", { "other": [["count"], " 个开放"] }]],
+  "d2645d42c8609ac7": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已关联 ", ["count"], " 个"]
+      }
+    ]
+  ],
+  "5b244ccb8a5d771e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 个开放"]
+      }
+    ]
+  ],
   "106c1bf3308a8c33": "关注中：检查完成、有人评论或分支出现冲突时，智能体会被唤醒",
   "15a560968264b0ed": "打开",
   "a4e0e1e0bad3dcd8": "没有已关联的 PR",
@@ -19361,16 +19400,19 @@
   "449d7c48b8113f6a": "今天",
   "8e36ff3003ac6e70": "Back to Today",
   "05df597d4b71d8e7": "Sorting check",
+  "61411a08bf6cc7b4": "Checking your saved items…",
+  "dbffebd17e3a8bc6": "No saved items came through. Refresh to check the PC again.",
+  "d8ae34aadd6b81cf": "Nothing to review.",
+  "7375af6e4c9385ae": "Nothing open here. Waiting and finished items are in Sorting check.",
+  "13689d1fd091c903": "Moved to waiting.",
+  "ab515702d83c1e35": "Marked done.",
+  "c6bdd243e17a383d": "Mail is partial. Texts need pairing on the PC.",
+  "c56942e90ea71457": "More open items",
   "d1d771e699c043f1": "Group by section",
   "6dc87884bb52f240": "Group by urgency",
   "d86886a34af1a58b": "Work group",
-  "755a334601a4c263": "What to check",
-  "2ad20efc19c168af": "What changed since my last reply?",
-  "e0d4abaed730860f": "Which date matters here?",
-  "a211381075662d76": "What happens if I wait?",
   "19f0ccf85dcd47ad": "Approved locally",
   "c01ab1d4ea65a399": "Draft only",
-  "6bdd79a1a1802ebc": "Texts need pairing on the PC. Mail coverage is partial.",
   "e5ff1b8fe8ba62ee": "所有稍后处理菜单的选项，按时间从近到远排列。星期表示今天之后的下一个对应日期。",
   "afdaed9cb0f89a4b": "重置稍后处理选项为默认值",
   "66a753ad66627601": "今天已过此时间",
@@ -22115,8 +22157,24 @@
   "f98a3eced4876b0c": "娱乐与生活",
   "99787fcc8906b220": "表情",
   "9f218771174cc38d": "字母图标",
-  "d181b3bad4079daa": [["count", "plural", { "other": ["已撰写 ", ["count"], " 份 T3 反馈"] }]],
-  "e7c9da1231bedb7a": [["count", "plural", { "other": ["尝试撰写 ", ["count"], " 份 T3 反馈"] }]],
+  "d181b3bad4079daa": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已撰写 ", ["count"], " 份 T3 反馈"]
+      }
+    ]
+  ],
+  "e7c9da1231bedb7a": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试撰写 ", ["count"], " 份 T3 反馈"]
+      }
+    ]
+  ],
   "99d5c1ebf7b55fa5": [
     [
       "status",
@@ -22131,8 +22189,24 @@
       }
     ]
   ],
-  "7691b8f075264bbf": [["count", "plural", { "other": ["已搜索 T3 工具 ", ["count"], " 次"] }]],
-  "8da6d26f2524bdc3": [["count", "plural", { "other": ["尝试搜索 T3 工具 ", ["count"], " 次"] }]],
+  "7691b8f075264bbf": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已搜索 T3 工具 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "8da6d26f2524bdc3": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试搜索 T3 工具 ", ["count"], " 次"]
+      }
+    ]
+  ],
   "0bbbf11cb77ddc50": [
     [
       "status",
@@ -22206,8 +22280,22 @@
   "a0a40e4f3b7652dd": [["label"], "条目"],
   "6bfbb7478e35f0f6": "词典",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": ["（经由 ", { "i": 3, "v": "v" }, "）"] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        "（经由 ",
+        {
+          "i": 3,
+          "v": "v"
+        },
+        "）"
+      ]
+    }
   ],
   "1d39176684bf17b3": "无法插入技能说明。请选择完整且可读的本地技能文件。",
   "215ec8bfe5df602c": "仍在把技能说明插入这条消息。",

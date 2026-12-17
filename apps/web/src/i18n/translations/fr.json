@@ -8786,7 +8786,11 @@
           [
             "term",
             "select",
-            { "cr": "demande de modification", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "demande de modification",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8795,7 +8799,11 @@
           [
             "term",
             "select",
-            { "cr": "demandes de modification", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "demandes de modification",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -13779,6 +13787,8 @@
   "f5d986fad54b4670": "Ajouter au PATH",
   "c011eb89810bf920": "Refresh Today to try again.",
   "213a8bcf3e1eef7b": "Today is unavailable. Try refreshing.",
+  "574450b7afe457be": "Check the latest request from Support and decide if it needs a reply.",
+  "47765d5ae58682e4": "Details and chat",
   "7f5a37821edc1814": "Autorisé",
   "86a2917f997a6e61": "Autoriser",
   "7293917d0331ceb3": "Impossible de vérifier les autorisations. Nous réessaierons automatiquement.",
@@ -14010,7 +14020,17 @@
   "ec4bf0bce12d6b9c": "Association...",
   "3e42814d5a07cf27": "Associer",
   "2fa87a620c5db1e0": "Associer une pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " veut fusionner dans ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " veut fusionner dans ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Impossible d’enregistrer l’accès des mainteneurs",
   "df7748381aa2e73b": [
     "Impossible de copier le numéro de la ",
@@ -15837,7 +15857,14 @@
   "90084d8fffa782d8": "Associée par vous",
   "d7ed527e069220cf": "Créée depuis ce fil",
   "8f6d43742110dd63": "Associée par l’agent",
-  "a3d03da7c8b9912e": ["associée", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "associée",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Trouvée dans la pile",
   "edd5611a96a67013": "Écartée",
   "3d6039f3e56f6448": "En attente de l’état de l’hôte",
@@ -15870,10 +15897,24 @@
   "5f029a6440de2840": "Éléments associés indisponibles",
   "f4c3f09d10b451b3": "L’environnement du fil n’est pas disponible.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " associée"], "other": [["count"], " associées"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " associée"],
+        "other": [["count"], " associées"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " ouverte"], "other": [["count"], " ouvertes"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ouverte"],
+        "other": [["count"], " ouvertes"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Surveillance : l’agent se réveille quand les checks se terminent, que quelqu’un commente ou que la branche entre en conflit",
   "15a560968264b0ed": "Ouvrir",
@@ -20821,16 +20862,19 @@
   "449d7c48b8113f6a": "Aujourd’hui",
   "8e36ff3003ac6e70": "Back to Today",
   "05df597d4b71d8e7": "Sorting check",
+  "61411a08bf6cc7b4": "Checking your saved items…",
+  "dbffebd17e3a8bc6": "No saved items came through. Refresh to check the PC again.",
+  "d8ae34aadd6b81cf": "Nothing to review.",
+  "7375af6e4c9385ae": "Nothing open here. Waiting and finished items are in Sorting check.",
+  "13689d1fd091c903": "Moved to waiting.",
+  "ab515702d83c1e35": "Marked done.",
+  "c6bdd243e17a383d": "Mail is partial. Texts need pairing on the PC.",
+  "c56942e90ea71457": "More open items",
   "d1d771e699c043f1": "Group by section",
   "6dc87884bb52f240": "Group by urgency",
   "d86886a34af1a58b": "Work group",
-  "755a334601a4c263": "What to check",
-  "2ad20efc19c168af": "What changed since my last reply?",
-  "e0d4abaed730860f": "Which date matters here?",
-  "a211381075662d76": "What happens if I wait?",
   "19f0ccf85dcd47ad": "Approved locally",
   "c01ab1d4ea65a399": "Draft only",
-  "6bdd79a1a1802ebc": "Texts need pairing on the PC. Mail coverage is partial.",
   "e5ff1b8fe8ba62ee": "Choix proposés dans chaque menu de report, du plus proche au plus lointain. Un jour de semaine désigne le prochain après aujourd’hui.",
   "afdaed9cb0f89a4b": "Réinitialiser les options de report à la valeur par défaut",
   "66a753ad66627601": "Déjà passé aujourd’hui",
@@ -23932,8 +23976,21 @@
   "a0a40e4f3b7652dd": ["Entrées du ", ["label"]],
   "6bfbb7478e35f0f6": "dictionnaire",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" via ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " via ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Impossible d'insérer les instructions de la compétence. Choisissez un fichier de compétence local complet et lisible.",
   "215ec8bfe5df602c": "Insertion des instructions de la compétence dans ce message en cours.",

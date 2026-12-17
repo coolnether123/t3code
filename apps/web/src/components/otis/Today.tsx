@@ -14,48 +14,72 @@ import {
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 
-export function Today({
-  environmentId,
-  onOpen,
-}: {
+interface TodayProps {
   environmentId: EnvironmentId | null;
   onOpen: (ref: ScopedThreadRef) => unknown;
+}
+
+export function Today(props: TodayProps) {
+  const request = useAtomCommand(serverEnvironment.today, { reportFailure: false });
+  return (
+    <TodayDialog
+      {...props}
+      read={async (environmentId, input) => {
+        const result = await request({ environmentId, input });
+        return result._tag === "Success" ? result.value : undefined;
+      }}
+    />
+  );
+}
+
+export function TodayDialog({
+  environmentId,
+  onOpen,
+  read,
+}: TodayProps & {
+  read: (
+    environmentId: EnvironmentId,
+    input: ReturnType<typeof todayInput>,
+  ) => Promise<
+    { rows: string; thread?: string | undefined; error?: string | undefined } | undefined
+  >;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const gt = useGT();
   const [mode, setMode] = useState<TodayMode>("Personal");
   const [byDate, setByDate] = useState(true);
+  const [more, setMore] = useState(false);
+  const [lastAnswer, setLastAnswer] = useState<string>();
   const [sorting, setSorting] = useState(false);
   const [rows, setRows] = useState<readonly TodayCard[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const request = useAtomCommand(serverEnvironment.today, { reportFailure: false });
   async function load(next: TodayMode, action?: TodayAction, row?: TodayCard, group?: TodayCard[]) {
     if (!environmentId || busy) return;
     if (next !== mode) {
       setRows([]);
       setMode(next);
+      setMore(false);
+      setLastAnswer(undefined);
     }
     setError("");
     setBusy(true);
     try {
-      const response = await request({
-        environmentId,
-        input: todayInput(next, action, row, group),
-      });
+      const response = await read(environmentId, todayInput(next, action, row, group));
       setBusy(false);
-      if (response._tag !== "Success") {
+      if (!response) {
         setError(gt`Refresh Today to try again.`);
         return;
       }
-      if (response.value.error) {
-        setError(response.value.error);
+      if (response.error) {
+        setError(response.error);
         return;
       }
-      setRows(decodeToday(response.value.rows));
-      if (response.value.thread) {
+      setRows(decodeToday(response.rows));
+      if (action) setLastAnswer(action === "done" || action === "step" ? row?.id : undefined);
+      if (response.thread) {
         dialog.current?.close();
-        await onOpen(scopeThreadRef(environmentId, ThreadId.make(response.value.thread)));
+        await onOpen(scopeThreadRef(environmentId, ThreadId.make(response.thread)));
       }
     } catch {
       setError(gt`Today is unavailable. Try refreshing.`);
@@ -71,14 +95,94 @@ export function Today({
     return () => clearInterval(timer);
   }, []);
   const visible = rows.filter((r) => inSorting(r) === sorting);
+  // Confirmed actions and replies come before dates inferred from mail.
+  const priority = (r: TodayCard) => {
+    if (r.state === "reopened" || r.state === "followup" || r.section === "Updates") return 0;
+    if (r.move === "You" || (r.band === "Today" && r.section !== "Mail")) return 1;
+    return 2;
+  };
+  const first = sorting
+    ? []
+    : visible
+        .toSorted((a, b) => priority(a) - priority(b))
+        .filter((r) => priority(r) < 2)
+        .slice(0, 3);
+  if (!sorting && !first.length && visible[0]) first.push(visible[0]);
+  const rest = visible.filter((r) => !first.includes(r));
+  const answered = rows.find((r) => r.id === lastAnswer && r.undo);
   const groups = new Map<string, TodayCard[]>();
-  for (const row of visible) {
-    const key = sorting ? row.state : byDate ? (row.band ?? row.section) : row.section;
-    const items = groups.get(key) ?? [];
-    items.push(row);
-    groups.set(key, items);
-  }
-  const button = "rounded-xl border px-3 py-2 text-sm hover:bg-muted disabled:opacity-50";
+  if (sorting || more)
+    for (const row of rest) {
+      const key = sorting ? row.state : byDate ? (row.band ?? row.section) : row.section;
+      const items = groups.get(key) ?? [];
+      items.push(row);
+      groups.set(key, items);
+    }
+  const button =
+    "min-h-11 rounded-xl border px-3 py-2 text-base hover:bg-muted disabled:opacity-50";
+  const renderCard = (r: TodayCard) => {
+    const act = (a: TodayAction, label: string, primary = false) => (
+      <button
+        className={
+          button +
+          (primary ? " bg-primary font-semibold text-primary-foreground hover:bg-primary/90" : "")
+        }
+        disabled={busy}
+        onClick={() => void load(mode, a, r)}
+      >
+        {label}
+      </button>
+    );
+    const step =
+      r.move === "You"
+        ? gt`Check the latest request from Support and decide if it needs a reply.`
+        : (r.next
+            .split(/(?<=[.!?])\s+/)
+            .find((line) =>
+              /^(call|check|confirm|review|ask|send|reply|verify|open|compare|decide)\b/i.test(
+                line,
+              ),
+            ) ?? r.next);
+    return (
+      <article key={r.id} className="mb-3 rounded-2xl border bg-card p-4 wrap-anywhere">
+        <h3 className="text-xl font-semibold">{r.title}</h3>
+        <p className="mt-2 text-lg leading-snug">{sorting && r.proof ? r.proof : step}</p>
+        {r.latest && <p className="mt-1 text-base text-muted-foreground">{r.latest}</p>}
+        <div className="mt-3 flex flex-wrap gap-2">
+          {sorting ? (
+            act("reopen", "Reopen")
+          ) : (
+            <>
+              {act("done", "Done", true)}
+              {act("step", "I did my part")}
+            </>
+          )}
+          {r.undo && act("undo", "Undo")}
+        </div>
+        <details className="mt-2">
+          <summary className="cursor-pointer py-2 font-medium">{gt`Details and chat`}</summary>
+          {step !== r.next && <p>{r.next}</p>}
+          <p>
+            {r.section} · {r.changed}
+          </p>
+          {r.move && <p>{ticketLine(r)}</p>}
+          <p>{r.think}</p>
+          {r.fix !== r.next && <p>{r.fix}</p>}
+          <p>{r.unchecked}</p>
+          {r.draft && (
+            <blockquote>
+              {r.draft} · {r.approved ? gt`Approved locally` : gt`Draft only`}
+            </blockquote>
+          )}
+          <div className="mt-3 flex flex-wrap gap-2">
+            {!sorting && r.draft && !r.approved && act("approve", "Approve draft only")}
+            {act("chat", "Start chat")}
+            {act("talk", "Talk it through")}
+          </div>
+        </details>
+      </article>
+    );
+  };
   return (
     <>
       <button
@@ -86,7 +190,10 @@ export function Today({
         className="mb-1 w-full rounded-2xl bg-primary px-4 py-3 text-left font-semibold text-primary-foreground"
         disabled={!environmentId}
         onClick={() => {
+          setSorting(false);
+          setMore(false);
           dialog.current?.showModal();
+          dialog.current?.scrollTo(0, 0);
           void load(mode);
         }}
       >
@@ -104,34 +211,63 @@ export function Today({
           <button className={button} onClick={() => dialog.current?.close()}>
             {gt`Close`}
           </button>
-          <div className="flex w-full flex-wrap gap-1">
-            {(["Personal", "Work"] as const).map((m) => (
-              <button
-                className={button + " aria-pressed:bg-muted"}
-                aria-pressed={mode === m}
-                disabled={busy}
-                key={m}
-                onClick={() => void load(m)}
-              >
-                {m}
-              </button>
-            ))}
-            <button
-              className={button + " aria-pressed:bg-muted"}
-              aria-pressed={sorting}
-              onClick={() => setSorting(!sorting)}
-            >
-              {sorting ? gt`Back to Today` : gt`Sorting check`}
-            </button>
-          </div>
         </div>
-        {!sorting && (
-          <button className={button} onClick={() => setByDate(!byDate)}>
-            {byDate ? gt`Group by section` : gt`Group by urgency`}
+        <nav className="mb-3 flex flex-wrap items-center gap-1">
+          {(["Personal", "Work"] as const).map((m) => (
+            <button
+              className="min-h-11 rounded-xl px-3 font-medium aria-pressed:bg-muted"
+              aria-pressed={mode === m}
+              disabled={busy}
+              key={m}
+              onClick={() => void load(m)}
+            >
+              {m}
+            </button>
+          ))}
+          <button
+            className="ml-auto min-h-11 px-1 underline underline-offset-4"
+            aria-pressed={sorting}
+            onClick={() => setSorting(!sorting)}
+          >
+            {sorting ? gt`Back to Today` : gt`Sorting check`}
           </button>
-        )}
+        </nav>
         {error && <p role="alert">{error}</p>}
-        {busy && <p role="status">{gt`Checking…`}</p>}
+        {busy && !rows.length && <p role="status">{gt`Checking your saved items…`}</p>}
+        {!busy && !error && !rows.length && (
+          <p role="status">{gt`No saved items came through. Refresh to check the PC again.`}</p>
+        )}
+        {!!rows.length && !visible.length && (
+          <p>
+            {sorting
+              ? gt`Nothing to review.`
+              : gt`Nothing open here. Waiting and finished items are in Sorting check.`}
+          </p>
+        )}
+        {!sorting && answered && (
+          <div role="status" className="mb-3 flex items-center justify-between">
+            {answered.state === "waiting" ? gt`Moved to waiting.` : gt`Marked done.`}
+            <button
+              className={button}
+              disabled={busy}
+              onClick={() => void load(mode, "undo", answered)}
+            >{gt`Undo`}</button>
+          </div>
+        )}
+        {first.map(renderCard)}
+        <p className="my-3 text-base text-muted-foreground">{gt`Mail is partial. Texts need pairing on the PC.`}</p>
+        {!sorting && !!rest.length && (
+          <div className="mb-3 flex flex-wrap gap-2">
+            <button className={button} aria-expanded={more} onClick={() => setMore(!more)}>
+              {more ? gt`Show fewer` : gt`More open items`} ({rest.length})
+            </button>
+            {more && (
+              <button className={button} onClick={() => setByDate(!byDate)}>
+                {byDate ? gt`Group by section` : gt`Group by urgency`}
+              </button>
+            )}
+          </div>
+        )}
         {Array.from(groups, ([name, items]) => {
           const active = items.filter((r) => !inSorting(r) || r.state === "check");
           return (
@@ -150,57 +286,10 @@ export function Today({
                   </button>
                 )}
               </div>
-              {items.map((r) => {
-                const act = (a: TodayAction, label: string) => (
-                  <button className={button} disabled={busy} onClick={() => void load(mode, a, r)}>
-                    {label}
-                  </button>
-                );
-                return (
-                  <article key={r.id} className="mb-3 rounded-2xl border p-4 wrap-anywhere">
-                    <div className="text-sm text-muted-foreground">
-                      {r.section} · {r.band} · <span>{r.title}</span> {r.latest && " · " + r.latest}
-                    </div>
-                    <h3 className="my-2 font-semibold">{r.proof || r.next}</h3>
-                    {r.move && <p>{ticketLine(r)}</p>}
-                    <p>{r.changed}</p>
-                    <details className="my-2">
-                      <summary>{gt`What to check`}</summary>
-                      <p>{r.think}</p>
-                      <ul className="list-disc pl-5">
-                        <li>{gt`What changed since my last reply?`}</li>
-                        <li>{gt`Which date matters here?`}</li>
-                        <li>{gt`What happens if I wait?`}</li>
-                      </ul>
-                      <p>{r.fix}</p>
-                      <p>{r.unchecked}</p>
-                    </details>
-                    {r.draft && (
-                      <blockquote>
-                        {r.draft} · {r.approved ? gt`Approved locally` : gt`Draft only`}
-                      </blockquote>
-                    )}
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {sorting ? (
-                        act("reopen", "Reopen")
-                      ) : (
-                        <>
-                          {act("step", "I did my part")}
-                          {act("done", "Done")}
-                        </>
-                      )}
-                      {r.undo && act("undo", "Undo")}
-                      {!sorting && r.draft && !r.approved && act("approve", "Approve draft only")}
-                      {act("chat", "Start chat")}
-                      {act("talk", "Talk it through")}
-                    </div>
-                  </article>
-                );
-              })}
+              {items.map(renderCard)}
             </section>
           );
         })}
-        <footer>{gt`Texts need pairing on the PC. Mail coverage is partial.`}</footer>
       </dialog>
     </>
   );

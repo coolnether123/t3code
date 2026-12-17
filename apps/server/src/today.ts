@@ -1,3 +1,5 @@
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -18,12 +20,31 @@ const decode = Schema.decodeUnknownEffect(
   ),
 );
 
-// Only the PC release sets this path. No caller-controlled arguments or paths.
-// Without it Today stays empty and silent rather than reporting an error on every open.
+// The supervisor supplies the same private home across immutable releases.
+// Only a local operator can configure the adapter. RPC input never selects a script.
+const todayScript = Effect.gen(function* () {
+  if ((yield* HostProcess.Platform) !== "win32") return;
+  const env = yield* HostProcess.Environment;
+  if (env.OTIS_TODAY_SCRIPT) return env.OTIS_TODAY_SCRIPT;
+  if (!env.T3CODE_HOME) return;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const config = yield* fs.readFileString(path.join(env.T3CODE_HOME, "today.json")).pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.fromJsonString(Schema.Struct({ OTIS_TODAY_SCRIPT: Schema.String })),
+      ),
+    ),
+    Effect.orElseSucceed(() => undefined),
+  );
+  if (config && path.isAbsolute(config.OTIS_TODAY_SCRIPT))
+    return path.normalize(config.OTIS_TODAY_SCRIPT);
+});
+
 export const readToday = Effect.fn("readToday")(function* (input: unknown) {
   const env = yield* HostProcess.Environment;
-  const script = env.OTIS_TODAY_SCRIPT;
-  if (!script || (yield* HostProcess.Platform) !== "win32") {
+  const script = yield* todayScript;
+  if (!script) {
     return { rows: "[]" } as { rows: string; prompt?: string; title?: string; model?: string };
   }
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -44,8 +65,8 @@ export const readToday = Effect.fn("readToday")(function* (input: unknown) {
 // One loop per PC server, independent of the number of browser and phone connections.
 export const startTodayWatch = Effect.gen(function* () {
   const env = yield* HostProcess.Environment;
-  const script = env.OTIS_TODAY_SCRIPT;
-  if (!script || (yield* HostProcess.Platform) !== "win32") return;
+  const script = yield* todayScript;
+  if (!script) return;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const command = ChildProcess.make("C:/Python313/python.exe", ["-B", script, "tick"], {
     env,

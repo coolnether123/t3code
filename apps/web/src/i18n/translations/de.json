@@ -13846,6 +13846,8 @@
   "f5d986fad54b4670": "Zu PATH hinzufügen",
   "c011eb89810bf920": "Refresh Today to try again.",
   "213a8bcf3e1eef7b": "Today is unavailable. Try refreshing.",
+  "574450b7afe457be": "Check the latest request from Support and decide if it needs a reply.",
+  "47765d5ae58682e4": "Details and chat",
   "7f5a37821edc1814": "Erlaubt",
   "86a2917f997a6e61": "Erlauben",
   "7293917d0331ceb3": "Berechtigungen konnten nicht geprüft werden. Wir versuchen es automatisch erneut.",
@@ -14077,7 +14079,17 @@
   "ec4bf0bce12d6b9c": "Wird verknüpft...",
   "3e42814d5a07cf27": "Verknüpfen",
   "2fa87a620c5db1e0": "Pull Request verknüpfen",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " möchte mergen in ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " möchte mergen in ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Maintainer-Zugriff konnte nicht gespeichert werden",
   "df7748381aa2e73b": [
     [
@@ -15835,7 +15847,14 @@
   "90084d8fffa782d8": "Von dir verknüpft",
   "d7ed527e069220cf": "Aus diesem Thread erstellt",
   "8f6d43742110dd63": "Vom Agenten verknüpft",
-  "a3d03da7c8b9912e": ["verknüpft", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "verknüpft",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Im Stack gefunden",
   "edd5611a96a67013": "Verworfen",
   "3d6039f3e56f6448": "Warte auf Status des Hosts",
@@ -15864,10 +15883,24 @@
   "5f029a6440de2840": "Verknüpfte Elemente nicht verfügbar",
   "f4c3f09d10b451b3": "Die Umgebung des Threads ist nicht verfügbar.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " verknüpft"], "other": [["count"], " verknüpft"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " verknüpft"],
+        "other": [["count"], " verknüpft"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " offen"], "other": [["count"], " offen"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " offen"],
+        "other": [["count"], " offen"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Beobachtet: Der Agent wird geweckt, wenn Checks fertig sind, jemand kommentiert oder der Branch Konflikte hat",
   "15a560968264b0ed": "Öffnen",
@@ -20797,16 +20830,19 @@
   "449d7c48b8113f6a": "Heute",
   "8e36ff3003ac6e70": "Back to Today",
   "05df597d4b71d8e7": "Sorting check",
+  "61411a08bf6cc7b4": "Checking your saved items…",
+  "dbffebd17e3a8bc6": "No saved items came through. Refresh to check the PC again.",
+  "d8ae34aadd6b81cf": "Nothing to review.",
+  "7375af6e4c9385ae": "Nothing open here. Waiting and finished items are in Sorting check.",
+  "13689d1fd091c903": "Moved to waiting.",
+  "ab515702d83c1e35": "Marked done.",
+  "c6bdd243e17a383d": "Mail is partial. Texts need pairing on the PC.",
+  "c56942e90ea71457": "More open items",
   "d1d771e699c043f1": "Group by section",
   "6dc87884bb52f240": "Group by urgency",
   "d86886a34af1a58b": "Work group",
-  "755a334601a4c263": "What to check",
-  "2ad20efc19c168af": "What changed since my last reply?",
-  "e0d4abaed730860f": "Which date matters here?",
-  "a211381075662d76": "What happens if I wait?",
   "19f0ccf85dcd47ad": "Approved locally",
   "c01ab1d4ea65a399": "Draft only",
-  "6bdd79a1a1802ebc": "Texts need pairing on the PC. Mail coverage is partial.",
   "e5ff1b8fe8ba62ee": "Auswahlmöglichkeiten in jedem Zurückstellen-Menü, die nächste zuerst. Wochentage meinen den nächsten nach heute.",
   "afdaed9cb0f89a4b": "Optionen zum Zurückstellen auf Standard zurücksetzen",
   "66a753ad66627601": "Für heute vorbei",
@@ -23895,8 +23931,21 @@
   "a0a40e4f3b7652dd": [["label"], ": Einträge"],
   "6bfbb7478e35f0f6": "Wörterbuch",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" über ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " über ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Die Skill-Anweisungen konnten nicht eingefügt werden. Wähle eine vollständige, lesbare lokale Skill-Datei.",
   "215ec8bfe5df602c": "Die Skill-Anweisungen werden noch in diese Nachricht eingefügt.",
