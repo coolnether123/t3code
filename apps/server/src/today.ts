@@ -28,14 +28,16 @@ export const readToday = Effect.fn("readToday")(function* (input: unknown) {
   }
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const inputText = yield* encodeInput(input);
-  const output = yield* spawner.string(
-    ChildProcess.make("C:/Python313/python.exe", ["-B", script, "rpc"], {
-      env,
-      windowsHide: true,
-      stdin: Stream.make(new TextEncoder().encode(inputText)),
-      stderr: "ignore",
-    }),
-  ).pipe(Effect.timeout("2 minutes"));
+  const output = yield* spawner
+    .string(
+      ChildProcess.make("C:/Python313/python.exe", ["-B", script, "rpc"], {
+        env,
+        windowsHide: true,
+        stdin: Stream.make(new TextEncoder().encode(inputText)),
+        stderr: "ignore",
+      }),
+    )
+    .pipe(Effect.timeout("2 minutes"));
   return yield* decode(output);
 });
 

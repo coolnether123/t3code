@@ -363,6 +363,7 @@ import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
 const otisChatLock = Semaphore.makeUnsafe(1);
+const decodeTodayCommand = Schema.decodeUnknownEffect(OrchestrationV2Command);
 const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
 const isOrchestratorThreadAlreadyExistsError = Schema.is(
   Orchestrator.OrchestratorThreadAlreadyExistsError,
@@ -2375,7 +2376,6 @@ export const layerServerConfigWsRpc = (options: {
               : directEndpoints.resolve()),
         });
 
-        const hostEnvironment = yield* HostProcess.Environment;
         const usageAccount = hostEnvironment.T3CODE_USAGE_ACCOUNT?.trim();
         return {
           environment:
@@ -4550,18 +4550,20 @@ const layerWsRpc = (
           [WS_METHODS.today]: Effect.fn("Server.today")(
             function* (input) {
               const result = yield* readToday(input);
-              if (!(input.action === "chat" || input.action === "talk")) return { rows: result.rows };
+              if (!(input.action === "chat" || input.action === "talk"))
+                return { rows: result.rows };
               const provider = (yield* HostProcess.Environment).OTIS_TODAY_CHRISTINE_CLAUDE;
               if (!provider || !result.title || !input.id || !result.model)
                 return {
                   rows: result.rows,
                   error: "Connect Christine’s Claude account in Today settings first.",
                 };
-              const key = "today-" + input.id + "-" + (input.action === "talk" ? "decision" : "chat");
+              const key =
+                "today-" + input.id + "-" + (input.action === "talk" ? "decision" : "chat");
               const threadId = ThreadId.make(key);
               const modelSelection = { instanceId: provider, model: result.model };
               const dispatch = (command: unknown) =>
-                Schema.decodeUnknownEffect(OrchestrationV2Command)(command).pipe(
+                decodeTodayCommand(command).pipe(
                   Effect.flatMap((decoded) =>
                     startup.enqueueCommand(
                       ThreadMessageIntake.dispatchCommand(decoded, {
@@ -4588,7 +4590,7 @@ const layerWsRpc = (
                   interactionMode: "default",
                   branch: null,
                   worktreePath: null,
-                  createdAt: new Date().toISOString(),
+                  createdAt: DateTime.formatIso(yield* DateTime.now),
                 });
               }
               if (result.prompt) {

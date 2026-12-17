@@ -43,7 +43,7 @@ export function Today({ environmentId }: { environmentId: EnvironmentId }) {
       });
       setBusy(false);
       if (result._tag !== "Success") {
-        setError(gt("Refresh Today to try again."));
+        setError(gt`Refresh Today to try again.`);
         return;
       }
       if (result.value.error) {
@@ -59,7 +59,7 @@ export function Today({ environmentId }: { environmentId: EnvironmentId }) {
         });
       }
     } catch {
-      setError(gt("Today is unavailable. Refresh to try again."));
+      setError(gt`Today is unavailable. Refresh to try again.`);
       setBusy(false);
     }
   }
@@ -87,23 +87,23 @@ export function Today({ environmentId }: { environmentId: EnvironmentId }) {
   );
   return (
     <>
-      {button(gt("Today"), () => {
+      {button(gt`Today`, () => {
         show(true);
         void load(mode);
       })}
       <Modal visible={visible} onRequestClose={() => show(false)} animationType="slide">
         <SafeAreaView className="flex-1 bg-background px-3">
           <View className="flex-row items-center justify-between py-2">
-            <Text className="text-2xl font-bold text-foreground">{gt("Today")}</Text>
-            {button(gt("Refresh"), () => void load(mode))}
-            {button(gt("Close"), () => show(false))}
+            <Text className="text-2xl font-bold text-foreground">{gt`Today`}</Text>
+            {button(gt`Refresh`, () => void load(mode))}
+            {button(gt`Close`, () => show(false))}
           </View>
           <View className="flex-row flex-wrap gap-2">
-            {button(gt("Personal"), () => void load("Personal"), mode === "Personal")}
-            {button(gt("Work"), () => void load("Work"), mode === "Work")}
-            {button(sorting ? gt("Back") : gt("Sorting check"), () => sort(!sorting), sorting)}
+            {button(gt`Personal`, () => void load("Personal"), mode === "Personal")}
+            {button(gt`Work`, () => void load("Work"), mode === "Work")}
+            {button(sorting ? gt`Back` : gt`Sorting check`, () => sort(!sorting), sorting)}
           </View>
-          <Text className="text-foreground">{error || (busy ? gt("Checking…") : "")}</Text>
+          <Text className="text-foreground">{error || (busy ? gt`Checking…` : "")}</Text>
           <LegendList
             renderScrollComponent={NativeScrollView}
             data={rows.filter((r) => inSorting(r) === sorting)}
@@ -133,7 +133,7 @@ export function Today({ environmentId }: { environmentId: EnvironmentId }) {
                       </>
                     )}
                     {r.draft && !r.approved && !sorting
-                      ? act(gt("Approve draft only"), "approve")
+                      ? act(gt`Approve draft only`, "approve")
                       : null}
                     {r.undo ? act("Undo", "undo") : null}
                     {act("Start chat", "chat")}
