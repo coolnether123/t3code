@@ -1,4 +1,4 @@
-import { readToday } from "./today.ts";
+import { readToday, readBody } from "./today.ts";
 import { LegacyUsageRpcGroup } from "@t3tools/contracts";
 import * as UsageResetCheck from "./usage/UsageResetCheck.ts";
 import {
@@ -363,7 +363,11 @@ import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
 const otisChatLock = Semaphore.makeUnsafe(1);
-const decodeTodayCommand = Schema.decodeUnknownEffect(OrchestrationV2Command);
+const decodeOtisCommand = Schema.decodeUnknownEffect(OrchestrationV2Command);
+const otisThreadFile = Schema.fromJsonString(Schema.Struct({ threadId: ThreadId }));
+const decodeOtisThread = Schema.decodeEffect(otisThreadFile);
+const encodeOtisThread = Schema.encodeEffect(otisThreadFile);
+const isDispatchError = Schema.is(OrchestrationDispatchCommandError);
 const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
 const isOrchestratorThreadAlreadyExistsError = Schema.is(
   Orchestrator.OrchestratorThreadAlreadyExistsError,
@@ -4486,9 +4490,7 @@ const layerWsRpc = (
                 ),
               );
               if (json !== null) {
-                const { threadId } = yield* Schema.decodeUnknownEffect(
-                  Schema.fromJsonString(Schema.Struct({ threadId: ThreadId })),
-                )(json);
+                const { threadId } = yield* decodeOtisThread(json);
                 const thread = yield* threadManagement.getThreadShell(threadId);
                 if (thread && thread.deletedAt === null) return threadId;
               }
@@ -4501,13 +4503,11 @@ const layerWsRpc = (
                     .replace(/[\\/]+$/, "") === "a:\\dev",
               );
               if (!project)
-                return yield* Effect.fail(
-                  new OrchestrationDispatchCommandError({
-                    message: "Open the A:\\Dev project first.",
-                  }),
-                );
+                return yield* new OrchestrationDispatchCommandError({
+                  message: "Open the A:\\Dev project first.",
+                });
               const threadId = ThreadId.make(NodeCrypto.randomUUID());
-              const command = yield* Schema.decodeUnknownEffect(OrchestrationV2Command)({
+              const command = yield* decodeOtisCommand({
                 type: "thread.create",
                 commandId: CommandId.make(NodeCrypto.randomUUID()),
                 threadId,
@@ -4525,7 +4525,7 @@ const layerWsRpc = (
                 interactionMode: "default",
                 branch: null,
                 worktreePath: null,
-                createdAt: new Date().toISOString(),
+                createdAt: DateTime.formatIso(yield* DateTime.now),
               });
               yield* startup.enqueueCommand(
                 ThreadMessageIntake.dispatchCommand(command, {
@@ -4533,13 +4533,13 @@ const layerWsRpc = (
                 }).pipe(Effect.provide(intakeContext)),
               );
               const temp = file + "." + threadId;
-              yield* fs.writeFileString(temp, JSON.stringify({ threadId }));
+              yield* fs.writeFileString(temp, yield* encodeOtisThread({ threadId }));
               yield* fs.rename(temp, file);
               return threadId;
             },
             otisChatLock.withPermits(1),
             Effect.mapError((cause) =>
-              cause instanceof OrchestrationDispatchCommandError
+              isDispatchError(cause)
                 ? cause
                 : new OrchestrationDispatchCommandError({
                     message: "Could not open the Otis chat.",
@@ -4549,6 +4549,11 @@ const layerWsRpc = (
           ),
           [WS_METHODS.today]: Effect.fn("Server.today")(
             function* (input) {
+              if (input.body) {
+                if (input.mode !== "Personal" || input.action)
+                  return { rows: "[]", error: "Body is personal." };
+                return { rows: "[]", body: yield* readBody(input.body) };
+              }
               const result = yield* readToday(input);
               if (!(input.action === "chat" || input.action === "talk"))
                 return { rows: result.rows };
@@ -4563,7 +4568,7 @@ const layerWsRpc = (
               const threadId = ThreadId.make(key);
               const modelSelection = { instanceId: provider, model: result.model };
               const dispatch = (command: unknown) =>
-                decodeTodayCommand(command).pipe(
+                decodeOtisCommand(command).pipe(
                   Effect.flatMap((decoded) =>
                     startup.enqueueCommand(
                       ThreadMessageIntake.dispatchCommand(decoded, {

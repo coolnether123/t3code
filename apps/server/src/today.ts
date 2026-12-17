@@ -7,6 +7,8 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
+import type { BodyRequest } from "@t3tools/contracts";
+import { bodyStore, BodyPaths } from "./todayBody.ts";
 
 const encodeInput = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decode = Schema.decodeUnknownEffect(
@@ -22,23 +24,43 @@ const decode = Schema.decodeUnknownEffect(
 
 // The supervisor supplies the same private home across immutable releases.
 // Only a local operator can configure the adapter. RPC input never selects a script.
-const todayScript = Effect.gen(function* () {
+const settings = Effect.gen(function* () {
   if ((yield* HostProcess.Platform) !== "win32") return;
   const env = yield* HostProcess.Environment;
-  if (env.OTIS_TODAY_SCRIPT) return env.OTIS_TODAY_SCRIPT;
   if (!env.T3CODE_HOME) return;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const config = yield* fs.readFileString(path.join(env.T3CODE_HOME, "today.json")).pipe(
+  return yield* fs.readFileString(path.join(env.T3CODE_HOME, "today.json")).pipe(
     Effect.flatMap(
       Schema.decodeUnknownEffect(
-        Schema.fromJsonString(Schema.Struct({ OTIS_TODAY_SCRIPT: Schema.String })),
+        Schema.fromJsonString(
+          Schema.Struct({
+            OTIS_TODAY_SCRIPT: Schema.String,
+            body: Schema.optional(Schema.Unknown),
+          }),
+        ),
       ),
     ),
     Effect.orElseSucceed(() => undefined),
   );
+});
+
+const todayScript = Effect.gen(function* () {
+  if ((yield* HostProcess.Platform) !== "win32") return;
+  const env = yield* HostProcess.Environment;
+  if (env.OTIS_TODAY_SCRIPT) return env.OTIS_TODAY_SCRIPT;
+  const config = yield* settings;
+  const path = yield* Path.Path;
   if (config && path.isAbsolute(config.OTIS_TODAY_SCRIPT))
     return path.normalize(config.OTIS_TODAY_SCRIPT);
+});
+
+const decodePaths = Schema.decodeUnknownEffect(BodyPaths);
+export const readBody = Effect.fn("Today.readBody")(function* (request: BodyRequest) {
+  const config = yield* settings;
+  if (!config?.body) return;
+  const paths = yield* decodePaths(config.body);
+  return yield* bodyStore(paths, request);
 });
 
 export const readToday = Effect.fn("readToday")(function* (input: unknown) {
@@ -81,6 +103,11 @@ export const startTodayWatch = Effect.gen(function* () {
       Number(code) === 0 ? Effect.void : Effect.logWarning("Today sync did not complete"),
     ),
     Effect.catch(() => Effect.logWarning("Today sync could not start")),
+    Effect.tap(() =>
+      readBody({ kind: "read" }).pipe(
+        Effect.catch(() => Effect.logWarning("Body sync could not complete")),
+      ),
+    ),
     Effect.repeat(Schedule.spaced("30 minutes")),
     Effect.forkScoped,
   );

@@ -833,10 +833,35 @@ const WsServerRemoveKeybindingRpc = Rpc.make(WS_METHODS.serverRemoveKeybinding, 
   error: Schema.Union([KeybindingsConfigError, EnvironmentAuthorizationError]),
 });
 
+// Only the phone's read-only source supplies steps and sleep totals. Strength
+// has no write operation until clearance has a trusted source.
+export const BodyRequest = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("read") }),
+  Schema.Struct({
+    kind: Schema.Literal("save"),
+    day: Schema.String,
+    field: Schema.Literals(["bed", "wake", "walk", "protein", "mobility", "back"]),
+    value: Schema.NullOr(Schema.Int),
+  }),
+]);
+export type BodyRequest = typeof BodyRequest.Type;
+const BodyObservation = Schema.Struct({
+  day: Schema.String,
+  field: Schema.Literals(["bed", "wake", "walk", "protein", "mobility", "back", "steps", "sleep"]),
+  value: Schema.Int,
+  at: Schema.Int,
+});
+export const BodySnapshot = Schema.Struct({
+  today: Schema.String,
+  observations: Schema.Array(BodyObservation),
+});
+export type BodySnapshot = typeof BodySnapshot.Type;
+
 const TodayItem = Schema.Struct({ id: Schema.String, version: Schema.Int });
 const TodayRpc = Rpc.make(WS_METHODS.today, {
   payload: Schema.Struct({
     mode: Schema.Literals(["Personal", "Work"]),
+    body: Schema.optional(BodyRequest),
     action: Schema.optional(
       Schema.Literals(["done", "step", "reopen", "undo", "chat", "talk", "group", "approve"]),
     ),
@@ -846,6 +871,7 @@ const TodayRpc = Rpc.make(WS_METHODS.today, {
   }),
   success: Schema.Struct({
     rows: Schema.String,
+    body: Schema.optional(BodySnapshot),
     thread: Schema.optional(Schema.String),
     error: Schema.optional(Schema.String),
   }),

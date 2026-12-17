@@ -1,6 +1,14 @@
 import { useGT } from "gt-react";
 import { useRef, useState, useEffect, useEffectEvent } from "react";
-import { ThreadId, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  ThreadId,
+  type BodyRequest,
+  type BodySnapshot,
+  type EnvironmentId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { Body } from "./Body";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   decodeToday,
@@ -39,9 +47,15 @@ export function TodayDialog({
 }: TodayProps & {
   read: (
     environmentId: EnvironmentId,
-    input: ReturnType<typeof todayInput>,
+    input: ReturnType<typeof todayInput> & { body?: BodyRequest },
   ) => Promise<
-    { rows: string; thread?: string | undefined; error?: string | undefined } | undefined
+    | {
+        rows: string;
+        body?: BodySnapshot | undefined;
+        thread?: string | undefined;
+        error?: string | undefined;
+      }
+    | undefined
   >;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -49,6 +63,8 @@ export function TodayDialog({
   const [mode, setMode] = useState<TodayMode>("Personal");
   const [byDate, setByDate] = useState(true);
   const [more, setMore] = useState(false);
+  const phone = useMediaQuery("max-sm");
+  const [opened, setOpened] = useState(false);
   const [lastAnswer, setLastAnswer] = useState<string>();
   const [sorting, setSorting] = useState(false);
   const [rows, setRows] = useState<readonly TodayCard[]>([]);
@@ -192,6 +208,7 @@ export function TodayDialog({
         onClick={() => {
           setSorting(false);
           setMore(false);
+          setOpened(true);
           dialog.current?.showModal();
           dialog.current?.scrollTo(0, 0);
           void load(mode);
@@ -201,6 +218,7 @@ export function TodayDialog({
       </button>
       <dialog
         ref={dialog}
+        onClose={() => setOpened(false)}
         className="m-auto h-[92dvh] w-[min(46rem,96vw)] overflow-y-auto rounded-3xl bg-background p-4 text-foreground backdrop:bg-black/50"
       >
         <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-background pb-3">
@@ -255,6 +273,12 @@ export function TodayDialog({
           </div>
         )}
         {first.map(renderCard)}
+        {opened && phone && environmentId && mode === "Personal" && !sorting && (
+          <Body
+            key={environmentId}
+            read={async (body) => (await read(environmentId, { mode: "Personal", body }))?.body}
+          />
+        )}
         <p className="my-3 text-base text-muted-foreground">{gt`Mail is partial. Texts need pairing on the PC.`}</p>
         {!sorting && !!rest.length && (
           <div className="mb-3 flex flex-wrap gap-2">
