@@ -1,3 +1,5 @@
+import { existsSync as nodeExistsSync } from "node:fs";
+import { join as nodeJoin } from "node:path";
 import { OTIS_THREAD_ID } from "@t3tools/contracts";
 import { makeCodexFileChangeApprovalContext } from "../../provider/CodexFileChangeApprovalContext.ts";
 import {
@@ -1547,6 +1549,25 @@ const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
 // `t3-code-direct.<tool>`; t3McpToolPresentation.ts must keep resolving that form.
 const CODEX_T3_DIRECT_MCP_SERVER = "t3-code-direct";
 const CODEX_DIRECT_ONLY_T3_TOOLS = ["t3_thread_wait", "delegate_task"];
+const CODEX_OTIS_WAIT_MCP_SERVER = "otis_command_wait";
+const CODEX_OTIS_WAIT_TIMEOUT_SEC = 2_147_483_647;
+
+function resolveOtisCommandWaitServer(): Record<string, Schema.Json> | undefined {
+  const explicit = process.env.OTIS_COMMAND_WAIT_SCRIPT?.trim();
+  const candidate =
+    explicit ||
+    (process.env.VITEST === undefined && process.platform === "win32" && process.env.LOCALAPPDATA
+      ? nodeJoin(process.env.LOCALAPPDATA, "Otis", "bin", "build-job-wait.mjs")
+      : undefined);
+  if (!candidate || (!explicit && !nodeExistsSync(candidate))) return undefined;
+  return {
+    command: process.execPath,
+    args: [candidate],
+    enabled: true,
+    tool_timeout_sec: CODEX_OTIS_WAIT_TIMEOUT_SEC,
+    omit_tools_from: ["code_mode", "deferred"],
+  };
+}
 
 function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
@@ -1559,6 +1580,7 @@ function codexThreadRuntimeParams(input: {
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
   const { mcpSession } = input;
+  const otisWaitServer = resolveOtisCommandWaitServer();
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -1599,6 +1621,11 @@ function codexThreadRuntimeParams(input: {
               omit_tools_from: ["code_mode", "deferred"],
             },
           }),
+      // Expose Otis's server-blocking build/run/deploy wait tools directly outside Code Mode
+      // so Codex threads never poll wait({yield_time_ms <= 1000}) on Otis waits.
+      ...(otisWaitServer === undefined
+        ? {}
+        : { [`mcp_servers.${CODEX_OTIS_WAIT_MCP_SERVER}`]: otisWaitServer }),
     },
   };
 }

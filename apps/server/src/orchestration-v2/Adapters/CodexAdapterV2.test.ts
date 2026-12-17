@@ -2462,6 +2462,57 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect(
+    "exposes otis_command_wait outside Code Mode when OTIS_COMMAND_WAIT_SCRIPT is configured",
+    () =>
+      Effect.gen(function* () {
+        const prior = process.env.OTIS_COMMAND_WAIT_SCRIPT;
+        const waitScript = "C:/Users/Test/AppData/Local/Otis/bin/build-job-wait.mjs";
+        process.env.OTIS_COMMAND_WAIT_SCRIPT = waitScript;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (prior === undefined) delete process.env.OTIS_COMMAND_WAIT_SCRIPT;
+            else process.env.OTIS_COMMAND_WAIT_SCRIPT = prior;
+          }),
+        );
+        const requests: Array<unknown> = [];
+        const scenario = "otis-direct-wait";
+        yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: codexReplayPreamble({
+              nativeThreadId: `native-${scenario}`,
+              nativeTurnId: "unused",
+              prompt: "unused",
+            }).slice(0, 5),
+          }),
+          () => Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/start") requests.push(params);
+            }),
+        );
+        const first = requests[0] as { config?: Record<string, unknown> } | undefined;
+        assert.deepEqual(first?.config?.["mcp_servers.otis_command_wait"], {
+          command: process.execPath,
+          args: [waitScript],
+          enabled: true,
+          tool_timeout_sec: 2_147_483_647,
+          omit_tools_from: ["code_mode", "deferred"],
+        });
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   // regression: #36520 MCP servers can tell a delegate_task child from a user thread
   it.effect("starts delegate_task children with the subagent thread source", () =>
     Effect.gen(function* () {
