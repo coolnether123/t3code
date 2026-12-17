@@ -3090,11 +3090,12 @@ export function claudeMcpQueryOverrides(input: {
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   // The user's servers are not pre-approved: full access already skips the
   // prompt, so an allow rule would only bypass the modes that ask to approve.
+  const otisCallerManagedOrigin = tools.servers.find(
+    (server) => server.name === session.otisCaller?.serverName,
+  )?.definedBy;
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
-    otisCallerManagedOrigin: tools.servers.find(
-      (server) => server.name === session.otisCaller?.serverName,
-    )?.definedBy,
+    ...(otisCallerManagedOrigin === undefined ? {} : { otisCallerManagedOrigin }),
     mcpServers: {
       ...claudeUserMcpServers(tools.servers),
       [CLAUDE_T3_MCP_SERVER]: {

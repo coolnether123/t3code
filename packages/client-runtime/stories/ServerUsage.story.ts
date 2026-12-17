@@ -118,7 +118,8 @@ describe("Spec: Server Usage Summary", () => {
           host,
           "forced refresh omits maxStaleMs and hydrates notModified rev-2",
           (forced, { requests }) => {
-            expect(requests[4]).toEqual({ ...revInput, ifRevision: "rev-2" });
+            // The fork keeps `refresh` so its usage scanner revalidates recent transcripts.
+            expect(requests[4]).toEqual({ ...revInput, refresh: true, ifRevision: "rev-2" });
             expect(forced.revision).toBe("rev-2");
             expect(forced.notModified).toBeUndefined();
             expect(forced.buckets).toEqual([{ ...baseBucket, records: 2 }]);
