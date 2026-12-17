@@ -1,4 +1,5 @@
 import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
+import { Today } from "./Today";
 import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
@@ -889,6 +890,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   // Android: the bar floats below the list.
   return (
     <View testID="thread-navigation-sidebar" className="flex-1 bg-header">
+      {searchEnvironmentIds[0] ? (
+        <Today key={searchEnvironmentIds[0]} environmentId={searchEnvironmentIds[0]} />
+      ) : null}
       <View
         ref={bindContainer}
         className="flex-1"
