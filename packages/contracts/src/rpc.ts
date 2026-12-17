@@ -551,6 +551,7 @@ export const WS_METHODS = {
   deviceDetail: "device.detail",
   deviceAction: "device.action",
 
+  today: "server.today",
   serverProbe: "server.probe",
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
@@ -703,6 +704,25 @@ const WsServerRemoveKeybindingRpc = Rpc.make(WS_METHODS.serverRemoveKeybinding, 
   payload: ServerRemoveKeybindingInput,
   success: ServerRemoveKeybindingResult,
   error: Schema.Union([KeybindingsConfigError, EnvironmentAuthorizationError]),
+});
+
+const TodayItem = Schema.Struct({ id: Schema.String, version: Schema.Int });
+const TodayRpc = Rpc.make(WS_METHODS.today, {
+  payload: Schema.Struct({
+    mode: Schema.Literals(["Personal", "Work"]),
+    action: Schema.optional(
+      Schema.Literals(["done", "step", "reopen", "undo", "chat", "talk", "group", "approve"]),
+    ),
+    id: Schema.optional(Schema.String),
+    version: Schema.optional(Schema.Int),
+    items: Schema.optional(Schema.Array(TodayItem)),
+  }),
+  success: Schema.Struct({
+    rows: Schema.String,
+    thread: Schema.optional(Schema.String),
+    error: Schema.optional(Schema.String),
+  }),
+  error: EnvironmentAuthorizationError,
 });
 
 const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
@@ -2365,6 +2385,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssueTrackersConnectRpc,
   WsIssueTrackersBindProjectRpc,
   WsGuestShareCreateRpc,
+  TodayRpc,
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,

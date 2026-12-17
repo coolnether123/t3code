@@ -1,4 +1,5 @@
 import { OTIS_THREAD_ID } from "@t3tools/contracts";
+import { Today } from "./otis/Today";
 import { OtisButton } from "./otis/OtisButton";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -921,6 +922,7 @@ function SidebarEnvironmentScopePicker(props: {
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly onSelect: (environmentId: string) => void;
 }) {
+  const gt = useGT();
   const selectedLabel =
     props.selectedEnvironmentId === null
       ? "All environments"
@@ -929,7 +931,7 @@ function SidebarEnvironmentScopePicker(props: {
         )?.label ?? "Environment");
   return (
     <Menu>
-      <MenuTrigger render={<SidebarMenuButton aria-label="Browse environment" />}>
+      <MenuTrigger render={<SidebarMenuButton aria-label={gt("Browse environment")} />}>
         <ServerIcon />
         <span className="min-w-0 flex-1">{selectedLabel}</span>
         <ChevronDownIcon />
@@ -949,7 +951,7 @@ function SidebarEnvironmentScopePicker(props: {
             </MenuRadioItem>
           ))}
           <MenuRadioItem value="all" closeOnClick>
-            All environments
+            <T>All environments</T>
           </MenuRadioItem>
         </MenuRadioGroup>
       </MenuPopup>
@@ -2451,7 +2453,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   },
                 ]
               : []),
-            { id: "copy", label: `Copy chats (${count})` },
+            { id: "copy", label: gt("Copy chats ({count})", { count }) },
             { id: "mark-unread", label: gt("Mark unread ({count})", { count }) },
             {
               id: "delete",
@@ -3053,6 +3055,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         className="min-h-full"
         fixedHeader={
           <SidebarGroup className="z-[1]">
+            <Today
+              key={primaryEnvironmentId}
+              environmentId={primaryEnvironmentId}
+              onOpen={navigateToThread}
+            />
             <OtisButton environmentId={primaryEnvironmentId} onOpen={navigateToThread} />
             {scopeEnvironments.length > 1 ? (
               <SidebarEnvironmentScopePicker

@@ -1,3 +1,5 @@
+import { readToday } from "./today.ts";
+import { ProviderInstanceId } from "@t3tools/contracts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import { LegacyUsageRpcGroup } from "@t3tools/contracts";
 import * as UsageResetCheck from "./usage/UsageResetCheck.ts";
@@ -48,7 +50,7 @@ import {
   type OrchestrationV2Command,
   type GitActionProgressEvent,
   type GitManagerServiceError,
-  type MessageId,
+  MessageId,
   type AcpRegistryDeleteSessionInput,
   type AcpRegistryDisableProviderInput,
   type AcpRegistryListProvidersInput,
@@ -2374,6 +2376,63 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.getWebhookDelivery(input)),
           ),
+        [WS_METHODS.today]: Effect.fn("ws.today")(
+          function* (input) {
+            const result = yield* readToday(input);
+            if (!(input.action === "chat" || input.action === "talk")) return { rows: result.rows };
+            const provider = (yield* HostProcess.Environment).OTIS_TODAY_CHRISTINE_CLAUDE;
+            if (!provider || !result.title || !input.id || !result.model)
+              return {
+                rows: result.rows,
+                error: "Connect Christine’s Claude account in Today settings first.",
+              };
+            const key = "today-" + input.id + "-" + (input.action === "talk" ? "decision" : "chat");
+            const threadId = ThreadId.make(key);
+            const current = yield* orchestrationEngine.getThreadShell(threadId);
+            const modelSelection = {
+              instanceId: ProviderInstanceId.make(provider),
+              model: result.model,
+            };
+            if (!current) {
+              const project = (yield* projectStore.list()).find((p) => p.title === "Otis");
+              if (!project) return { rows: result.rows, error: "Open the Otis project first." };
+              yield* orchestrationEngine.dispatch({
+                type: "thread.create",
+                commandId: CommandId.make(key + ":create"),
+                threadId,
+                projectId: project.projectId,
+                title: result.title,
+                createdBy: "user",
+                creationSource: "server",
+                modelSelection,
+                runtimeMode: "approval-required",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+              });
+            }
+            if (result.prompt) {
+              const messageKey = key + "-" + String(input.version);
+              yield* orchestrationEngine.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(messageKey + ":send"),
+                threadId,
+                messageId: MessageId.make(messageKey),
+                text: result.prompt,
+                attachments: [],
+                modelSelection,
+                createdBy: "user",
+                creationSource: "server",
+                dispatchMode: { type: "queue_after_active" },
+              });
+            }
+            return { rows: result.rows, thread: threadId };
+          },
+          Effect.orElseSucceed(() => ({
+            rows: "[]",
+            error: "Couldn’t open this item. Refresh Today and try again.",
+          })),
+        ),
         [WS_METHODS.serverProbe]: (_input) => Effect.succeed({}),
         [WS_METHODS.serverGetConfig]: (_input) =>
           loadServerConfig({
