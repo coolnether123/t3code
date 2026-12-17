@@ -1,3 +1,4 @@
+import { readToday } from "./today.ts";
 import { LegacyUsageRpcGroup } from "@t3tools/contracts";
 import * as UsageResetCheck from "./usage/UsageResetCheck.ts";
 import {
@@ -4545,6 +4546,72 @@ const layerWsRpc = (
                     cause,
                   }),
             ),
+          ),
+          [WS_METHODS.today]: Effect.fn("Server.today")(
+            function* (input) {
+              const result = yield* readToday(input);
+              if (!(input.action === "chat" || input.action === "talk")) return { rows: result.rows };
+              const provider = (yield* HostProcess.Environment).OTIS_TODAY_CHRISTINE_CLAUDE;
+              if (!provider || !result.title || !input.id || !result.model)
+                return {
+                  rows: result.rows,
+                  error: "Connect Christine’s Claude account in Today settings first.",
+                };
+              const key = "today-" + input.id + "-" + (input.action === "talk" ? "decision" : "chat");
+              const threadId = ThreadId.make(key);
+              const modelSelection = { instanceId: provider, model: result.model };
+              const dispatch = (command: unknown) =>
+                Schema.decodeUnknownEffect(OrchestrationV2Command)(command).pipe(
+                  Effect.flatMap((decoded) =>
+                    startup.enqueueCommand(
+                      ThreadMessageIntake.dispatchCommand(decoded, {
+                        managesProviders: currentSession.scopes.includes(AuthProvidersManageScope),
+                      }).pipe(Effect.provide(intakeContext)),
+                    ),
+                  ),
+                );
+              if (!(yield* threadManagement.getThreadShell(threadId))) {
+                const project = (yield* projectStore.listShells()).find(
+                  (entry) => entry.title === "Otis",
+                );
+                if (!project) return { rows: result.rows, error: "Open the Otis project first." };
+                yield* dispatch({
+                  type: "thread.create",
+                  commandId: key + ":create",
+                  threadId,
+                  projectId: project.id,
+                  title: result.title,
+                  createdBy: "user",
+                  creationSource: "server",
+                  modelSelection,
+                  runtimeMode: "approval-required",
+                  interactionMode: "default",
+                  branch: null,
+                  worktreePath: null,
+                  createdAt: new Date().toISOString(),
+                });
+              }
+              if (result.prompt) {
+                const messageKey = key + "-" + String(input.version);
+                yield* dispatch({
+                  type: "message.dispatch",
+                  commandId: messageKey + ":send",
+                  threadId,
+                  messageId: messageKey,
+                  text: result.prompt,
+                  attachments: [],
+                  modelSelection,
+                  createdBy: "user",
+                  creationSource: "server",
+                  dispatchMode: { type: "queue_after_active" },
+                });
+              }
+              return { rows: result.rows, thread: threadId };
+            },
+            Effect.orElseSucceed(() => ({
+              rows: "[]",
+              error: "Couldn’t open this item. Refresh Today and try again.",
+            })),
           ),
           [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
           [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),

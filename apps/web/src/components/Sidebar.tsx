@@ -269,6 +269,7 @@ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { OtisChat } from "./sidebar/OtisChat";
+import { Today } from "./otis/Today";
 import { WeeklyLimits } from "./usage/WeeklyLimits";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
@@ -3694,6 +3695,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           <SidebarGroup className="z-[1]">
             {primaryEnvironmentId && (
               <>
+                <Today
+                  key={primaryEnvironmentId}
+                  environmentId={primaryEnvironmentId}
+                  onOpen={navigateToThread}
+                />
                 <OtisChat
                   environmentId={primaryEnvironmentId}
                   onOpen={(id) => void navigateToThread(scopeThreadRef(primaryEnvironmentId, id))}

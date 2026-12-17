@@ -1846,6 +1846,10 @@ export function createServerEnvironmentAtoms<R, E>(
     welcome,
     updateOutcome,
     legacyThreadMigration,
+    today: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:today",
+      tag: WS_METHODS.today,
+    }),
     consumeResetCredit: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:consume-reset-credit",
       tag: WS_METHODS.providerConsumeResetCredit,
