@@ -19,11 +19,12 @@ const decode = Schema.decodeUnknownEffect(
 );
 
 // Only the PC release sets this path. No caller-controlled arguments or paths.
+// Without it Today stays empty and silent rather than reporting an error on every open.
 export const readToday = Effect.fn("readToday")(function* (input: unknown) {
   const env = yield* HostProcess.Environment;
   const script = env.OTIS_TODAY_SCRIPT;
   if (!script || (yield* HostProcess.Platform) !== "win32") {
-    return yield* Effect.fail({ _tag: "TodayNotInstalled" } as const);
+    return { rows: "[]" } as { rows: string; prompt?: string; title?: string; model?: string };
   }
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const inputText = yield* encodeInput(input);
@@ -34,7 +35,7 @@ export const readToday = Effect.fn("readToday")(function* (input: unknown) {
       stdin: Stream.make(new TextEncoder().encode(inputText)),
       stderr: "ignore",
     }),
-  );
+  ).pipe(Effect.timeout("2 minutes"));
   return yield* decode(output);
 });
 
@@ -52,6 +53,7 @@ export const startTodayWatch = Effect.gen(function* () {
     windowsHide: true,
   });
   yield* spawner.exitCode(command).pipe(
+    Effect.timeout("25 minutes"),
     Effect.flatMap((code) =>
       Number(code) === 0 ? Effect.void : Effect.logWarning("Today sync did not complete"),
     ),
