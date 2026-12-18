@@ -519,7 +519,11 @@ const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const scope = yield* Effect.scope;
 
-  const { exists, realPath, classify, ownsHistory } = yield* folderProbes;
+  const probes = yield* folderProbes;
+  const { exists, realPath, classify } = probes;
+  // The Git-history probe reads `.gitmodules` through the FileSystem service.
+  const ownsHistory = (folder: string) =>
+    probes.ownsHistory(folder).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
   const discovery = yield* Cache.makeWith(
     (root: string) =>
       Effect.gen(function* () {

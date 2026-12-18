@@ -164,7 +164,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     return (yield* fs.exists(path.join(profile, legacy))) ? legacy : undefined;
   });
   // A keyring sign-in is read from the real home even when a stale token file remains.
-  const currentToken = useKeyring ? Effect.succeed(undefined) : activeToken;
+  const currentToken = useKeyring ? Effect.undefined : activeToken;
   const tokenIdentity = Effect.fn("AntigravityUsage.tokenIdentity")(function* (file: string) {
     const text = yield* fs.readFileString(file);
     // The CLI can report an address absent from the file. Keep it only for these exact contents.

@@ -309,7 +309,7 @@ it.effect("resends late editors without rolling back updates already sent", () =
       { resolveTargets: () => Effect.succeed([]) },
       { resolve: () => Effect.succeed([]) },
       Effect.succeed("Test"),
-      Effect.succeed(Option.none()),
+      Effect.succeedNone,
     ).pipe(
       Stream.tap((event) =>
         event.type === "settingsUpdated" ? Deferred.succeed(settingsSent, undefined) : Effect.void,
@@ -343,7 +343,7 @@ it.effect("resends a reveal kind and remote targets that outlast the snapshot ti
       { resolveTargets: () => Deferred.await(finishDiscovery) },
       { resolve: () => Effect.succeed([]) },
       Effect.succeed("Test"),
-      Effect.succeed(Option.none()),
+      Effect.succeedNone,
     ).pipe(Stream.runCollect, Effect.forkScoped({ startImmediately: true }));
     yield* TestClock.adjust("6 seconds");
     yield* Deferred.succeed(finishDiscovery, targets);

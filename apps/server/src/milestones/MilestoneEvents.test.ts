@@ -204,7 +204,7 @@ const serve = Effect.gen(function* () {
               }),
             resolve: (presented) =>
               Effect.succeed(presented === threadToken ? threadScope : undefined),
-            verifyOtisCaller: () => Effect.succeed(undefined),
+            verifyOtisCaller: () => Effect.undefined,
             touch: () => Effect.void,
             revokeOtisCaller: () => Effect.void,
             revokeProviderSession: () => Effect.void,
