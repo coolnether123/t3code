@@ -7,7 +7,6 @@ import {
   type EnvironmentId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { Body } from "./Body";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -19,6 +18,7 @@ import {
   type TodayAction,
   type TodayMode,
 } from "@t3tools/client-runtime/state/today";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 
@@ -63,13 +63,27 @@ export function TodayDialog({
   const [mode, setMode] = useState<TodayMode>("Personal");
   const [byDate, setByDate] = useState(true);
   const [more, setMore] = useState(false);
-  const phone = useMediaQuery("max-sm");
+  const locale = useFormattingLocale();
   const [opened, setOpened] = useState(false);
   const [lastAnswer, setLastAnswer] = useState<string>();
   const [sorting, setSorting] = useState(false);
   const [rows, setRows] = useState<readonly TodayCard[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [body, setBody] = useState<{ from: EnvironmentId; snapshot: BodySnapshot }>();
+  const [logging, setLogging] = useState(false);
+  const [unlogged, setUnlogged] = useState(false);
+  async function log(request: BodyRequest) {
+    if (!environmentId || logging) return;
+    setLogging(true);
+    const snapshot = await read(environmentId, { mode: "Personal", body: request }).then(
+      (response) => response?.body,
+      () => undefined,
+    );
+    if (snapshot) setBody({ from: environmentId, snapshot });
+    setUnlogged(!snapshot);
+    setLogging(false);
+  }
   async function load(next: TodayMode, action?: TodayAction, row?: TodayCard, group?: TodayCard[]) {
     if (!environmentId || busy) return;
     if (next !== mode) {
@@ -135,7 +149,17 @@ export function TodayDialog({
       groups.set(key, items);
     }
   const button =
-    "min-h-11 rounded-xl border px-3 py-2 text-base hover:bg-muted disabled:opacity-50";
+    "min-h-11 rounded-xl border px-3 py-2 text-base transition-[scale] duration-150 hover:bg-muted active:scale-95 disabled:opacity-50";
+  // Mail and tickets report plain ISO dates; show them the way a person reads a date.
+  const dated = (text: string) =>
+    /^\d{4}-\d\d-\d\d$/.test(text)
+      ? new Intl.DateTimeFormat(locale, {
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+          timeZone: "UTC",
+        }).format(Date.parse(text))
+      : text;
   const renderCard = (r: TodayCard) => {
     const act = (a: TodayAction, label: string, primary = false) => (
       <button
@@ -160,10 +184,16 @@ export function TodayDialog({
               ),
             ) ?? r.next);
     return (
-      <article key={r.id} className="mb-3 rounded-2xl border bg-card p-4 wrap-anywhere">
-        <h3 className="text-xl font-semibold">{r.title}</h3>
+      <article
+        key={r.id}
+        className="mb-3 rounded-2xl border bg-card p-4 wrap-anywhere motion-safe:animate-step-in"
+      >
+        <p className="mb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+          {r.band ?? r.section}
+        </p>
+        <h3 className="text-xl leading-tight font-semibold">{r.title}</h3>
         <p className="mt-2 text-lg leading-snug">{sorting && r.proof ? r.proof : step}</p>
-        {r.latest && <p className="mt-1 text-base text-muted-foreground">{r.latest}</p>}
+        {r.latest && <p className="mt-1 text-base text-muted-foreground">{dated(r.latest)}</p>}
         <div className="mt-3 flex flex-wrap gap-2">
           {sorting ? (
             act("reopen", "Reopen")
@@ -212,6 +242,7 @@ export function TodayDialog({
           dialog.current?.showModal();
           dialog.current?.scrollTo(0, 0);
           void load(mode);
+          void log({ kind: "read" });
         }}
       >
         {gt`Today`}
@@ -219,7 +250,7 @@ export function TodayDialog({
       <dialog
         ref={dialog}
         onClose={() => setOpened(false)}
-        className="m-auto h-[92dvh] w-[min(46rem,96vw)] overflow-y-auto rounded-3xl bg-background p-4 text-foreground backdrop:bg-black/50"
+        className="m-auto h-[92dvh] w-[min(46rem,96vw)] max-w-none overflow-y-auto rounded-3xl bg-background p-4 text-foreground backdrop:bg-black/50"
       >
         <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-background pb-3">
           <h1 className="mr-auto text-xl font-bold">{gt`Today`}</h1>
@@ -231,17 +262,19 @@ export function TodayDialog({
           </button>
         </div>
         <nav className="mb-3 flex flex-wrap items-center gap-1">
-          {(["Personal", "Work"] as const).map((m) => (
-            <button
-              className="min-h-11 rounded-xl px-3 font-medium aria-pressed:bg-muted"
-              aria-pressed={mode === m}
-              disabled={busy}
-              key={m}
-              onClick={() => void load(m)}
-            >
-              {m}
-            </button>
-          ))}
+          <div className="flex rounded-xl bg-muted/60 p-1">
+            {(["Personal", "Work"] as const).map((m) => (
+              <button
+                className="min-h-10 rounded-lg px-4 font-medium text-muted-foreground transition-colors aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
+                aria-pressed={mode === m}
+                disabled={busy}
+                key={m}
+                onClick={() => void load(m)}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
           <button
             className="ml-auto min-h-11 px-1 underline underline-offset-4"
             aria-pressed={sorting}
@@ -273,10 +306,12 @@ export function TodayDialog({
           </div>
         )}
         {first.map(renderCard)}
-        {opened && phone && environmentId && mode === "Personal" && !sorting && (
+        {opened && environmentId && mode === "Personal" && !sorting && (
           <Body
-            key={environmentId}
-            read={async (body) => (await read(environmentId, { mode: "Personal", body }))?.body}
+            snapshot={body?.from === environmentId ? body.snapshot : undefined}
+            busy={logging}
+            failed={unlogged}
+            send={log}
           />
         )}
         <p className="my-3 text-base text-muted-foreground">{gt`Mail is partial. Texts need pairing on the PC.`}</p>

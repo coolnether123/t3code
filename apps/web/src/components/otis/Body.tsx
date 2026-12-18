@@ -1,366 +1,891 @@
 import { useGT } from "gt-react";
-import { useState } from "react";
+import {
+  ActivityIcon,
+  BeefIcon,
+  CalendarDaysIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  DumbbellIcon,
+  FlameIcon,
+  FootprintsIcon,
+  LockIcon,
+  MoonIcon,
+  PersonStandingIcon,
+  TrendingDownIcon,
+  TrendingUpIcon,
+  type LucideIcon,
+} from "lucide-react";
+import { useState, type PointerEvent, type ReactNode } from "react";
 import type { BodyRequest, BodySnapshot } from "@t3tools/contracts";
 import {
   average,
   bodyDays,
   bodyWeeks,
+  change,
+  clockMinutes,
   clockSpread,
   clockTime,
   streak,
+  tracked,
+  usual,
   values,
   type BodyDay,
   type Metric,
 } from "@t3tools/client-runtime/state/today";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
+import { cn } from "../../lib/utils";
 
 type Field = Extract<BodyRequest, { kind: "save" }>["field"];
-const control =
-  "min-h-11 min-w-11 rounded-xl border px-3 py-2 text-base font-medium hover:bg-muted aria-pressed:bg-primary aria-pressed:text-primary-foreground disabled:opacity-60";
+type Mark = { bottom: number; height: number };
+const card = "min-w-0 rounded-2xl border bg-card p-4 text-base leading-relaxed";
+// Phones read one ordered list; wider screens split it into two independent columns.
+const column = "contents sm:grid sm:min-w-0 sm:content-start sm:gap-3";
+const chip =
+  "flex min-h-12 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border px-2 text-base font-medium tabular-nums transition-[scale,background-color,border-color] duration-150 hover:bg-muted active:scale-95 aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground disabled:opacity-60";
+const presets = [0, 5, 10, 15, 20, 30];
+const milestones = [28, 90, 365];
+const weekdays = [1, 2, 3, 4, 5, 6, 7];
+const slots = Array.from({ length: 28 }, (_, slot) => slot);
 
-function Trend({ days, field, label }: { days: BodyDay[]; field: Metric; label: string }) {
+function useFormat() {
   const gt = useGT();
-  const { current, last } = bodyWeeks(days);
-  const recent = days.slice(-28);
-  const numbers = values(recent, field);
-  const peak = Math.max(field === "back" ? 5 : 1, ...numbers);
-  const count = streak(days, field);
-  const format = (period: BodyDay[]) => {
-    const n = values(period, field).length;
-    if (!n) return "–";
-    const mean = average(period, field);
-    return gt`${mean} avg · ${n} days logged`;
+  const locale = useFormattingLocale();
+  const date = (iso: string, weekday = true) =>
+    new Intl.DateTimeFormat(locale, {
+      ...(weekday ? { weekday: "short" as const } : {}),
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    }).format(Date.parse(iso));
+  return {
+    date,
+    count: (value: number) => Math.round(value).toLocaleString(locale),
+    span: (minutes: number) =>
+      minutes < 60
+        ? gt`${{ minutes }} min`
+        : gt`${{ hours: Math.floor(minutes / 60) }}h ${{ minutes: minutes % 60 }}m`,
+    // 2024-01-01 was a Monday.
+    letters: weekdays.map((date) => ({
+      date,
+      letter: new Intl.DateTimeFormat(locale, { weekday: "narrow", timeZone: "UTC" }).format(
+        Date.UTC(2024, 0, date),
+      ),
+    })),
   };
+}
+
+function Ring({ r, value, className }: { r: number; value: number; className: string }) {
   return (
-    <div className="my-3 text-base">
-      <p className="font-semibold">{label}</p>
-      <p>
-        {gt`This week`} · {format(current)}
-      </p>
-      <p>
-        {gt`Last week`} · {format(last)}
-      </p>
-      <p>
-        {gt`Logging streak`} · {count}
-      </p>
-      <div
-        role="img"
-        aria-label={gt`Last 28 days, oldest first. A gap means no entry.`}
-        className="my-2 flex h-14 items-end gap-1 border-b"
-      >
-        {recent.map((d) => (
-          <span
-            key={d.day}
-            className="flex-1 rounded-t-sm bg-primary"
-            style={{
-              height: d[field] === undefined ? 0 : Math.max(4, (d[field] / peak) * 100) + "%",
-            }}
-          />
-        ))}
-      </div>
-      <p className="text-muted-foreground">{gt`28 days · gaps mean no entry`}</p>
-      {numbers.length > 0 && (
-        <details>
-          <summary className="cursor-pointer py-3">{gt`Daily values`}</summary>
-          {recent
-            .toReversed()
-            .filter((d) => d[field] !== undefined)
-            .map((d) => (
-              <div className="flex justify-between tabular-nums" key={d.day}>
-                <span>{d.day}</span>
-                <span>{d[field]}</span>
-              </div>
-            ))}
-        </details>
+    <>
+      <circle cx="60" cy="60" r={r} fill="none" strokeWidth="8" className="stroke-foreground/10" />
+      {value > 0 && (
+        <circle
+          cx="60"
+          cy="60"
+          r={r}
+          fill="none"
+          strokeWidth="8"
+          strokeLinecap="round"
+          pathLength={100}
+          strokeDasharray="100"
+          strokeDashoffset={100 - Math.min(100, value)}
+          className={cn(
+            "transition-[stroke-dashoffset] duration-500 motion-safe:animate-ring-draw",
+            className,
+          )}
+        />
       )}
+    </>
+  );
+}
+
+function Delta({ value }: { value: number | undefined }) {
+  if (value === undefined) return null;
+  const Icon = value < 0 ? TrendingDownIcon : TrendingUpIcon;
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-sm font-medium tabular-nums",
+        value < 0 ? "bg-foreground/10 text-muted-foreground" : "bg-success/15 text-foreground",
+      )}
+    >
+      <Icon aria-hidden className="size-4" />
+      {Math.abs(value)}%
+    </span>
+  );
+}
+
+function Stat({
+  label,
+  value,
+  children,
+}: {
+  label: string;
+  value: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="min-w-0 rounded-xl bg-foreground/[0.05] px-3 py-2">
+      <p className="truncate text-xs text-muted-foreground">{label}</p>
+      <p className="text-xl font-semibold tabular-nums">{value}</p>
+      {children}
     </div>
   );
 }
 
-function Sunday({ days }: { days: BodyDay[] }) {
+/** One column per day. Drag, hover or use the arrow keys to read any day's exact value. */
+function Chart({
+  days,
+  week,
+  label,
+  mark,
+  describe,
+  guides = [],
+  floating = false,
+}: {
+  days: readonly BodyDay[];
+  /** Days in the current week; they are drawn at full strength. */
+  week: number;
+  label: string;
+  mark: (day: BodyDay) => Mark | undefined;
+  describe: (day: BodyDay) => string | undefined;
+  guides?: readonly { at: number; label: string }[];
+  floating?: boolean;
+}) {
   const gt = useGT();
-  const { sunday, week, previous } = bodyWeeks(days);
+  const format = useFormat();
+  const [picked, setPicked] = useState<number>();
+  const last = days.length - 1;
+  const index = Math.min(picked ?? last, last);
+  const chosen = days[index]!;
+  const pick = (event: PointerEvent<HTMLDivElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    const at = Math.floor(((event.clientX - box.left) / box.width) * days.length);
+    setPicked(Math.max(0, Math.min(last, at)));
+  };
+  const when = index === last ? gt`Today` : format.date(chosen.day);
+  const reading = describe(chosen) ?? gt`no entry`;
+  return (
+    <figure className="mt-4">
+      <figcaption className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm">
+        <span className="font-medium">{label}</span>
+        <span className="text-muted-foreground tabular-nums">
+          {when} · <b className="text-foreground">{reading}</b>
+        </span>
+      </figcaption>
+      <div
+        role="img"
+        aria-label={gt`${{ label }}, last 28 days. ${{ when }}: ${{ reading }}`}
+        tabIndex={0}
+        className="relative mt-2 flex h-24 touch-pan-y items-stretch rounded-lg outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        onPointerDown={pick}
+        onPointerMove={pick}
+        onPointerLeave={(event) => event.pointerType === "mouse" && setPicked(undefined)}
+        onKeyDown={(event) => {
+          const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+          if (step) setPicked(Math.max(0, Math.min(last, index + step)));
+        }}
+      >
+        {days.map((day, i) => {
+          const m = mark(day);
+          return (
+            <span
+              key={day.day}
+              className={cn(
+                "relative flex-1 rounded-sm",
+                i > 0 && new Date(day.day).getUTCDay() === 1 && "ml-1.5",
+                i === index && "bg-foreground/10",
+              )}
+            >
+              {m ? (
+                <span
+                  className={cn(
+                    "absolute inset-x-px origin-bottom motion-safe:animate-bar-rise",
+                    floating ? "rounded-sm" : "rounded-t-sm",
+                    i > last - week ? "bg-primary" : "bg-primary/45",
+                  )}
+                  style={{
+                    bottom: m.bottom + "%",
+                    height: `max(3px, ${m.height}%)`,
+                    animationDelay: i * 12 + "ms",
+                  }}
+                />
+              ) : (
+                <span className="absolute inset-x-0 bottom-0 mx-auto size-1 rounded-full bg-muted-foreground/40" />
+              )}
+            </span>
+          );
+        })}
+        {guides.map((guide) => (
+          <span
+            key={guide.label}
+            className="pointer-events-none absolute inset-x-0 border-t border-dashed border-muted-foreground/50"
+            style={{ bottom: guide.at + "%" }}
+          >
+            <span className="absolute right-0 bottom-px rounded bg-card/85 px-1 text-2xs text-muted-foreground">
+              {guide.label}
+            </span>
+          </span>
+        ))}
+      </div>
+      <div className="mt-1 flex justify-between text-2xs text-muted-foreground">
+        <span>{format.date(days[0]!.day, false)}</span>
+        <span>{gt`Today`}</span>
+      </div>
+    </figure>
+  );
+}
+
+/** Four Monday-to-Sunday weeks of a yes/no habit, newest week last, today ringed. */
+function Calendar({
+  days,
+  field,
+  label,
+  legend,
+}: {
+  days: readonly BodyDay[];
+  field: Metric;
+  label: string;
+  legend: string;
+}) {
+  const format = useFormat();
+  const monday = days.length - bodyWeeks(days).current.length;
+  return (
+    <figure className="mt-4">
+      <div role="img" aria-label={label} className="grid grid-cols-7 justify-items-center gap-1.5">
+        {format.letters.map(({ date, letter }) => (
+          <span key={date} className="text-2xs text-muted-foreground">
+            {letter}
+          </span>
+        ))}
+        {slots.map((slot) => {
+          const day = days[monday - 21 + slot];
+          const value = day?.[field];
+          return (
+            <span
+              key={slot}
+              className={cn(
+                "grid size-8 place-items-center rounded-full",
+                !day && "invisible",
+                value === 1 && "bg-primary text-primary-foreground",
+                value === 0 && "border-2 border-muted-foreground/70",
+                day && value === undefined && "bg-foreground/[0.07]",
+                day === days.at(-1) && "ring-2 ring-ring ring-offset-2 ring-offset-card",
+              )}
+            >
+              {value === 1 && <CheckIcon aria-hidden className="size-4" />}
+            </span>
+          );
+        })}
+      </div>
+      <figcaption className="mt-2 text-xs text-muted-foreground">{legend}</figcaption>
+    </figure>
+  );
+}
+
+/** How far the log has come toward 4 weeks, 3 months and 1 year, and what each one shows. */
+function Journey({ day, start, gains }: { day: number; start: string; gains: readonly string[] }) {
+  const gt = useGT();
+  const labels = [gt`4 weeks`, gt`3 months`, gt`1 year`];
+  const reached = milestones.findLastIndex((stop) => day >= stop);
+  const from = milestones[reached] ?? 0;
+  const to = milestones[reached + 1];
+  const progress = to === undefined ? 100 : ((reached + 1 + (day - from) / (to - from)) / 3) * 100;
+  return (
+    <details className="group mt-4 border-t pt-3">
+      <summary className="cursor-pointer list-none">
+        <span className="flex items-center justify-between gap-2 text-sm font-medium">
+          {day > 0 ? gt`Day ${{ day }}` : start}
+          <span className="flex items-center gap-1 text-muted-foreground">
+            {gt`What it builds`}
+            <ChevronDownIcon
+              aria-hidden
+              className="size-4 transition-transform group-open:rotate-180"
+            />
+          </span>
+        </span>
+        <span className="relative mt-3 mr-1.5 block h-1.5 rounded-full bg-foreground/10">
+          <span
+            className="absolute inset-y-0 left-0 rounded-full bg-primary"
+            style={{ width: progress + "%" }}
+          />
+          {milestones.map((stop, i) => (
+            <span
+              key={stop}
+              className={cn(
+                "absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-card",
+                day >= stop ? "bg-primary" : "bg-muted-foreground",
+              )}
+              style={{ left: ((i + 1) / 3) * 100 + "%" }}
+            />
+          ))}
+        </span>
+        <span className="mt-2 grid grid-cols-3 text-right text-2xs text-muted-foreground">
+          {labels.map((text) => (
+            <span key={text}>{text}</span>
+          ))}
+        </span>
+      </summary>
+      <ol className="mt-3 space-y-1">
+        {gains.map((gain, i) => (
+          <li key={gain}>
+            <b>{labels[i]}</b> · {gain}
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
+function Habit({
+  icon: Icon,
+  title,
+  why,
+  days = 0,
+  locked = false,
+  className,
+  children,
+}: {
+  className: string;
+  icon: LucideIcon;
+  title: string;
+  why: string;
+  /** Current logging streak in days. */
+  days?: number;
+  locked?: boolean;
+  children: ReactNode;
+}) {
+  const gt = useGT();
+  return (
+    <article className={cn(card, className, locked && "border-dashed bg-transparent")}>
+      <header className="flex items-center gap-3">
+        <span
+          className={cn(
+            "grid size-10 shrink-0 place-items-center rounded-xl",
+            locked ? "bg-foreground/10 text-muted-foreground" : "bg-primary/15 text-primary",
+          )}
+        >
+          <Icon aria-hidden className="size-5" />
+        </span>
+        <h3 className="min-w-0 flex-1 text-lg leading-tight font-semibold">{title}</h3>
+        {locked && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-foreground/10 px-2 py-0.5 text-sm font-medium">
+            <LockIcon aria-hidden className="size-3.5" />
+            {gt`Locked`}
+          </span>
+        )}
+        {days > 1 && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-foreground/10 px-2 py-0.5 text-sm font-medium">
+            <FlameIcon aria-hidden className="size-4 text-warning" />
+            {gt`${{ days }} days`}
+          </span>
+        )}
+      </header>
+      <p className="mt-2 text-muted-foreground">{why}</p>
+      {children}
+    </article>
+  );
+}
+
+function Review({ days, className }: { days: readonly BodyDay[]; className: string }) {
+  const gt = useGT();
+  const format = useFormat();
+  const { week, previous } = bodyWeeks(days);
+  const first = week[0];
+  const last = week.at(-1);
+  if (!first || !last) return null;
   const steps = average(week, "steps");
-  const before = average(previous, "steps");
-  const records = values(week, "steps").length;
-  const prior = values(previous, "steps").length;
   const windows = values(week, "window").length;
   const checks = values(week, "protein").length;
   return (
-    <details className="mb-3 rounded-xl bg-muted p-3 text-base">
-      <summary className="cursor-pointer py-2 font-semibold">
-        {gt`Sunday summary`} · {sunday}
+    <details className={cn(card, className, "group")}>
+      <summary className="flex cursor-pointer list-none items-center gap-3">
+        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/15 text-primary">
+          <CalendarDaysIcon aria-hidden className="size-5" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-lg leading-tight font-semibold">{gt`Last week`}</span>
+          <span className="block text-sm text-muted-foreground">
+            {format.date(first.day, false)} – {format.date(last.day, false)}
+          </span>
+        </span>
+        <Delta value={change(steps, average(previous, "steps"))} />
+        <ChevronDownIcon
+          aria-hidden
+          className="size-5 text-muted-foreground transition-transform group-open:rotate-180"
+        />
       </summary>
-      <p>
-        {gt`Week ending`} {week.at(-1)?.day}
-      </p>
-      <p>
-        {steps === undefined
-          ? gt`No step reports this week.`
-          : gt`Daily steps averaged ${steps} over ${records} days.`}{" "}
-        {before !== undefined && gt`The week before averaged ${before} over ${prior} days.`}
-      </p>
-      <p>{gt`${windows} sleep windows and ${checks} protein check-ins.`}</p>
-      <p className="mt-2">
+      <div className="mt-3 grid grid-cols-3 gap-2">
+        <Stat label={gt`Steps a day`} value={steps === undefined ? "–" : format.count(steps)} />
+        <Stat label={gt`Sleep windows`} value={windows} />
+        <Stat label={gt`Protein logs`} value={checks} />
+      </div>
+      <p className="mt-3">
+        <b>{gt`Next step`}</b> ·{" "}
         {windows === 0
-          ? gt`Next time, tap Bedtime when you turn in.`
-          : gt`Next time, record whether you had protein today.`}
+          ? gt`Tap Bedtime when you turn in tonight.`
+          : checks < 7
+            ? gt`Answer the protein question every day this week.`
+            : gt`Keep your check-ins going.`}
       </p>
     </details>
   );
 }
 
 export function Body({
-  read,
+  snapshot,
+  busy,
+  failed,
+  send,
 }: {
-  read: (request: BodyRequest) => Promise<BodySnapshot | undefined>;
+  snapshot: BodySnapshot | undefined;
+  busy: boolean;
+  failed: boolean;
+  send: (request: BodyRequest) => unknown;
 }) {
   const gt = useGT();
+  const format = useFormat();
   const [open, setOpen] = useState(false);
-  const [snapshot, setSnapshot] = useState<BodySnapshot>();
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
   const [minutes, setMinutes] = useState("");
-  async function load(request: BodyRequest) {
-    if (busy) return;
-    setBusy(true);
-    setFailed(false);
-    try {
-      const result = await read(request);
-      if (result) setSnapshot(result);
-      else setFailed(true);
-    } catch {
-      setFailed(true);
-    } finally {
-      setBusy(false);
-    }
-  }
   const days = snapshot ? bodyDays(snapshot) : [];
   const now = days.at(-1);
+  const retry = failed && (
+    <p
+      role="alert"
+      className="flex items-center justify-between gap-3 rounded-2xl border bg-warning-surface p-3 text-base"
+    >
+      {gt`Couldn’t confirm your log.`}
+      <button
+        type="button"
+        className={cn(chip, "flex-none px-4")}
+        disabled={busy}
+        onClick={() => send({ kind: "read" })}
+      >{gt`Refresh log`}</button>
+    </p>
+  );
+  if (!now)
+    return (
+      <section aria-label={gt`Body`} className="mb-3 grid gap-3">
+        {retry || (
+          <p role="status" className={cn(card, "flex items-center gap-4 text-muted-foreground")}>
+            <svg viewBox="0 0 120 120" aria-hidden className="size-16 shrink-0">
+              <Ring r={52} value={0} className="" />
+              <Ring r={40} value={0} className="" />
+            </svg>
+            {gt`Checking your log…`}
+          </p>
+        )}
+      </section>
+    );
+
+  const recent = days.slice(-28);
+  const { current, last } = bodyWeeks(days);
   const save = (field: Field, value: number | null) =>
-    now && void load({ kind: "save", day: now.day, field, value });
-  const button = (field: Field, value: number, label: string) => {
+    send({ kind: "save", day: now.day, field, value });
+  const toggle = (field: Field, value: number, label: string, check = true) => {
+    const time = now[field];
     const isTime = field === "bed" || field === "wake";
-    const selected = isTime ? now?.[field] !== undefined : now?.[field] === value;
-    const time = now?.[field];
+    const selected = isTime ? time !== undefined : time === value;
     return (
       <button
         key={field + value}
-        className={control}
-        disabled={busy || failed}
+        type="button"
+        className={chip}
+        disabled={failed}
         aria-pressed={selected}
         onClick={() => save(field, selected ? null : value)}
       >
+        {selected && check && (
+          <CheckIcon aria-hidden className="size-4 motion-safe:animate-step-in" />
+        )}
         {label}
         {selected && isTime && time !== undefined ? " · " + clockTime(time) : ""}
       </button>
     );
   };
-  const info = (gains: readonly string[], fields: readonly [Metric, string][]) => (
-    <details className="mt-2">
-      <summary className="cursor-pointer py-3 font-medium text-primary">{gt`Progress and what you can learn`}</summary>
-      {fields.map(([field, label]) => (
-        <Trend key={field} days={days} field={field} label={label} />
-      ))}
-      <p>
-        <b>{gt`4 weeks`}</b> · {gains[0]}
+  const row = (Icon: LucideIcon, label: string, hint: string | undefined, children: ReactNode) => (
+    <div className="mt-4">
+      <p className="mb-2 flex items-center gap-2 text-sm font-medium">
+        <Icon aria-hidden className="size-4 text-muted-foreground" />
+        {label}
+        {hint && <span className="ml-auto font-normal text-muted-foreground">{hint}</span>}
       </p>
-      <p>
-        <b>{gt`3 months`}</b> · {gains[1]}
-      </p>
-      <p>
-        <b>{gt`1 year`}</b> · {gains[2]}
-      </p>
-    </details>
+      <div className="flex gap-2">{children}</div>
+    </div>
   );
-  const card = "mb-3 rounded-2xl border p-4 text-base leading-relaxed";
-  const heading = "mb-1 text-lg font-semibold";
-  const row = "mt-3 flex flex-wrap gap-2";
-  const latest = days.findLast((d) => d.window !== undefined);
-  const { current, last } = now ? bodyWeeks(days) : { current: [], last: [] };
-  const spread = (week: BodyDay[]) =>
-    [clockSpread(week, "start") ?? "–", clockSpread(week, "wake") ?? "–"].join(" / ");
+  const bars = (
+    field: Metric,
+    label: string,
+    text: (value: number) => string,
+    top = 1,
+    guides: readonly { at: number; label: string }[] = [],
+  ) => {
+    const peak = Math.max(top, ...values(recent, field));
+    return (
+      <Chart
+        days={recent}
+        week={current.length}
+        label={label}
+        guides={guides.map((guide) => ({ ...guide, at: (guide.at / peak) * 100 }))}
+        mark={(day) => {
+          const value = day[field];
+          return value === undefined ? undefined : { bottom: 0, height: (value / peak) * 100 };
+        }}
+        describe={(day) => {
+          const value = day[field];
+          return value === undefined ? undefined : text(value);
+        }}
+      />
+    );
+  };
+  const yes = (period: readonly BodyDay[], field: Metric) =>
+    values(period, field).filter((value) => value === 1).length;
+  const answered = (period: readonly BodyDay[]) => {
+    const logged = values(period, "protein").length;
+    return logged ? gt`${{ yes: yes(period, "protein") }} of ${{ logged }}` : "–";
+  };
+  const mean = (period: readonly BodyDay[], field: Metric) => {
+    const value = average(period, field);
+    return value === undefined ? "–" : format.count(value);
+  };
+  const spread = (period: readonly BodyDay[], field: "start" | "wake") => {
+    const value = clockSpread(period, field);
+    return value === undefined ? "–" : format.span(value);
+  };
+
+  const steps = now.steps ?? 0;
+  const goal = usual(days, "steps");
+  const share = goal ? Math.round((steps / goal) * 100) : undefined;
+  const done = [now.bed ?? now.wake, now.protein, now.mobility, now.walk].filter(
+    (value) => value !== undefined,
+  ).length;
+  const run = streak(days, "steps");
+  const latest = days.findLast((day) => day.window !== undefined);
+  const turnedIn = days.findLast((day) => day.bed !== undefined)?.bed;
+  const awaitingWake = turnedIn !== undefined && turnedIn > (latest?.wake ?? 0);
+  const custom = now.walk !== undefined && !presets.includes(now.walk);
+
   return (
-    <section aria-label={gt`Body`} className="mb-3 sm:hidden">
+    <section aria-label={gt`Body`} className="mb-3 grid gap-3">
       <button
         type="button"
-        className={control + " w-full text-left"}
+        className={cn(
+          card,
+          "flex w-full items-center gap-4 text-left transition-[scale] duration-150 active:scale-[0.99]",
+        )}
         aria-expanded={open}
-        disabled={busy}
-        onClick={() => {
-          setOpen(!open);
-          if (!open) void load({ kind: "read" });
-        }}
+        onClick={() => setOpen(!open)}
       >
-        {open ? gt`Close Body` : gt`Body · daily check-in`}
+        <span className="relative grid size-32 shrink-0 place-items-center">
+          <svg viewBox="0 0 120 120" aria-hidden className="absolute inset-0 -rotate-90">
+            <Ring r={52} value={share ?? 0} className="stroke-primary" />
+            <Ring r={40} value={done * 25} className="stroke-success" />
+          </svg>
+          <span className="text-center leading-none">
+            <span className="block text-xl font-bold tabular-nums">{format.count(steps)}</span>
+            <span className="text-2xs text-muted-foreground">{gt`steps`}</span>
+          </span>
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center justify-between gap-2">
+            <span className="text-xl font-semibold">{gt`Body`}</span>
+            <ChevronDownIcon
+              aria-hidden
+              className={cn(
+                "size-5 text-muted-foreground transition-transform",
+                open && "rotate-180",
+              )}
+            />
+          </span>
+          <span className="block text-sm text-muted-foreground">{format.date(now.day)}</span>
+          <span className="mt-2 flex items-center gap-2">
+            <span className="size-2.5 shrink-0 rounded-full bg-primary" />
+            {now.steps === undefined
+              ? gt`Waiting for today’s steps`
+              : share === undefined
+                ? gt`Learning your usual day`
+                : gt`${{ share }}% of your usual`}
+          </span>
+          <span className="flex items-center gap-2">
+            <span className="size-2.5 shrink-0 rounded-full bg-success" />
+            {gt`${{ done }} of 4 check-ins`}
+          </span>
+          {run > 1 && (
+            <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-foreground/10 px-2 py-0.5 text-sm font-medium">
+              <FlameIcon aria-hidden className="size-4 text-warning" />
+              {gt`${{ run }}-day streak`}
+            </span>
+          )}
+        </span>
       </button>
+      {retry}
       {open && (
-        <div className="mt-4">
-          {busy && <p role="status">{gt`Checking your log…`}</p>}
-          {failed && (
-            <p role="alert">
-              {gt`Couldn’t confirm your log.`}{" "}
-              <button
-                className={control}
-                disabled={busy}
-                onClick={() => void load({ kind: "read" })}
-              >{gt`Refresh log`}</button>
-            </p>
-          )}
-          {now && (
-            <>
-              <h2 className={heading}>
-                {gt`Body`} · {now.day}
-              </h2>
-              <p className="mb-3">{gt`Log what happened. Tap a selected answer again to clear it.`}</p>
-              <Sunday days={days} />
-              <div className={card}>
-                <h3 className={heading}>{gt`Sleep window`}</h3>
-                <p>{gt`See how much your bedtime and wake time vary.`}</p>
-                <p className="mt-2 font-medium">
-                  {now.sleep === undefined
-                    ? gt`No sleep total from your phone today.`
-                    : gt`Phone · ${now.sleep} min in the last 24 hours`}
-                </p>
-                {latest?.window !== undefined &&
-                  latest.start !== undefined &&
-                  latest.wake !== undefined && (
-                    <p>
-                      {gt`Last logged window`} · {latest.day} · {clockTime(latest.start)} –{" "}
-                      {clockTime(latest.wake)} · {latest.window} min
-                    </p>
-                  )}
-                <div className={row}>
-                  {button("bed", 1, gt`Bedtime`)}
-                  {button("wake", 1, gt`Woke up`)}
-                </div>
-                <p className="mt-2 text-muted-foreground">{gt`These buttons record the time now. Time in bed can include time awake.`}</p>
-                <p>{gt`Bed / wake range in minutes`}</p>
-                <p>
-                  {gt`This week`} · {spread(current)}
-                </p>
-                <p>
-                  {gt`Last week`} · {spread(last)}
-                </p>
-                {info(
-                  [
-                    gt`See your usual hours.`,
-                    gt`Compare your monthly ranges.`,
-                    gt`See how your timing changes with the seasons.`,
-                  ],
-                  [
-                    ["window", gt`Logged window · minutes`],
-                    ["sleep", gt`Phone sleep · minutes in the previous 24 hours`],
-                  ],
-                )}
-              </div>
-              <div className={card}>
-                <h3 className={heading}>{gt`Daily walk`}</h3>
-                <p>{gt`Compare your walking time with steps recorded by your phone.`}</p>
-                <p className="mt-2 text-xl font-semibold">
-                  {now.steps === undefined ? gt`No step count yet.` : gt`${now.steps} steps today`}
-                </p>
-                <p>
-                  {gt`Walking minutes today`} · {now.walk ?? "–"}
-                </p>
-                <div className={row}>{[0, 5, 10, 15].map((n) => button("walk", n, String(n)))}</div>
-                <form
-                  className={row}
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (minutes !== "") {
-                      save("walk", Number(minutes));
-                      setMinutes("");
+        <div className="grid items-start gap-3 motion-safe:animate-step-in sm:grid-cols-2">
+          <div className={column}>
+            <div className={cn(card, "order-1")} aria-busy={busy}>
+              <header className="flex items-baseline justify-between gap-2">
+                <h3 className="text-lg font-semibold">{gt`Check in`}</h3>
+                <span className="text-sm text-muted-foreground">{gt`Tap again to clear`}</span>
+              </header>
+              {row(
+                MoonIcon,
+                gt`Sleep`,
+                gt`Records the time now`,
+                <>
+                  {toggle("bed", 1, gt`Bedtime`)}
+                  {toggle("wake", 1, gt`Woke up`)}
+                </>,
+              )}
+              {row(
+                BeefIcon,
+                gt`Protein today`,
+                undefined,
+                <>
+                  {toggle("protein", 1, gt`Yes`)}
+                  {toggle("protein", 0, gt`No`)}
+                </>,
+              )}
+              {row(
+                PersonStandingIcon,
+                gt`5-minute mobility`,
+                undefined,
+                toggle("mobility", 1, gt`Done today`),
+              )}
+              {row(
+                ActivityIcon,
+                gt`How your back feels`,
+                gt`1 worst · 5 best`,
+                [1, 2, 3, 4, 5].map((n) => toggle("back", n, String(n), false)),
+              )}
+              {row(
+                FootprintsIcon,
+                gt`Minutes walked`,
+                undefined,
+                presets.map((n) => toggle("walk", n, String(n), false)),
+              )}
+              <form
+                className="mt-2 flex gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (minutes !== "") {
+                    save("walk", Number(minutes));
+                    setMinutes("");
+                  }
+                }}
+              >
+                {custom && toggle("walk", now.walk ?? 0, format.span(now.walk ?? 0))}
+                <input
+                  className="min-h-12 w-0 flex-1 rounded-xl border bg-transparent px-3"
+                  aria-label={gt`Other minutes`}
+                  type="number"
+                  inputMode="numeric"
+                  min="0"
+                  max="1440"
+                  required
+                  placeholder={gt`Other`}
+                  value={minutes}
+                  onChange={(event) => setMinutes(event.target.value)}
+                />
+                <button
+                  className={cn(chip, "flex-none px-4")}
+                  disabled={failed || !minutes}
+                >{gt`Save`}</button>
+              </form>
+            </div>
+
+            <Habit
+              className="order-4"
+              icon={MoonIcon}
+              title={gt`Sleep window`}
+              why={gt`Steady hours are the aim here, not perfect sleep. See how regular your bedtime and wake time are.`}
+              days={streak(days, "window")}
+            >
+              {latest?.start !== undefined &&
+              latest.wake !== undefined &&
+              latest.window !== undefined ? (
+                <>
+                  <p className="mt-3 text-3xl font-semibold tabular-nums">
+                    {clockTime(latest.start)} – {clockTime(latest.wake)}
+                  </p>
+                  <p className="text-sm text-muted-foreground">
+                    {format.date(latest.day)} · {gt`${{ span: format.span(latest.window) }} in bed`}
+                  </p>
+                  <div className="mt-3 grid grid-cols-2 gap-2">
+                    <Stat label={gt`Bedtime range`} value={spread(current, "start")}>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {gt`Last week ${{ range: spread(last, "start") }}`}
+                      </p>
+                    </Stat>
+                    <Stat label={gt`Wake range`} value={spread(current, "wake")}>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {gt`Last week ${{ range: spread(last, "wake") }}`}
+                      </p>
+                    </Stat>
+                  </div>
+                  <Chart
+                    days={recent}
+                    week={current.length}
+                    label={gt`Time in bed`}
+                    floating
+                    guides={[
+                      { at: 200 / 3, label: "00:00" },
+                      { at: 100 / 3, label: "06:00" },
+                    ]}
+                    mark={(day) => {
+                      if (day.start === undefined || day.window === undefined) return undefined;
+                      // The plot runs from 18:00 at the top to 12:00 the next day at the bottom.
+                      const top = Math.min(((clockMinutes(day.start) + 360) % 1440) / 10.8, 97);
+                      const height = Math.min(day.window / 10.8, 100 - top);
+                      return { bottom: 100 - top - height, height };
+                    }}
+                    describe={(day) =>
+                      day.start === undefined || day.wake === undefined || day.window === undefined
+                        ? undefined
+                        : `${clockTime(day.start)} – ${clockTime(day.wake)} · ${format.span(day.window)}`
                     }
-                  }}
-                >
-                  <input
-                    className="min-h-11 w-28 rounded-xl border px-3"
-                    aria-label={gt`Other minutes`}
-                    type="number"
-                    inputMode="numeric"
-                    min="0"
-                    max="1440"
-                    required
-                    placeholder={gt`Other`}
-                    value={minutes}
-                    onChange={(e) => setMinutes(e.target.value)}
                   />
-                  <button
-                    className={control}
-                    disabled={busy || failed || !minutes}
-                  >{gt`Save`}</button>
-                  {now.walk !== undefined && (
-                    <button
-                      type="button"
-                      className={control}
-                      disabled={busy || failed}
-                      onClick={() => save("walk", null)}
-                    >{gt`Clear`}</button>
-                  )}
-                </form>
-                {info(
-                  [
-                    gt`Find your usual step count.`,
-                    gt`Compare busier and quieter weeks.`,
-                    gt`See seasonal changes in your walks.`,
-                  ],
-                  [
-                    ["steps", gt`Steps`],
-                    ["walk", gt`Minutes walked`],
-                  ],
-                )}
+                </>
+              ) : (
+                <p className="mt-3 rounded-xl border border-dashed p-3">
+                  {awaitingWake
+                    ? gt`Bedtime logged at ${{ time: clockTime(turnedIn) }}. Tap Woke up when you’re up and your first night appears here.`
+                    : gt`Tap Bedtime tonight and Woke up in the morning. Your first night appears here as a bar.`}
+                </p>
+              )}
+              {now.sleep !== undefined && (
+                <p className="mt-3 font-medium">
+                  {gt`Phone · ${{ span: format.span(now.sleep) }} in the last 24 hours`}
+                </p>
+              )}
+              {values(recent, "sleep").length > 0 && bars("sleep", gt`Phone sleep`, format.span)}
+              <p className="mt-3 text-sm text-muted-foreground">{gt`Time in bed can include time awake.`}</p>
+              <Journey
+                day={tracked(days, ["bed", "wake"])}
+                start={gt`Starts with your first entry`}
+                gains={[
+                  gt`See your usual hours.`,
+                  gt`Compare your monthly ranges.`,
+                  gt`See how your timing changes with the seasons.`,
+                ]}
+              />
+            </Habit>
+
+            <Habit
+              className="order-5"
+              icon={BeefIcon}
+              title={gt`Protein`}
+              why={gt`One tap a day shows how often your meals include protein.`}
+              days={streak(days, "protein")}
+            >
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <Stat label={gt`Yes this week`} value={answered(current)} />
+                <Stat label={gt`Yes last week`} value={answered(last)} />
               </div>
-              <div className={card}>
-                <h3 className={heading}>{gt`Protein`}</h3>
-                <p>{gt`Track how often your meals include protein.`}</p>
-                <p>{gt`Did you have any today?`}</p>
-                <div className={row}>
-                  {button("protein", 1, gt`Yes`)}
-                  {button("protein", 0, gt`No`)}
-                </div>
-                {info(
-                  [
-                    gt`Count the days you said yes.`,
-                    gt`Compare how often you logged each month.`,
-                    gt`See which months were consistent.`,
-                  ],
-                  [["protein", gt`Yes = 1 · No = 0`]],
-                )}
+              <Calendar
+                days={days}
+                field="protein"
+                label={gt`Protein, last 4 weeks`}
+                legend={gt`Filled: yes · Outlined: no · Gray: no entry · Ring: today`}
+              />
+              <Journey
+                day={tracked(days, ["protein"])}
+                start={gt`Starts with your first entry`}
+                gains={[
+                  gt`Count the days you said yes.`,
+                  gt`Compare how often you logged each month.`,
+                  gt`See which months were consistent.`,
+                ]}
+              />
+            </Habit>
+          </div>
+          <div className={column}>
+            <Review className="order-2" days={days} />
+
+            <Habit
+              className="order-3"
+              icon={FootprintsIcon}
+              title={gt`Daily walk`}
+              why={gt`A daily walk is the easiest habit to keep, and your phone counts it for you.`}
+              days={run}
+            >
+              <div className="mt-3 grid grid-cols-3 gap-2">
+                <Stat label={gt`This week`} value={mean(current, "steps")}>
+                  <Delta value={change(average(current, "steps"), average(last, "steps"))} />
+                </Stat>
+                <Stat label={gt`Last week`} value={mean(last, "steps")} />
+                <Stat
+                  label={gt`Best day`}
+                  value={format.count(Math.max(0, ...values(recent, "steps")))}
+                />
               </div>
-              <div className={card}>
-                <h3 className={heading}>{gt`5-minute mobility`}</h3>
-                <p>{gt`Compare your own back ratings with the days you logged mobility.`}</p>
-                <div className={row}>{button("mobility", 1, gt`Done today`)}</div>
-                <p className="mt-3">{gt`How does your back feel? 1 is worst, 5 is best.`}</p>
-                <div className="mt-2 flex justify-between">
-                  {[1, 2, 3, 4, 5].map((n) => button("back", n, String(n)))}
-                </div>
-                {info(
-                  [
-                    gt`Find your usual rating.`,
-                    gt`Compare weeks with different routines.`,
-                    gt`Look back at your ratings over the year.`,
-                  ],
-                  [
-                    ["mobility", gt`Mobility logged`],
-                    ["back", gt`Back rating`],
-                  ],
-                )}
+              {bars(
+                "steps",
+                gt`Steps`,
+                format.count,
+                goal,
+                goal ? [{ at: goal, label: gt`usual ${{ steps: format.count(goal) }}` }] : [],
+              )}
+              {values(recent, "walk").length > 0 && bars("walk", gt`Minutes walked`, format.span)}
+              <Journey
+                day={tracked(days, ["steps", "walk"])}
+                start={gt`Starts with your first entry`}
+                gains={[
+                  gt`Find your usual step count.`,
+                  gt`Compare busier and quieter weeks.`,
+                  gt`See seasonal changes in your walks.`,
+                ]}
+              />
+            </Habit>
+
+            <Habit
+              className="order-6"
+              icon={PersonStandingIcon}
+              title={gt`5-minute mobility`}
+              why={gt`Log your five minutes and rate your back, so you can see the two side by side.`}
+              days={streak(days, "mobility")}
+            >
+              <div className="mt-3 grid grid-cols-3 gap-2">
+                <Stat label={gt`This week`} value={yes(current, "mobility")} />
+                <Stat label={gt`Last week`} value={yes(last, "mobility")} />
+                <Stat label={gt`Back avg`} value={average(current, "back") ?? "–"} />
               </div>
-              <div className={card}>
-                <h3 className={heading}>{gt`Strength · locked`}</h3>
-                <p>{gt`This log stays locked until your care team clears strength work and the surgery team confirms it.`}</p>
-                {info(
-                  [
-                    gt`After clearance, see your first month of entries.`,
-                    gt`Compare weeks you logged.`,
-                    gt`Review your routine over the year.`,
-                  ],
-                  [],
-                )}
-              </div>
-            </>
-          )}
+              <Calendar
+                days={days}
+                field="mobility"
+                label={gt`Mobility, last 4 weeks`}
+                legend={gt`Filled: done · Gray: no entry · Ring: today`}
+              />
+              {values(recent, "back").length > 0 &&
+                bars("back", gt`Back rating`, (n) => gt`${{ n }} of 5`, 5)}
+              <Journey
+                day={tracked(days, ["mobility", "back"])}
+                start={gt`Starts with your first entry`}
+                gains={[
+                  gt`Find your usual rating.`,
+                  gt`Compare weeks with different routines.`,
+                  gt`Look back at your ratings over the year.`,
+                ]}
+              />
+            </Habit>
+
+            <Habit
+              className="order-7"
+              icon={DumbbellIcon}
+              title={gt`Strength`}
+              why={gt`This log stays locked until your care team clears strength work and the surgery team confirms it.`}
+              locked
+            >
+              <Journey
+                day={0}
+                start={gt`Starts after clearance`}
+                gains={[
+                  gt`After clearance, see your first month of entries.`,
+                  gt`Compare weeks you logged.`,
+                  gt`Review your routine over the year.`,
+                ]}
+              />
+            </Habit>
+          </div>
         </div>
       )}
     </section>

@@ -58,6 +58,20 @@ export function streak(days: readonly BodyDay[], field: Metric) {
   return count;
 }
 
+// The day's target is the person's own recent normal, never an outside number.
+// Today is still filling in, so it stays out of its own target.
+export function usual(days: readonly BodyDay[], field: Metric) {
+  const mean = average(days.slice(-29, -1), field);
+  return mean === undefined ? undefined : Math.round(mean);
+}
+export const change = (now?: number, before?: number) =>
+  now === undefined || !before ? undefined : Math.round(((now - before) / before) * 100);
+// Days since the first entry, counting that day, so progress toward a milestone is visible.
+export function tracked(days: readonly BodyDay[], fields: readonly Metric[]) {
+  const first = days.findIndex((d) => fields.some((f) => d[f] !== undefined));
+  return first < 0 ? 0 : days.length - first;
+}
+
 export function bodyWeeks(days: readonly BodyDay[]) {
   const today = days.at(-1)!;
   const weekday = DateTime.toDateUtc(DateTime.makeUnsafe(today.day)).getUTCDay();
@@ -81,12 +95,13 @@ const localTime = new Intl.DateTimeFormat("en-GB", {
   hourCycle: "h23",
 });
 export const clockTime = (at: number) => localTime.format(at);
+export function clockMinutes(at: number) {
+  const parts = clockTime(at).split(":");
+  return Number(parts[0]) * 60 + Number(parts[1]);
+}
 export function clockSpread(days: readonly BodyDay[], field: "start" | "wake") {
   const times = values(days, field)
-    .map((n) => {
-      const parts = clockTime(n).split(":");
-      return Number(parts[0]) * 60 + Number(parts[1]);
-    })
+    .map(clockMinutes)
     .sort((a, b) => a - b);
   if (times.length < 2) return;
   // Shortest arc includes windows crossing midnight.

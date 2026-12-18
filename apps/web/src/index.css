@@ -251,6 +251,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --animate-check-draw: check-draw 200ms ease-out;
   /* The voice level's bars grow in once when its capsule appears. */
   --animate-voice-level-in: voice-level-in 240ms ease-out;
+  /* Body's rings and bars draw in once when they appear; nothing here loops.
+     ring-draw expects pathLength="100" on the stroked circle. */
+  --animate-ring-draw: ring-draw 900ms var(--ease-drawer) backwards;
+  --animate-bar-rise: bar-rise 420ms var(--ease-drawer) backwards;
   --color-warning-foreground: var(--warning-foreground);
   --color-warning: var(--warning);
   --color-warning-surface: var(--warning-surface);
@@ -390,6 +394,17 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     from {
       opacity: 0;
       scale: 1 0.2;
+    }
+  }
+  @keyframes ring-draw {
+    from {
+      stroke-dashoffset: 100;
+    }
+  }
+  @keyframes bar-rise {
+    from {
+      opacity: 0;
+      scale: 1 0;
     }
   }
   @keyframes status-ping {
