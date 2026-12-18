@@ -532,7 +532,10 @@ export function literalFileLinkLabel(
       label += child.value;
       continue;
     }
-    if (child.type !== "inlineMath" && !(child.type === "element" && child.tagName === "svg")) {
+    // `inlineMath` is typed only where remark-math's mdast augmentation is loaded; projects that
+    // typecheck this file alone (desktop) do not load it, so compare the tag as a plain string.
+    const nodeType: string = child.type;
+    if (nodeType !== "inlineMath" && !(child.type === "element" && child.tagName === "svg")) {
       return null;
     }
     const start = child.position?.start.offset;
