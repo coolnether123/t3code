@@ -348,6 +348,31 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
       for (const folder of ["src/api/.git", "src/notes", "docs/.git", "vendor/big/.git", "tree"]) {
         yield* fileSystem.makeDirectory(path.join(workspaceRoot, folder), { recursive: true });
       }
+      // A separate Git directory owns its history even though the checkout's .git is a file.
+      const checkout = path.join(workspaceRoot, "separate");
+      const gitDir = path.join(tmp, "metadata");
+      yield* fileSystem.makeDirectory(checkout);
+      for (const entry of ["objects", "refs"]) {
+        yield* fileSystem.makeDirectory(path.join(gitDir, entry), { recursive: true });
+      }
+      yield* fileSystem.writeFileString(path.join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+      yield* fileSystem.writeFileString(path.join(gitDir, "config"), "[core]\n\tbare = false\n");
+      yield* fileSystem.writeFileString(
+        path.join(checkout, ".git"),
+        `gitdir: ${path.relative(checkout, gitDir)}\n`,
+      );
+      // A submodule's owning Git project may sit above the selected T3 project.
+      const submodule = path.join(workspaceRoot, "submodule");
+      yield* fileSystem.makeDirectory(submodule);
+      yield* fileSystem.makeDirectory(path.join(tmp, ".git"));
+      yield* fileSystem.writeFileString(
+        path.join(tmp, ".gitmodules"),
+        '[submodule "submodule"]\n\tpath = wrapper/submodule\n',
+      );
+      yield* fileSystem.writeFileString(
+        path.join(submodule, ".git"),
+        `gitdir: ${path.relative(submodule, gitDir)}\n`,
+      );
       // A worktree of `docs` follows that repository, even when a workspace file lists it.
       yield* fileSystem.writeFileString(
         path.join(workspaceRoot, "tree", ".git"),
@@ -378,14 +403,14 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
             .list({ projectId, discovery })
             .pipe(Effect.map(({ folders }) => folders.map((folder) => folder.name)));
         assert.deepEqual(yield* names(), ["docs", "api", "Outside"]);
-        assert.deepEqual(yield* names("scan"), ["docs", "api", "Outside"]);
+        assert.deepEqual(yield* names("scan"), ["docs", "separate", "api", "Outside"]);
 
         yield* fileSystem.rename(repository("api"), repository("renamed"));
         yield* fileSystem.symlink(outside, repository("api"));
         yield* fileSystem.remove(path.join(workspaceRoot, "docs"), { recursive: true });
         yield* gitRepository(repository("web"));
         assert.deepEqual(yield* names(), ["Outside"]);
-        assert.deepEqual(yield* names("scan"), ["renamed", "web", "Outside"]);
+        assert.deepEqual(yield* names("scan"), ["separate", "renamed", "web", "Outside"]);
       }).pipe(Effect.provide(layerFor({ workspaceRoot, trackedFolders })));
     }),
   );
