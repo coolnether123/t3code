@@ -1,18 +1,24 @@
+import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import type {
+  EnvironmentId,
   ProviderInstanceId,
   ServerProvider,
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { msg, useMessages } from "gt-react";
-import type { EnvironmentId } from "@t3tools/contracts";
 import { useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { serverEnvironment } from "../../state/server";
 import { toastManager } from "../ui/toast";
 import { usageLimitsBannerItem } from "./ComposerUsageLimits";
+
+const noLiveProvidersAtom = Atom.make<ReadonlyArray<ServerProvider> | null>(null);
 
 /** Keep opened data live. Retain hidden panels during reconnect; clear when quota-spending work resumes. */
 export function useUsageLimitsPanel(input: {
   readonly environmentId: EnvironmentId;
+  readonly providerEnvironmentId: EnvironmentId | undefined;
   readonly threadKey: string;
   readonly panelKey: string | null;
   readonly providerInstanceId: ProviderInstanceId | null;
@@ -25,6 +31,7 @@ export function useUsageLimitsPanel(input: {
 }) {
   const {
     environmentId,
+    providerEnvironmentId,
     threadKey,
     panelKey,
     providerInstanceId,
@@ -43,7 +50,17 @@ export function useUsageLimitsPanel(input: {
   if (panel !== null && panelKey !== null && panel.key !== panelKey) {
     setPanel(null);
   }
-  const openPanel = panel !== null && panel.key === panelKey ? panel : null;
+  const openPanel =
+    panel !== null && panelKey !== null && panel.key === panelKey ? panel : null;
+  // `providers` ignores checkedAt; read the raw timestamps only while the panel is open.
+  const liveProvidersAtom =
+    providerEnvironmentId === undefined
+      ? null
+      : serverEnvironment.providersValueAtom(providerEnvironmentId);
+  const liveProviders =
+    useAtomValue(
+      openPanel !== null && liveProvidersAtom !== null ? liveProvidersAtom : noLiveProvidersAtom,
+    ) ?? providers;
   const banner =
     openPanel !== null && providerDriver !== null && providerInstanceId !== null
       ? usageLimitsBannerItem(
@@ -55,7 +72,7 @@ export function useUsageLimitsPanel(input: {
             now: openPanel.now,
             providerInstanceId,
             model,
-            providers,
+            providers: liveProviders,
             sources,
           },
           () => setPanel(null),

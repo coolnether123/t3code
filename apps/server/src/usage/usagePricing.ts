@@ -75,9 +75,12 @@ const FIRST_PARTY_PROVIDERS = new Set([
   "deepseek",
   "gemini",
   "meta",
+  "minimax",
   "mistral",
+  "moonshot",
   "openai",
   "xai",
+  "zai",
 ]);
 
 /** Drops models missing input or output rates to avoid understating cost. */
@@ -85,12 +88,22 @@ export function parseRateTable(document: unknown): RateTable {
   const table = new Map<string, ModelRate>();
   if (typeof document !== "object" || document === null) return table;
 
+  const aliasTargets = new Map<string, string>();
   for (const [name, raw] of Object.entries(document as Record<string, unknown>)) {
     if (typeof raw !== "object" || raw === null) continue;
     const entry = raw as LiteLlmEntry;
+    const key = normalizeModelName(name);
+    if (key.length === 0) continue;
     const input = finiteNumber(entry.input_cost_per_token);
     const output = finiteNumber(entry.output_cost_per_token);
-    if (input === null || output === null) continue;
+    if (input === null || output === null) {
+      const target = entry["alias_of"];
+      if (typeof target === "string") {
+        const normalizedTarget = normalizeModelName(target);
+        if (normalizedTarget.length > 0) aliasTargets.set(key, normalizedTarget);
+      }
+      continue;
+    }
 
     const aboveInput = finiteNumber(entry.input_cost_per_token_above_272k_tokens);
     const aboveOutput = finiteNumber(entry.output_cost_per_token_above_272k_tokens);
@@ -165,7 +178,7 @@ export function parseRateTable(document: unknown): RateTable {
         } else if (
           standardLong &&
           tier === "priority" &&
-          /^(?:openai\/)?gpt-5\.6-(?:sol|terra|luna)$/.test(normalizeModelName(name))
+          /^(?:openai\/)?gpt-5\.6-(?:sol|terra|luna)$/.test(key)
         ) {
           // OpenAI Fast mode pricing, verified 2026-08-30: 2x at both context lengths.
           // https://developers.openai.com/api/docs/pricing
@@ -226,7 +239,7 @@ export function parseRateTable(document: unknown): RateTable {
     });
     const ultraInput = finiteNumber(entry.input_cost_per_token_ultrafast);
     const ultraOutput = finiteNumber(entry.output_cost_per_token_ultrafast);
-    table.set(normalizeModelName(name), {
+    table.set(key, {
       ...rate,
       ...tiers,
       ...(fastMultiple !== null && fastMultiple > 0 ? { fast: scaled(fastMultiple) } : {}),
@@ -254,7 +267,30 @@ export function parseRateTable(document: unknown): RateTable {
         : {}),
     });
   }
+  addBareNames(table);
 
+  // Aliases come after priced entries so they cannot void or replace a bare name a priced entry already supplies.
+  const aliases = new Map<string, ModelRate>();
+  for (const [key, target] of aliasTargets) {
+    if (table.has(key)) continue;
+    let next: string | undefined = target;
+    // Bounded so a cyclic alias_of chain cannot loop forever.
+    for (let hops = 0; next !== undefined && hops <= aliasTargets.size; hops++) {
+      const rate = table.get(next);
+      if (rate !== undefined) {
+        aliases.set(key, rate);
+        break;
+      }
+      next = aliasTargets.get(next);
+    }
+  }
+  for (const [key, rate] of aliases) table.set(key, rate);
+  addBareNames(table);
+
+  return table;
+}
+
+function addBareNames(table: Map<string, ModelRate>) {
   const aliasCandidates = new Map<string, { rate: ModelRate | null; firstParty: boolean }>();
   for (const [key, rate] of table) {
     const bare = key.slice(key.lastIndexOf("/") + 1);
@@ -271,8 +307,6 @@ export function parseRateTable(document: unknown): RateTable {
   for (const [alias, { rate }] of aliasCandidates) {
     if (rate !== null) table.set(alias, rate);
   }
-
-  return table;
 }
 
 // Resellers may omit tiers; conflicting prices still make a bare model name ambiguous.

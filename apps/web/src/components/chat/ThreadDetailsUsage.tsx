@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { CONTEXT_WARNING_RATIO, CONTEXT_ERROR_RATIO } from "./contextMeter.logic";
 import {
   AuthProvidersManageScope,
@@ -8,18 +9,19 @@ import {
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { useGT, useLocale, useMessages } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { useId, useState, type ReactNode } from "react";
 
+import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageAccessDialog } from "../usage/UsageAccessDialog";
-import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
 import { SubscriptionWindowStatus } from "../usage/UsageLimits";
 import { useSubscriptionQuota } from "../usage/useSubscriptionQuota";
@@ -30,7 +32,6 @@ export interface ThreadDetailsUsageInput {
   readonly environmentId: EnvironmentId;
   readonly providerInstanceId: ProviderInstanceId | null;
   readonly model: string | null;
-  readonly providers: readonly ServerProvider[];
   readonly sources: UsageLimitSourceSnapshots;
   readonly providerDriver: string | null;
   readonly account: string;
@@ -45,10 +46,17 @@ export function ThreadDetailsUsage({
   providerDriver,
   account,
   model,
-  providers,
   sources,
-}: Omit<ThreadDetailsUsageInput, "contextWindow"> & { readonly environmentId: EnvironmentId }) {
+  cwd,
+}: Omit<ThreadDetailsUsageInput, "contextWindow"> & {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string | null;
+}) {
   const gt = useGT();
+  const providers = resolveProvidersForCwd(
+    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS,
+    cwd,
+  );
   const { quota } = useSubscriptionQuota(
     providerInstanceId === null ? null : environmentId,
     account,
