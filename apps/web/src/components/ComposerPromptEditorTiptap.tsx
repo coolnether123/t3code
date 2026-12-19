@@ -70,6 +70,8 @@ import {
 } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 
+import { VoicePreviewDomController, type VoicePreviewBoundary } from "../speech/voiceLivePreview";
+import { readVoicePreview, subscribeVoicePreview } from "../speech/voiceInputSession";
 import {
   clampCollapsedComposerCursor,
   collapseExpandedComposerCursor,
@@ -265,6 +267,8 @@ export interface ComposerPromptEditorProps {
   onCitationDraftSave?: (replacedValue: string, savedValue: string, draftKey: string) => void;
   /** Stored draft accessors so citation-comment dictation survives switching threads. */
   citationVoiceDraft?: ComposerCitationVoiceDraft | undefined;
+  /** Active dictation owner whose streaming words preview inline in this editor. */
+  voiceLivePreviewOwnerKey?: string | null | undefined;
   onPaste: (
     event: React.ClipboardEvent<HTMLElement>,
     readClipboard: (plainTextOnly: boolean) => PastedComposerClipboard,
@@ -1274,6 +1278,7 @@ function createComposerExtensions(richText: boolean) {
     ComposerContextReferenceExtension,
     ComposerChipSelectionExtension,
     ComposerImeSelectAll,
+    ComposerVoiceLivePreviewExtension,
     ...(richText
       ? [
           ComposerMarkdownSourceExtension,
@@ -1355,6 +1360,183 @@ function createComposerExtensions(richText: boolean) {
   ];
 }
 
+type VoiceLivePreviewPluginState = {
+  readonly pos: number;
+  readonly element: HTMLElement;
+  readonly key: string;
+};
+
+let nextVoiceLivePreviewWidgetId = 0;
+
+const voiceLivePreviewPluginKey = new PluginKey<VoiceLivePreviewPluginState | null>(
+  "composerVoiceLivePreview",
+);
+
+function clampInlinePos(doc: ProseMirrorNode, pos: number): number {
+  const bounded = Math.max(0, Math.min(pos, doc.content.size));
+  const $pos = doc.resolve(bounded);
+  if ($pos.parent.isTextblock) return bounded;
+  const near = Selection.near($pos, 1);
+  return near.$from.parent.isTextblock ? near.from : TextSelection.atEnd(doc).to;
+}
+
+function voicePreviewBoundaryAt(
+  doc: ProseMirrorNode,
+  pos: number,
+  locale: string,
+): VoicePreviewBoundary {
+  const map = serializeEditorDoc(doc);
+  const offset = flatToMarkdown(map, pmToFlat(map, pos));
+  // Carry enough context for resolveTranscriptCommit's combining-mark and quote-hugging rules.
+  return {
+    before: map.value.slice(Math.max(0, offset - 16), offset),
+    after: map.value.slice(offset, offset + 16),
+    locale,
+  };
+}
+
+const ComposerVoiceLivePreviewExtension = Extension.create({
+  name: "composerVoiceLivePreview",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<VoiceLivePreviewPluginState | null>({
+        key: voiceLivePreviewPluginKey,
+        state: {
+          init: () => null,
+          apply(tr, value) {
+            const meta = tr.getMeta(voiceLivePreviewPluginKey) as
+              | VoiceLivePreviewPluginState
+              | null
+              | undefined;
+            if (meta !== undefined) {
+              return meta
+                ? { pos: clampInlinePos(tr.doc, meta.pos), element: meta.element, key: meta.key }
+                : null;
+            }
+            if (value !== null && tr.docChanged) {
+              return {
+                pos: clampInlinePos(tr.doc, tr.mapping.map(value.pos, 1)),
+                element: value.element,
+                key: value.key,
+              };
+            }
+            return value;
+          },
+        },
+        props: {
+          decorations(state) {
+            const value = voiceLivePreviewPluginKey.getState(state);
+            if (!value) return DecorationSet.empty;
+            return DecorationSet.create(state.doc, [
+              Decoration.widget(value.pos, value.element, {
+                side: 1,
+                key: value.key,
+                ignoreSelection: true,
+              }),
+            ]);
+          },
+        },
+      }),
+    ];
+  },
+});
+
+function attachVoiceLivePreview(
+  editor: TiptapEditor,
+  container: HTMLDivElement | null,
+  ownerKey: string | null,
+): (() => void) | undefined {
+  const clearContainerFlag = () => {
+    if (container) delete container.dataset.voiceLivePreview;
+  };
+  const clearPlugin = () => {
+    if (editor.isDestroyed) return;
+    if (voiceLivePreviewPluginKey.getState(editor.state) !== null) {
+      editor.view.dispatch(
+        editor.state.tr.setMeta(voiceLivePreviewPluginKey, null).setMeta("addToHistory", false),
+      );
+    }
+  };
+
+  if (editor.isDestroyed || !ownerKey) {
+    clearContainerFlag();
+    clearPlugin();
+    return undefined;
+  }
+
+  const ownerDocument = editor.view.dom.ownerDocument;
+  const controller = new VoicePreviewDomController(ownerDocument);
+  const widgetKey = `composer-voice-live-preview-${nextVoiceLivePreviewWidgetId++}`;
+  let anchorPos = clampInlinePos(editor.state.doc, editor.state.selection.to);
+  const initial = readVoicePreview(ownerKey);
+  if (initial.capturedDraft) {
+    const map = serializeEditorDoc(editor.state.doc);
+    if (map.value === initial.capturedDraft.text) {
+      anchorPos = clampInlinePos(
+        editor.state.doc,
+        flatToPm(map, markdownToFlat(map, initial.capturedDraft.selection.end)),
+      );
+    }
+  }
+
+  const sync = (animate: boolean) => {
+    if (editor.isDestroyed) return;
+    const { preview, locale } = readVoicePreview(ownerKey);
+    const pluginState = voiceLivePreviewPluginKey.getState(editor.state);
+    const currentPos = clampInlinePos(editor.state.doc, pluginState?.pos ?? anchorPos);
+    const boundary = voicePreviewBoundaryAt(editor.state.doc, currentPos, locale);
+    const scroller = editor.view.dom;
+    const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+    const hasContent = controller.update(preview, boundary, animate);
+
+    if (hasContent) {
+      if (container) container.dataset.voiceLivePreview = "true";
+      if (pluginState?.element !== controller.element) {
+        editor.view.dispatch(
+          editor.state.tr
+            .setMeta(voiceLivePreviewPluginKey, {
+              pos: currentPos,
+              element: controller.element,
+              key: widgetKey,
+            })
+            .setMeta("addToHistory", false),
+        );
+      }
+      if (nearBottom && scroller.scrollHeight > scroller.clientHeight) {
+        scroller.scrollTop = scroller.scrollHeight;
+      }
+    } else {
+      clearContainerFlag();
+      if (pluginState !== null) {
+        editor.view.dispatch(
+          editor.state.tr.setMeta(voiceLivePreviewPluginKey, null).setMeta("addToHistory", false),
+        );
+      }
+    }
+  };
+
+  const handleTransaction = ({ transaction }: { transaction: Transaction }) => {
+    if (!transaction.docChanged) return;
+    anchorPos = clampInlinePos(transaction.doc, transaction.mapping.map(anchorPos, 1));
+    if (voiceLivePreviewPluginKey.getState(editor.state) !== null) {
+      sync(false);
+    }
+  };
+
+  const unsubscribe = subscribeVoicePreview(ownerKey, () => sync(true));
+  editor.on("transaction", handleTransaction);
+  // Hydrate any words already streamed before this editor mounted without re-animating them.
+  sync(false);
+
+  return () => {
+    unsubscribe();
+    editor.off("transaction", handleTransaction);
+    controller.clear();
+    clearContainerFlag();
+    clearPlugin();
+  };
+}
+
 const RICH_TEXT_EXTENSIONS = createComposerExtensions(true);
 const PLAIN_TEXT_EXTENSIONS = createComposerExtensions(false);
 
@@ -1393,6 +1575,7 @@ function ComposerPromptEditorTiptapInner(
     onCitationSubmitAndSend,
     onCitationDraftSave,
     citationVoiceDraft,
+    voiceLivePreviewOwnerKey = null,
     onPaste,
     editorRef,
     restoreFocusRef,
@@ -1436,6 +1619,7 @@ function ComposerPromptEditorTiptapInner(
   const requestedRangeRef = useRef<{ value: string; start: number; end: number } | null>(null);
   const finishCompositionWait = useRef<(() => void) | null>(null);
   const citationRequestRef = useRef<ComposerCitationCommentRequest | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const [openCitation, setOpenCitation] = useState<OpenCitationComment | null>(null);
   const citationDraftRef = useRef<{ key: string; comment: string } | null>(null);
   const [isEmpty, setIsEmpty] = useState(value.length === 0);
@@ -2494,6 +2678,12 @@ function ComposerPromptEditorTiptapInner(
     if (editor) return preserveReadingPosition(editor.view.dom);
   }, [editor]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mounts and streams live dictation words directly into one ProseMirror widget with zero React re-renders
+  useEffect(() => {
+    if (editor)
+      return attachVoiceLivePreview(editor, containerRef.current, voiceLivePreviewOwnerKey);
+  }, [editor, voiceLivePreviewOwnerKey]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores ProseMirror focus and caret scroll when the keyed editor remounts, capturing focus on teardown
   useLayoutEffect(() => {
     if (!editor) return;
@@ -2698,6 +2888,7 @@ function ComposerPromptEditorTiptapInner(
       <ComposerContextRecordsContext value={contextRecords}>
         <ComposerCitationCommentContext value={citationCommentActions}>
           <div
+            ref={containerRef}
             className={cn(
               "relative grid grid-cols-[minmax(0,1fr)] font-(family-name:--font-composer,var(--font-sans)) text-(length:--font-size-prompt,var(--text-sm)) max-sm:pointer-coarse:text-(length:--font-size-prompt-touch)",
               containerClassName,
@@ -2724,6 +2915,7 @@ function ComposerPromptEditorTiptapInner(
             />
             {isEmpty && contextRecords.size === 0 && placeholder ? (
               <div
+                data-composer-placeholder=""
                 dir="auto"
                 className={cn(
                   "pointer-events-none relative col-start-1 row-start-1 text-start leading-relaxed wrap-break-word text-placeholder",

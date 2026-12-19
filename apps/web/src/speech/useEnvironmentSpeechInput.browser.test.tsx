@@ -12,6 +12,7 @@ import {
   type ProjectId,
   type SpeechCustomWords,
   type SpeechPostProcessingOptions,
+  type SpeechStreamText,
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 
@@ -30,6 +31,7 @@ import {
   resetDictationRecoveryStateForTests,
   useEnvironmentSpeechInput,
 } from "./useEnvironmentSpeechInput";
+import { readVoicePreview, subscribeVoicePreview } from "./voiceInputSession";
 import {
   chooseAudioDestination,
   chooseTranscriptCleanup,
@@ -76,6 +78,9 @@ const mocks = vi.hoisted(() => ({
   notifyPresentations: () => {
     for (const listener of mocks.presentationListeners) listener();
   },
+  onText: undefined as ((text: SpeechStreamText) => void) | undefined,
+  onStreamFallback: undefined as (() => void) | undefined,
+  partialTexts: [] as boolean[],
 }));
 
 vi.mock("../components/sidebar/mainAppLocation", () => ({
@@ -256,6 +261,8 @@ function mockPlatform(
 ) {
   mocks.platforms.push(environmentId);
   mocks.onLevel = input.onLevel;
+  mocks.onText = (input as { onText?: (text: SpeechStreamText) => void }).onText;
+  mocks.onStreamFallback = (input as { onStreamFallback?: () => void }).onStreamFallback;
   return {
     recorder: {
       uri: `blob:${environmentId}`,
@@ -268,6 +275,8 @@ function mockPlatform(
     transcriber: {
       prepare: async () => {
         mocks.recordingOptions.push(input.getTranscriptionOptions());
+        const getPartialText = (input as { getPartialText?: () => boolean }).getPartialText;
+        if (getPartialText) mocks.partialTexts.push(getPartialText());
         return {
           locale: "en",
           transcribe: async () => {
@@ -324,6 +333,9 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.draft = "";
   mocks.appleSpeech = false;
   mocks.storedDraft = "";
+  mocks.partialTexts = [];
+  mocks.onText = undefined;
+  mocks.onStreamFallback = undefined;
 }
 
 function setDestination(environmentId: string | null) {
@@ -340,6 +352,8 @@ function Probe(props: {
   readonly ownerKey?: string;
   readonly persistent?: boolean;
   readonly acceptsAudio?: boolean;
+  readonly readsActivity?: boolean;
+  readonly partialText?: boolean;
 }) {
   const value = useEnvironmentSpeechInput({
     environmentId: THREAD_ENV as EnvironmentId,
@@ -348,6 +362,8 @@ function Probe(props: {
     cleanup: props.cleanup,
     ownerKey: props.ownerKey ?? "draft",
     acceptsAudio: props.acceptsAudio === true,
+    readsActivity: props.readsActivity,
+    partialText: props.partialText,
     attachAudio: mocks.committed,
     persistentDraft: props.persistent
       ? {
@@ -1045,4 +1061,105 @@ it("supports Play/Pause, Download WAV, manual Retry, and Dismiss in the recovery
   const dismissed = await getDictationSession("dismiss-1");
   expect(dismissed?.dismissedAt).toBeTypeOf("number");
   expect(revokeObjectUrlSpy).toHaveBeenCalled();
+});
+
+it("streams partial text to preview subscribers without waking on levels or re-rendering readsActivity:false editors", async () => {
+  setup({ destination: "env-a" });
+  const ownerKey = "live-preview-draft";
+  let previewNotifications = 0;
+  const unsubscribe = subscribeVoicePreview(ownerKey, () => {
+    previewNotifications += 1;
+  });
+
+  try {
+    await using screen = await render(
+      <Probe ownerKey={ownerKey} readsActivity={false} partialText />,
+    );
+    await act(() => mocks.voice.start());
+    expect(mocks.voice.state.phase).toBe("recording");
+    expect(mocks.partialTexts).toEqual([true]);
+    expect(readVoicePreview(ownerKey).capturedDraft).toEqual({
+      text: "",
+      selection: { start: 0, end: 0 },
+    });
+
+    const rendersBeforeActivity = mocks.renders;
+    mocks.onLevel?.(0.2);
+    mocks.onLevel?.(0.6);
+    mocks.onLevel?.(0.4);
+    expect(previewNotifications).toBe(0);
+    expect(mocks.renders).toBe(rendersBeforeActivity);
+
+    mocks.onText?.({ committed: "", tentative: "hello" });
+    expect(previewNotifications).toBe(1);
+    expect(readVoicePreview(ownerKey).preview).toEqual({ committed: "", tentative: "hello" });
+    // Duplicate preview payloads do not notify subscribers again.
+    mocks.onText?.({ committed: "", tentative: "hello" });
+    expect(previewNotifications).toBe(1);
+
+    mocks.onText?.({ committed: "hello ", tentative: "world" });
+    expect(previewNotifications).toBe(2);
+    expect(readVoicePreview(ownerKey).preview).toEqual({
+      committed: "hello ",
+      tentative: "world",
+    });
+    expect(mocks.renders).toBe(rendersBeforeActivity);
+
+    await act(() => mocks.voice.cancel());
+    expect(readVoicePreview(ownerKey).preview).toBeNull();
+    expect(readVoicePreview(ownerKey).capturedDraft).toBeNull();
+
+    await screen.rerender(<Probe ownerKey={ownerKey} readsActivity={false} partialText={false} />);
+    await act(() => mocks.voice.start());
+    expect(mocks.partialTexts).toEqual([true, false]);
+    await act(() => mocks.voice.cancel());
+  } finally {
+    unsubscribe();
+  }
+});
+
+it("clears live preview cleanly on mid-sentence WS fallback and commits full batch transcript without duplication", async () => {
+  setup({ destination: "env-a" });
+  const ownerKey = "live-preview-ws-fallback";
+  mocks.draft = "Prefix";
+  mocks.transcripts = ["hello world after restart"];
+  const seenPreviews: Array<SpeechStreamText | null> = [];
+  const unsubscribe = subscribeVoicePreview(ownerKey, () => {
+    seenPreviews.push(readVoicePreview(ownerKey).preview);
+  });
+
+  try {
+    await using _screen = await render(
+      <Probe ownerKey={ownerKey} readsActivity={false} partialText />,
+    );
+    await act(() => mocks.voice.start());
+    expect(mocks.voice.state.phase).toBe("recording");
+
+    // Live stream produces committed + tentative words while recording.
+    mocks.onText?.({ committed: "hello ", tentative: "wor" });
+    expect(readVoicePreview(ownerKey).preview).toEqual({
+      committed: "hello ",
+      tentative: "wor",
+    });
+    expect(mocks.draft).toBe("Prefix");
+    expect(mocks.committed).not.toHaveBeenCalled();
+
+    // Mid-sentence WS drop triggers local batch fallback: preview clears immediately without stopping recording or touching the draft.
+    mocks.onStreamFallback?.();
+    expect(readVoicePreview(ownerKey).preview).toBeNull();
+    expect(seenPreviews).toEqual([{ committed: "hello ", tentative: "wor" }, null]);
+    expect(mocks.voice.state.phase).toBe("recording");
+    expect(mocks.draft).toBe("Prefix");
+
+    // Stopping transcribes the full retained local audio and inserts cleanly with zero duplication of tentative preview words.
+    await act(() => mocks.voice.stop());
+    expect(mocks.voice.state.phase).toBe("idle");
+    expect(readVoicePreview(ownerKey).preview).toBeNull();
+    expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("Prefix hello world after restart", {
+      start: 32,
+      end: 32,
+    });
+  } finally {
+    unsubscribe();
+  }
 });
