@@ -1,5 +1,5 @@
 import { UsageReportInput, UsageReport } from "./usage.ts";
-import { BodySource } from "./today.ts";
+import { BodyCaffeineSnapshotSchema, BodySource } from "./today.ts";
 import { ResetCheckState } from "./resetCheck.ts";
 import { CommunityCheckState } from "./communityCheck.ts";
 import {
@@ -878,6 +878,7 @@ export type BodyObservation = typeof BodyObservation.Type;
 export const BodySnapshot = Schema.Struct({
   today: Schema.String,
   observations: Schema.Array(BodyObservation),
+  caffeine: Schema.optional(BodyCaffeineSnapshotSchema),
 });
 export type BodySnapshot = typeof BodySnapshot.Type;
 

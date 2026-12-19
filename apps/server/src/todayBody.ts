@@ -1,4 +1,10 @@
-import type { BodyObservation, BodyRequest, BodySnapshot, BodySource } from "@t3tools/contracts";
+import type {
+  BodyCaffeineSnapshot,
+  BodyObservation,
+  BodyRequest,
+  BodySnapshot,
+  BodySource,
+} from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -90,8 +96,127 @@ const RoutineFileSchema = Schema.fromJsonString(
         }),
       ),
     ),
+    lastCaffeine: Schema.optional(Schema.NullOr(Schema.String)),
+    caffeineHistory: Schema.optional(
+      Schema.NullOr(
+        Schema.Struct({
+          schemaVersion: Schema.optional(Schema.NullOr(Schema.Number)),
+          capturedAt: Schema.optional(Schema.NullOr(Schema.String)),
+          revision: Schema.optional(Schema.NullOr(Schema.String)),
+          sleepTarget: Schema.optional(
+            Schema.NullOr(
+              Schema.Struct({
+                bedtime: Schema.optional(Schema.NullOr(Schema.String)),
+                timeZone: Schema.optional(Schema.NullOr(Schema.String)),
+                sleepLimitMg: Schema.optional(Schema.NullOr(Schema.Number)),
+              }),
+            ),
+          ),
+          level: Schema.optional(
+            Schema.NullOr(
+              Schema.Struct({
+                nowMg: Schema.optional(Schema.NullOr(Schema.Number)),
+                atBedMg: Schema.optional(Schema.NullOr(Schema.Number)),
+              }),
+            ),
+          ),
+          lastDoseAt: Schema.optional(Schema.NullOr(Schema.String)),
+          doses: Schema.optional(
+            Schema.NullOr(
+              Schema.Array(
+                Schema.Struct({
+                  id: Schema.optional(Schema.NullOr(Schema.String)),
+                  at: Schema.String,
+                }),
+              ),
+            ),
+          ),
+        }),
+      ),
+    ),
   }),
 );
+
+type RoutineFile = typeof RoutineFileSchema.Type;
+
+function validIsoString(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  return trimmed && Number.isFinite(Date.parse(trimmed)) ? trimmed : undefined;
+}
+
+function toRoundedMg(value: number | null | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.round(value))
+    : undefined;
+}
+
+function extractCaffeineSnapshot(
+  routine: RoutineFile | undefined,
+  today: string,
+): BodyCaffeineSnapshot | undefined {
+  if (!routine) return undefined;
+  const history = routine.caffeineHistory ?? undefined;
+  const fallbackLastCaffeine = validIsoString(routine.lastCaffeine);
+  if (!history && !fallbackLastCaffeine) return undefined;
+
+  const dosesByDay: Record<string, number> = {};
+  const lastDoseTimeByDay: Record<string, string> = {};
+  const lastDoseMsByDay = new Map<string, number>();
+  let latestDoseAt: string | undefined;
+  let latestDoseMs = -Infinity;
+
+  for (const dose of history?.doses ?? []) {
+    const atMs = Date.parse(dose.at);
+    if (!Number.isFinite(atMs)) continue;
+    const day = localDay.format(atMs);
+    dosesByDay[day] = (dosesByDay[day] ?? 0) + 1;
+    const prevDayMs = lastDoseMsByDay.get(day);
+    if (prevDayMs === undefined || atMs > prevDayMs) {
+      lastDoseMsByDay.set(day, atMs);
+      lastDoseTimeByDay[day] = dose.at;
+    }
+    if (atMs > latestDoseMs) {
+      latestDoseMs = atMs;
+      latestDoseAt = dose.at;
+    }
+  }
+
+  const lastDoseAt =
+    validIsoString(history?.lastDoseAt) ?? fallbackLastCaffeine ?? latestDoseAt ?? null;
+  const todayDoses = dosesByDay[today] ?? 0;
+
+  let caffeineFreeDays: number | undefined;
+  if (todayDoses === 0 && lastDoseAt !== null) {
+    const lastDoseMs = Date.parse(lastDoseAt);
+    if (Number.isFinite(lastDoseMs)) {
+      const lastDoseDay = localDay.format(lastDoseMs);
+      const diffDays = Math.round(
+        (Date.parse(`${today}T12:00:00Z`) - Date.parse(`${lastDoseDay}T12:00:00Z`)) / DAY_MS,
+      );
+      if (diffDays >= 0) {
+        caffeineFreeDays = diffDays;
+      }
+    }
+  }
+
+  const capturedAt = validIsoString(history?.capturedAt);
+  const nowMg = toRoundedMg(history?.level?.nowMg);
+  const atBedMg = toRoundedMg(history?.level?.atBedMg);
+  const sleepLimitMg = toRoundedMg(history?.sleepTarget?.sleepLimitMg);
+
+  return {
+    ...(capturedAt !== undefined ? { capturedAt } : {}),
+    ...(nowMg !== undefined ? { nowMg } : {}),
+    ...(atBedMg !== undefined ? { atBedMg } : {}),
+    ...(sleepLimitMg !== undefined ? { sleepLimitMg } : {}),
+    lastDoseAt,
+    todayDoses,
+    dosesByDay,
+    lastDoseTimeByDay,
+    ...(caffeineFreeDays !== undefined ? { caffeineFreeDays } : {}),
+  };
+}
 
 const DigestRevisionSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -391,7 +516,9 @@ const collect = Effect.fn("Body.collect")(function* (
     observations.push(...inferred);
   }
 
-  return observations;
+  const caffeine = extractCaffeineSnapshot(current, today);
+
+  return { observations, caffeine };
 });
 
 export function validCheckIn(request: BodyRequest, today: string) {
@@ -478,7 +605,7 @@ export const bodyStore = Effect.fn("Body.store")(function* (
   const now = yield* Clock.currentTimeMillis;
   const today = localDay.format(now);
   if (!validCheckIn(request, today)) return;
-  const updates = yield* collect(paths, now, today);
+  const { observations: updates, caffeine } = yield* collect(paths, now, today);
   return yield* Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* ensureBodySchema;
@@ -567,7 +694,7 @@ export const bodyStore = Effect.fn("Body.store")(function* (
       ...(row.confidence !== null ? { confidence: row.confidence } : {}),
       ...(row.basis !== null ? { basis: row.basis } : {}),
     }));
-    return { today, observations };
+    return { today, observations, ...(caffeine ? { caffeine } : {}) };
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: paths.database })));
 });
 
@@ -707,6 +834,7 @@ export function summarizeBodySnapshot(snapshot: BodySnapshot, recentLimit = 14) 
   return {
     today: snapshot.today,
     ...(todayEntry ? { todayEntry } : {}),
+    ...(snapshot.caffeine ? { caffeine: snapshot.caffeine } : {}),
     recentDays,
     ...(usualStepsRaw !== undefined ? { usualSteps: Math.round(usualStepsRaw) } : {}),
     averages: {

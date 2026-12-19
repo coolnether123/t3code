@@ -100,6 +100,16 @@ const makeHarness = (options?: {
             { day: "2026-12-18", field: "steps", value: 6000, at: 2 },
             { day: "2026-12-19", field: "steps", value: 5000, at: 3 },
           ],
+          caffeine: {
+            nowMg: 0,
+            atBedMg: 0,
+            sleepLimitMg: 50,
+            lastDoseAt: "2026-12-10T18:40:00Z",
+            todayDoses: 0,
+            dosesByDay: { "2026-12-10": 1 },
+            lastDoseTimeByDay: { "2026-12-10": "2026-12-10T18:40:00Z" },
+            caffeineFreeDays: 9,
+          },
         };
 
   const rpcCalls: Array<Omit<Today.TodayReadInput, "refresh">> = [];
@@ -309,6 +319,13 @@ it.effect("t3_today_body_read and t3_today_body_log read summaries and save/clea
         today: "2026-12-19",
         usualSteps: 5000,
         todayEntry: expect.objectContaining({ day: "2026-12-19", steps: 5000 }),
+        caffeine: expect.objectContaining({
+          nowMg: 0,
+          atBedMg: 0,
+          sleepLimitMg: 50,
+          todayDoses: 0,
+          caffeineFreeDays: 9,
+        }),
         streaks: expect.objectContaining({ steps: 3 }),
       });
 

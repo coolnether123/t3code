@@ -3,6 +3,19 @@ import * as Schema from "effect/Schema";
 export const BodySource = Schema.Literals(["manual", "sensor", "inferred"]);
 export type BodySource = typeof BodySource.Type;
 
+export const BodyCaffeineSnapshotSchema = Schema.Struct({
+  capturedAt: Schema.optional(Schema.String),
+  nowMg: Schema.optional(Schema.Int),
+  atBedMg: Schema.optional(Schema.Int),
+  sleepLimitMg: Schema.optional(Schema.Int),
+  lastDoseAt: Schema.NullOr(Schema.String),
+  todayDoses: Schema.Int,
+  dosesByDay: Schema.Record(Schema.String, Schema.Int),
+  lastDoseTimeByDay: Schema.Record(Schema.String, Schema.String),
+  caffeineFreeDays: Schema.optional(Schema.Int),
+});
+export type BodyCaffeineSnapshot = typeof BodyCaffeineSnapshotSchema.Type;
+
 export const TodayMode = Schema.Literals(["Personal", "Work"]);
 export type TodayMode = typeof TodayMode.Type;
 

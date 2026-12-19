@@ -1,4 +1,5 @@
 import {
+  BodyCaffeineSnapshotSchema,
   OrchestratorMcpFailure,
   TodayActAction,
   TodayCard,
@@ -125,7 +126,7 @@ const TodayActTool = Tool.make("t3_today_act", {
 const TodayBodyReadTool = Tool.make("t3_today_body_read", {
   ...shared,
   description:
-    "Read the Personal Today Body health log: today's check-ins (steps, sleep, bed, wake, walk, protein, mobility, back), recent days, 7d/28d averages, and streaks.",
+    "Read the Personal Today Body health log: today's check-ins (steps, sleep, bed, wake, walk, protein, mobility, back), recent days, 7d/28d averages, streaks, and live caffeine status.",
   parameters: Schema.Struct({
     days: Schema.optionalKey(
       Schema.Int.annotate({ description: "Recent days to return (default 14, max 90)." }),
@@ -139,6 +140,7 @@ const TodayBodyReadTool = Tool.make("t3_today_body_read", {
     fetchedAt: Schema.Number,
     today: Schema.optional(Schema.String),
     todayEntry: Schema.optional(BodyDaySummary),
+    caffeine: Schema.optional(BodyCaffeineSnapshotSchema),
     usualSteps: Schema.optional(Schema.Int),
     totalTrackedDays: Schema.Int,
     averages: Schema.Struct({

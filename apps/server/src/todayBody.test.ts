@@ -6,7 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import { bodyStore, validCheckIn } from "./todayBody.ts";
+import { bodyStore, summarizeBodySnapshot, validCheckIn } from "./todayBody.ts";
 
 const isRequest = Schema.is(BodyRequest);
 it("rejects strength, fabricated sensor values and invalid check-ins", () => {
@@ -172,5 +172,117 @@ it.effect(
         reread!.observations.find((o) => o.day === "2026-12-18" && o.field === "wake")?.source,
         "manual",
       );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "parses caffeineHistory from routine.json with America/Chicago day bucketing, streak, and summary",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const paths = {
+        database: path.join(dir, "test.sqlite3"),
+        steps: path.join(dir, "health-connect-steps.json"),
+        routine: path.join(dir, "routine.json"),
+      };
+      yield* fs.writeFileString(paths.database, "");
+      yield* TestClock.setTime(Date.parse("2026-12-19T15:20:00-06:00"));
+
+      yield* fs.writeFileString(
+        paths.routine,
+        JSON.stringify({
+          lastCaffeine: "2026-12-10T18:40:00+00:00",
+          caffeineHistory: {
+            schemaVersion: 1,
+            capturedAt: "2026-12-19T21:16:23.090972Z",
+            sleepTarget: {
+              bedtime: "2026-12-20T09:00:00Z",
+              timeZone: "America/Chicago",
+              sleepLimitMg: 50,
+            },
+            level: {
+              nowMg: 0,
+              atBedMg: 0,
+            },
+            lastDoseAt: "2026-12-10T18:40:00Z",
+            doses: [
+              // 2026-12-09T02:30:00Z is 2026-12-08 8:30 PM CST -> buckets into 2026-12-08.
+              { id: "d2", at: "2026-12-09T02:30:00Z" },
+              { id: "d1", at: "2026-12-08T19:28:00Z" },
+              { id: "d3", at: "2026-12-10T18:40:00Z" },
+            ],
+          },
+        }),
+      );
+
+      const snap = yield* bodyStore(paths, { kind: "read" });
+      assert.isDefined(snap?.caffeine);
+      assert.deepStrictEqual(snap!.caffeine, {
+        capturedAt: "2026-12-19T21:16:23.090972Z",
+        nowMg: 0,
+        atBedMg: 0,
+        sleepLimitMg: 50,
+        lastDoseAt: "2026-12-10T18:40:00Z",
+        todayDoses: 0,
+        dosesByDay: {
+          "2026-12-08": 2,
+          "2026-12-10": 1,
+        },
+        lastDoseTimeByDay: {
+          "2026-12-08": "2026-12-09T02:30:00Z",
+          "2026-12-10": "2026-12-10T18:40:00Z",
+        },
+        caffeineFreeDays: 9,
+      });
+
+      const summary = summarizeBodySnapshot(snap!, 14);
+      assert.deepStrictEqual(summary.caffeine, snap!.caffeine);
+
+      // Active caffeine day with decimal levels and missing optional sleepTarget.
+      yield* fs.writeFileString(
+        paths.routine,
+        JSON.stringify({
+          caffeineHistory: {
+            level: { nowMg: 124.6, atBedMg: 38.2 },
+            doses: [
+              { id: "t1", at: "2026-12-19T16:15:00Z" },
+              { id: "t2", at: "2026-12-19T19:45:00Z" },
+            ],
+          },
+        }),
+      );
+
+      const active = yield* bodyStore(paths, { kind: "read" });
+      assert.deepStrictEqual(active?.caffeine, {
+        nowMg: 125,
+        atBedMg: 38,
+        lastDoseAt: "2026-12-19T19:45:00Z",
+        todayDoses: 2,
+        dosesByDay: {
+          "2026-12-19": 2,
+        },
+        lastDoseTimeByDay: {
+          "2026-12-19": "2026-12-19T19:45:00Z",
+        },
+      });
+      assert.isUndefined(active?.caffeine?.caffeineFreeDays);
+
+      // Fallback to top-level lastCaffeine when caffeineHistory is absent.
+      yield* fs.writeFileString(
+        paths.routine,
+        JSON.stringify({
+          lastCaffeine: "2026-12-17T18:00:00Z",
+        }),
+      );
+      const fallback = yield* bodyStore(paths, { kind: "read" });
+      assert.deepStrictEqual(fallback?.caffeine, {
+        lastDoseAt: "2026-12-17T18:00:00Z",
+        todayDoses: 0,
+        dosesByDay: {},
+        lastDoseTimeByDay: {},
+        caffeineFreeDays: 2,
+      });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

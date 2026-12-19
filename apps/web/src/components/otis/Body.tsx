@@ -6,6 +6,7 @@ import {
   CalendarDaysIcon,
   CheckIcon,
   ChevronDownIcon,
+  CoffeeIcon,
   DumbbellIcon,
   FlameIcon,
   FootprintsIcon,
@@ -17,7 +18,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useState, type PointerEvent, type ReactNode } from "react";
-import type { BodyRequest, BodySnapshot } from "@t3tools/contracts";
+import type { BodyCaffeineSnapshot, BodyRequest, BodySnapshot } from "@t3tools/contracts";
 import {
   average,
   bodyDays,
@@ -26,6 +27,8 @@ import {
   clockMinutes,
   clockSpread,
   clockTime,
+  clockTime12h,
+  formatChicagoDateTime12h,
   streak,
   tracked,
   usual,
@@ -403,6 +406,7 @@ function Habit({
   title,
   why,
   days = 0,
+  badge,
   locked = false,
   className,
   children,
@@ -413,6 +417,7 @@ function Habit({
   why: string;
   /** Current logging streak in days. */
   days?: number;
+  badge?: ReactNode;
   locked?: boolean;
   children: ReactNode;
 }) {
@@ -435,6 +440,7 @@ function Habit({
             {gt`Locked`}
           </span>
         )}
+        {badge}
         {days > 1 && (
           <span className="inline-flex items-center gap-1 rounded-full bg-foreground/10 px-2 py-0.5 text-sm font-medium">
             <FlameIcon aria-hidden className="size-4 text-warning" />
@@ -445,6 +451,150 @@ function Habit({
       <p className="mt-2 text-muted-foreground">{why}</p>
       {children}
     </article>
+  );
+}
+
+function CaffeineSummaryPill({ caffeine }: { readonly caffeine: BodyCaffeineSnapshot }) {
+  const gt = useGT();
+  const nowMg = caffeine.nowMg ?? 0;
+  const atBedMg = caffeine.atBedMg;
+  const todayDoses = caffeine.todayDoses;
+  const freeDays = caffeine.caffeineFreeDays ?? 0;
+  const isCaffeineFree = todayDoses === 0 && nowMg === 0;
+
+  const label = isCaffeineFree
+    ? freeDays > 0
+      ? gt`0 mg caffeine · ${{ days: freeDays }}d free`
+      : gt`0 mg caffeine`
+    : todayDoses > 0
+      ? atBedMg !== undefined
+        ? gt`${{ nowMg }} mg now (${{ doses: todayDoses }} today) · ${{ atBedMg }} mg at bed`
+        : gt`${{ nowMg }} mg now (${{ doses: todayDoses }} today)`
+      : atBedMg !== undefined
+        ? gt`${{ nowMg }} mg now · ${{ atBedMg }} mg at bed`
+        : gt`${{ nowMg }} mg caffeine now`;
+
+  return (
+    <span data-body-caffeine-pill className="inline-flex items-center gap-1.5 tabular-nums">
+      <span
+        className={cn(
+          "size-2 shrink-0 rounded-full",
+          isCaffeineFree ? "bg-muted-foreground/60" : "bg-warning",
+        )}
+      />
+      {label}
+    </span>
+  );
+}
+
+function CaffeineCard({
+  caffeine,
+  recent,
+  week,
+  className,
+}: {
+  readonly caffeine: BodyCaffeineSnapshot;
+  readonly recent: readonly BodyDay[];
+  readonly week: number;
+  readonly className: string;
+}) {
+  const gt = useGT();
+  const nowMg = caffeine.nowMg;
+  const atBedMg = caffeine.atBedMg;
+  const sleepLimitMg = caffeine.sleepLimitMg;
+  const todayDoses = caffeine.todayDoses;
+  const freeDays = caffeine.caffeineFreeDays ?? 0;
+  const isCaffeineFree = todayDoses === 0 && (nowMg ?? 0) === 0;
+  const lastDoseLabel = caffeine.lastDoseAt
+    ? formatChicagoDateTime12h(caffeine.lastDoseAt)
+    : undefined;
+  const overSleepLimit =
+    atBedMg !== undefined && sleepLimitMg !== undefined && atBedMg > sleepLimitMg;
+  const maxDoses = Math.max(2, ...recent.map((day) => day.caffeineDoses ?? 0));
+  const activeDays28 = recent.filter((day) => (day.caffeineDoses ?? 0) > 0).length;
+
+  return (
+    <Habit
+      className={className}
+      icon={CoffeeIcon}
+      title={gt`Caffeine`}
+      why={gt`Synced from your phone. Track active levels against your bedtime limit alongside your sleep window.`}
+      badge={
+        isCaffeineFree && freeDays > 0 ? (
+          <span
+            data-caffeine-free-badge
+            className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2.5 py-0.5 text-sm font-medium text-foreground tabular-nums"
+          >
+            {gt`${{ days: freeDays }}d caffeine-free`}
+          </span>
+        ) : undefined
+      }
+    >
+      <p className="mt-3 text-3xl font-semibold tabular-nums">
+        {nowMg !== undefined
+          ? nowMg === 0
+            ? gt`0 mg`
+            : gt`${{ mg: nowMg }} mg now`
+          : todayDoses === 1
+            ? gt`1 dose today`
+            : gt`${{ count: todayDoses }} doses today`}
+      </p>
+      <p className="text-sm text-muted-foreground tabular-nums">
+        {lastDoseLabel
+          ? gt`Last dose ${{ when: lastDoseLabel }}`
+          : gt`No caffeine doses logged yet`}
+      </p>
+
+      <div className="mt-3 grid grid-cols-3 gap-2">
+        <Stat label={gt`Now`} value={nowMg !== undefined ? gt`${{ mg: nowMg }} mg` : "–"} />
+        <Stat
+          label={gt`At bedtime`}
+          value={atBedMg !== undefined ? gt`${{ mg: atBedMg }} mg` : "–"}
+        >
+          {sleepLimitMg !== undefined && (
+            <p
+              className={cn(
+                "truncate text-xs tabular-nums",
+                overSleepLimit ? "font-medium text-warning" : "text-muted-foreground",
+              )}
+            >
+              {gt`Target ≤ ${{ limit: sleepLimitMg }} mg`}
+            </p>
+          )}
+        </Stat>
+        <Stat
+          label={gt`Today`}
+          value={todayDoses === 1 ? gt`1 dose` : gt`${{ count: todayDoses }} doses`}
+        >
+          <p className="truncate text-xs text-muted-foreground tabular-nums">
+            {gt`${{ active: activeDays28 }} of 28d logged`}
+          </p>
+        </Stat>
+      </div>
+
+      <Chart
+        days={recent}
+        week={week}
+        label={gt`Daily doses`}
+        mark={(day) => {
+          const doses = day.caffeineDoses ?? 0;
+          return doses > 0 ? { bottom: 0, height: (doses / maxDoses) * 100 } : undefined;
+        }}
+        describe={(day) => {
+          const doses = day.caffeineDoses ?? 0;
+          if (doses === 0) return gt`0 doses (caffeine-free)`;
+          const lastTime = day.lastCaffeineDoseAt
+            ? clockTime12h(day.lastCaffeineDoseAt)
+            : undefined;
+          if (lastTime) {
+            return doses === 1
+              ? gt`1 dose · ${{ time: lastTime }}`
+              : gt`${{ count: doses }} doses · last ${{ time: lastTime }}`;
+          }
+          return doses === 1 ? gt`1 dose` : gt`${{ count: doses }} doses`;
+        }}
+      />
+    </Habit>
   );
 }
 
@@ -563,6 +713,7 @@ export function BodySummaryStrip({
             <span className="size-2 shrink-0 rounded-full bg-success" />
             {gt`${{ done }} of 4 check-ins`}
           </span>
+          {snapshot.caffeine && <CaffeineSummaryPill caffeine={snapshot.caffeine} />}
         </span>
       </span>
       <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
@@ -1065,7 +1216,7 @@ export function Body({
             </Habit>
 
             <Habit
-              className="order-5"
+              className="order-6"
               icon={BeefIcon}
               title={gt`Protein`}
               why={gt`One tap a day shows how often your meals include protein.`}
@@ -1131,8 +1282,17 @@ export function Body({
               />
             </Habit>
 
+            {snapshot?.caffeine && (
+              <CaffeineCard
+                className="order-5"
+                caffeine={snapshot.caffeine}
+                recent={recent}
+                week={current.length}
+              />
+            )}
+
             <Habit
-              className="order-6"
+              className="order-7"
               icon={PersonStandingIcon}
               title={gt`5-minute mobility`}
               why={gt`Log your five minutes and rate your back, so you can see the two side by side.`}
@@ -1163,7 +1323,7 @@ export function Body({
             </Habit>
 
             <Habit
-              className="order-7"
+              className="order-8"
               icon={DumbbellIcon}
               title={gt`Strength`}
               why={gt`This log stays locked until your care team clears strength work and the surgery team confirms it.`}

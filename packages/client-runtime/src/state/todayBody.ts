@@ -11,6 +11,8 @@ export type BodyDay = {
   sleepSource?: BodySource;
   sleepConfidence?: number;
   sleepBasis?: string;
+  caffeineDoses?: number;
+  lastCaffeineDoseAt?: string;
 } & Partial<Record<BodyField, number>>;
 
 const dayMs = 86400000;
@@ -83,6 +85,14 @@ export function bodyDays(snapshot: BodySnapshot) {
       bed = row.bed;
       bedSource = rowBedSource;
     }
+    const caffeineDoses = snapshot.caffeine?.dosesByDay[date];
+    if (caffeineDoses !== undefined) {
+      row.caffeineDoses = caffeineDoses;
+    }
+    const lastCaffeineDoseAt = snapshot.caffeine?.lastDoseTimeByDay[date];
+    if (lastCaffeineDoseAt !== undefined) {
+      row.lastCaffeineDoseAt = lastCaffeineDoseAt;
+    }
     days.push(row);
   }
   return days;
@@ -145,6 +155,28 @@ const localTime = new Intl.DateTimeFormat("en-GB", {
   hourCycle: "h23",
 });
 export const clockTime = (at: number) => localTime.format(at);
+const localTime12h = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Chicago",
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+});
+const localDateShort = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Chicago",
+  month: "short",
+  day: "numeric",
+});
+const normalizeSpaces = (value: string) => value.replace(/\s+/g, " ").trim();
+export function clockTime12h(at: number | string): string | undefined {
+  const ms = typeof at === "string" ? Date.parse(at) : at;
+  if (!Number.isFinite(ms)) return undefined;
+  return normalizeSpaces(localTime12h.format(ms));
+}
+export function formatChicagoDateTime12h(at: number | string): string | undefined {
+  const ms = typeof at === "string" ? Date.parse(at) : at;
+  if (!Number.isFinite(ms)) return undefined;
+  return `${normalizeSpaces(localDateShort.format(ms))} · ${normalizeSpaces(localTime12h.format(ms))}`;
+}
 export function clockMinutes(at: number) {
   const parts = clockTime(at).split(":");
   return Number(parts[0]) * 60 + Number(parts[1]);

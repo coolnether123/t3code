@@ -132,3 +132,110 @@ it("renders inferred sleep with Estimated badge, 20:00->14:00 axis, and 1-tap Co
   expect(requests.at(-1)).toEqual({ kind: "confirmSleep", day: "2026-12-17" });
   expect(screen.container.querySelector("[data-sleep-estimated]")).toBeNull();
 });
+
+it("displays caffeine-free streak in BodySummaryStrip and Caffeine card with 12h CST timestamps", async () => {
+  await page.viewport(1440, 844);
+  const body: BodySnapshot = {
+    today: "2026-12-19",
+    observations: [{ day: "2026-12-19", field: "steps", value: 4200, at: 1 }],
+    caffeine: {
+      capturedAt: "2026-12-19T21:16:23.090972Z",
+      nowMg: 0,
+      atBedMg: 0,
+      sleepLimitMg: 50,
+      lastDoseAt: "2026-12-10T18:40:00Z",
+      todayDoses: 0,
+      dosesByDay: {
+        "2026-12-08": 1,
+        "2026-12-09": 1,
+        "2026-12-10": 1,
+      },
+      lastDoseTimeByDay: {
+        "2026-12-08": "2026-12-08T19:28:00Z",
+        "2026-12-09": "2026-12-09T18:30:26.762Z",
+        "2026-12-10": "2026-12-10T18:40:00Z",
+      },
+      caffeineFreeDays: 9,
+    },
+  };
+
+  await using _screen = await render(
+    <SidebarProvider>
+      <TodayWorkspace
+        environmentId={EnvironmentId.make("test")}
+        onOpen={() => undefined}
+        read={() =>
+          Promise.resolve({
+            rows: "[]",
+            body,
+            fetchedAt: Date.parse("2026-12-19T21:17:00Z"),
+          })
+        }
+      />
+    </SidebarProvider>,
+  );
+
+  const strip = page.getByRole("button", { name: /Open Body/ });
+  await expect.element(strip).toMatchTextContent("0 mg caffeine · 9d free");
+
+  await strip.click();
+
+  await expect.element(page.getByRole("heading", { name: "Caffeine" })).toBeVisible();
+  await expect.element(page.getByText("9d caffeine-free")).toBeVisible();
+  await expect.element(page.getByText("Last dose Dec 10 · 12:40 PM")).toBeVisible();
+  await expect.element(page.getByText("Target ≤ 50 mg")).toBeVisible();
+  await expect
+    .element(page.getByRole("img", { name: /Daily doses, last 28 days/ }))
+    .toHaveAccessibleName(/Today: 0 doses \(caffeine-free\)/);
+});
+
+it("displays active caffeine levels and today's doses in BodySummaryStrip and Caffeine card", async () => {
+  await page.viewport(1440, 844);
+  const body: BodySnapshot = {
+    today: "2026-12-19",
+    observations: [{ day: "2026-12-19", field: "steps", value: 4200, at: 1 }],
+    caffeine: {
+      capturedAt: "2026-12-19T20:00:00Z",
+      nowMg: 125,
+      atBedMg: 38,
+      sleepLimitMg: 50,
+      lastDoseAt: "2026-12-19T19:45:00Z",
+      todayDoses: 2,
+      dosesByDay: {
+        "2026-12-19": 2,
+      },
+      lastDoseTimeByDay: {
+        "2026-12-19": "2026-12-19T19:45:00Z",
+      },
+    },
+  };
+
+  await using _screen = await render(
+    <SidebarProvider>
+      <TodayWorkspace
+        environmentId={EnvironmentId.make("test")}
+        onOpen={() => undefined}
+        read={() =>
+          Promise.resolve({
+            rows: "[]",
+            body,
+            fetchedAt: Date.parse("2026-12-19T20:00:00Z"),
+          })
+        }
+      />
+    </SidebarProvider>,
+  );
+
+  const strip = page.getByRole("button", { name: /Open Body/ });
+  await expect.element(strip).toMatchTextContent("125 mg now (2 today) · 38 mg at bed");
+
+  await strip.click();
+
+  await expect.element(page.getByText("125 mg now")).toBeVisible();
+  await expect.element(page.getByText("38 mg")).toBeVisible();
+  await expect.element(page.getByText("2 doses", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Last dose Dec 19 · 1:45 PM")).toBeVisible();
+  await expect
+    .element(page.getByRole("img", { name: /Daily doses, last 28 days/ }))
+    .toHaveAccessibleName(/Today: 2 doses · last 1:45 PM/);
+});
