@@ -242,6 +242,15 @@ export function otisSentenceSpans(text: string, maxChars = OTIS_MAX_SPAN_CHARS) 
     const trimmed = slice.trim();
     if (!trimmed) return;
     const start = baseStart + trimmedStart;
+    if (!result.length && maxChars > 360 && trimmed.length > 360) {
+      const opening = trimmed.slice(0, 360);
+      const mark = [...opening.matchAll(/[,;:—，、；：]/gu)].at(-1);
+      const split = mark && mark.index >= 180 ? mark.index + 1 : opening.lastIndexOf(" ");
+      const end = split > 0 ? split : /[\uD800-\uDBFF]$/.test(opening) ? 359 : 360;
+      pushSub(trimmed.slice(0, end), start);
+      pushSub(trimmed.slice(end), start + end);
+      return;
+    }
     if (trimmed.length <= maxChars) {
       result.push({ text: trimmed, start, end: start + trimmed.length });
       return;
@@ -275,6 +284,20 @@ export function createClipBoundaryTrimmer(
     0,
     Math.min(maxSilenceSamples, Math.round((sampleRate * KEPT_BOUNDARY_SILENCE_MS) / 1000)),
   );
+  const fadeSamples = Math.max(2, Math.round(sampleRate * 0.005));
+  let fadeIn = 0;
+  let tail: Uint8Array = new Uint8Array(0);
+  const fade = (samples: Uint8Array, leading: boolean) => {
+    const view = new DataView(samples.buffer, samples.byteOffset, samples.byteLength);
+    const count = Math.min(leading ? fadeIn : fadeSamples, samples.length / 2);
+    for (let i = 0; i < count; i++) {
+      const gain = leading
+        ? (fadeSamples - fadeIn + i) / (fadeSamples - 1)
+        : (count - 1 - i) / Math.max(1, count - 1);
+      view.setInt16(i * 2, Math.round(view.getInt16(i * 2, true) * gain), true);
+    }
+    if (leading) fadeIn -= count;
+  };
   let carryByte: number | null = null;
   let seenSpeech = !options.trimLeading;
   let leadingSilenceChunks: Uint8Array[] = [];
@@ -376,6 +399,7 @@ export function createClipBoundaryTrimmer(
       if (firstLoud > 0) {
         leadingSilenceChunks.push(aligned.subarray(0, firstLoud * 2).slice());
       }
+      if (totalLeading > maxSilenceSamples) fadeIn = fadeSamples;
       const keepCount = totalLeading > maxSilenceSamples ? keptSilenceSamples : totalLeading;
       if (keepCount > 0) {
         const kept = sliceTailBytes(leadingSilenceChunks, keepCount * 2);
@@ -389,7 +413,11 @@ export function createClipBoundaryTrimmer(
       activeStartSample = firstLoud;
     }
 
-    const active = aligned.subarray(activeStartSample * 2);
+    let active = aligned.subarray(activeStartSample * 2);
+    if (fadeIn) {
+      active = new Uint8Array(active);
+      fade(active, true);
+    }
     if (!options.trimTrailing) {
       if (active.byteLength > 0) {
         outputParts.push(active);
@@ -413,22 +441,16 @@ export function createClipBoundaryTrimmer(
       return concatBytes(outputParts, outputBytes);
     }
 
-    // Speech resumed after a mid-clip silence run: flush the held mid-clip silence intact.
-    if (trailingSilenceChunks.length > 0) {
-      for (const held of trailingSilenceChunks) {
-        outputParts.push(held);
-        outputBytes += held.byteLength;
-      }
-      trailingSilenceChunks = [];
-      trailingSilenceSamples = 0;
-    }
-
+    // Retain just the last ramp until we know whether the following silence is a join.
     const loudEndByte = (lastLoud + 1) * 2;
-    const loudPart = active.subarray(0, loudEndByte);
-    if (loudPart.byteLength > 0) {
-      outputParts.push(loudPart);
-      outputBytes += loudPart.byteLength;
-    }
+    const parts = [tail, ...trailingSilenceChunks, active.subarray(0, loudEndByte)];
+    const length = tail.length + trailingSilenceSamples * 2 + loudEndByte;
+    const keep = Math.min(length, fadeSamples * 2);
+    tail = sliceTailBytes(parts, keep);
+    outputParts.push(concatBytes(parts, length - keep));
+    outputBytes += length - keep;
+    trailingSilenceChunks = [];
+    trailingSilenceSamples = 0;
 
     const tailSilence = active.subarray(loudEndByte);
     if (tailSilence.byteLength > 0) {
@@ -448,10 +470,12 @@ export function createClipBoundaryTrimmer(
       leadingSilenceSamples = 0;
       return out;
     }
-    if (!options.trimTrailing || trailingSilenceSamples === 0) return new Uint8Array(0);
+    if (!options.trimTrailing) return new Uint8Array(0);
+    if (trailingSilenceSamples > maxSilenceSamples) fade(tail, false);
     const keepSamples =
       trailingSilenceSamples > maxSilenceSamples ? keptSilenceSamples : trailingSilenceSamples;
-    const out = concatBytes(trailingSilenceChunks, keepSamples * 2);
+    const out = concatBytes([tail, ...trailingSilenceChunks], tail.length + keepSamples * 2);
+    tail = new Uint8Array(0);
     trailingSilenceChunks = [];
     trailingSilenceSamples = 0;
     return out;

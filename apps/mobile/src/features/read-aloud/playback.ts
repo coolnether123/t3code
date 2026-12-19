@@ -197,18 +197,11 @@ export const readAloudController = createReadAloudController(
       });
     }
     const speech = await environmentReadAloud.start(text, settings, signal, from, options);
-    const rate = speech.rate(settings.speed);
-    const hold = options?.hold === true;
-    // AVPlayer plays a stream of unknown length only at 1×, so iOS waits for the whole speech
-    // to play it faster or slower. In Notify mode (`hold`), both iOS and Android download to a
-    // local temp .mp3 file in the background so playback, exact duration, and scrubbing are instant.
+    signal.throwIfAborted();
     let file: File | null = null;
-    if (!hold && Platform.OS === "ios" && rate !== 1) {
-      file = await downloadSpeech(speech.url, signal);
-      if (file && signal.aborted) deleteSpeech(file);
-      signal.throwIfAborted();
-    }
-
+    let positionRequest: AbortController | undefined;
+    let seekVersion = 0;
+    let pendingTarget: number | undefined;
     let player: ReturnType<typeof createAudioPlayer> | null = null;
     let opensAt = 0;
     let stopped = false;
@@ -216,7 +209,6 @@ export const readAloudController = createReadAloudController(
     let currentSpeed = settings.speed;
     let lastKnownCurrentSeconds = 0;
     let lastKnownDurationSeconds: number | null = null;
-    const downloadAbort = new AbortController();
 
     const progressListeners = new Set<(progress: ReadAloudProgress) => void>();
     const generationListeners = new Set<(update: ReadAloudGenerationUpdate) => void>();
@@ -233,15 +225,20 @@ export const readAloudController = createReadAloudController(
     const session = createAudioPlaybackSession(
       {
         play() {
-          if (!pauseInBackground(settings)) ensurePlayer().play();
+          if (stopped || signal.aborted || pauseInBackground(settings)) return;
+          const activePlayer = ensurePlayer();
+          if (settings.backgroundPlayback)
+            activePlayer.setActiveForLockScreen(true, { title: "T3 Code", artist: "Read aloud" });
+          activePlayer.play();
         },
         pause: (deactivateSession) => player?.pause(deactivateSession),
       },
       false,
       (requested, reason) => {
         if (!requested) {
-          if (reason !== "pause") player?.setActiveForLockScreen(false);
-          readAloudController.pause();
+          if (reason !== "pause" && settings.backgroundPlayback)
+            player?.setActiveForLockScreen(false);
+          if (!stopped && !signal.aborted) readAloudController.pause();
         }
       },
       settings.backgroundPlayback,
@@ -252,13 +249,18 @@ export const readAloudController = createReadAloudController(
     const emitProgress = () => {
       if (stopped) return;
       const meta = timed.getMeta();
-      const playerCurrent = player ? opensAt + (player.currentTime ?? 0) : lastKnownCurrentSeconds;
+      const playerCurrent =
+        pendingTarget ?? (player ? opensAt + (player.currentTime ?? 0) : lastKnownCurrentSeconds);
       const durationSeconds =
         meta.durationSeconds ??
         (lastKnownDurationSeconds && lastKnownDurationSeconds > 0
           ? lastKnownDurationSeconds
           : null);
-      const bufferedSeconds = Math.max(meta.bufferedSeconds, durationSeconds ?? 0, playerCurrent);
+      const bufferedSeconds = Math.max(
+        meta.bufferedSeconds,
+        file ? (durationSeconds ?? 0) : 0,
+        playerCurrent,
+      );
       const snapshot: ReadAloudProgress = {
         currentSeconds: playerCurrent,
         bufferedSeconds,
@@ -305,6 +307,7 @@ export const readAloudController = createReadAloudController(
       const targetRate = speech.rate(currentSpeed);
       if (targetRate !== 1) created.setPlaybackRate(targetRate);
       created.addListener("playbackStatusUpdate", (status) => {
+        if (stopped || signal.aborted || player !== created) return;
         if (typeof status.currentTime === "number" && Number.isFinite(status.currentTime)) {
           lastKnownCurrentSeconds = opensAt + status.currentTime;
         }
@@ -319,12 +322,7 @@ export const readAloudController = createReadAloudController(
         emitProgress();
         if (status.didJustFinish) done();
         else if (status.error) fail(new Error("Could not play the generated speech."));
-        else if (
-          status.playing &&
-          session.requested &&
-          readAloudController.getSnapshot().status === "paused"
-        )
-          void readAloudController.resume();
+        else if (status.playing && session.requested) options?.onPlay?.();
         else if (
           session.requested &&
           status.isLoaded &&
@@ -343,68 +341,81 @@ export const readAloudController = createReadAloudController(
       return created;
     };
 
-    // In play mode, instantiate player eagerly (preserves existing behavior and speed handling).
-    let readyToPlay: Promise<void> | undefined;
-    if (hold) {
-      readyToPlay = (async () => {
-        const downloaded = await downloadSpeech(
-          speech.url,
-          AbortSignal.any([signal, downloadAbort.signal]),
-        );
-        if (stopped || signal.aborted || downloadAbort.signal.aborted) {
-          deleteSpeech(downloaded);
-          return;
-        }
-        file = downloaded;
-        readyFlag = true;
-        emitProgress();
-      })();
-    } else {
-      ensurePlayer();
-    }
-
+    const prepareReady = async (abort: AbortSignal) => {
+      if (file) return;
+      const downloaded = await downloadSpeech(speech.url, AbortSignal.any([signal, abort]));
+      if (stopped || signal.aborted || abort.aborted) {
+        deleteSpeech(downloaded);
+        return;
+      }
+      file = downloaded;
+      if (player) {
+        opensAt = 0;
+        player.replace(downloaded.uri);
+      }
+      readyFlag = true;
+      emitProgress();
+    };
+    const needsFile = () => Platform.OS === "ios" && speech.rate(currentSpeed) !== 1 && !file;
     const seekToSeconds = (seconds: number) => {
-      if (stopped || !Number.isFinite(seconds)) return false;
+      if (stopped || signal.aborted || !Number.isFinite(seconds)) return false;
       const target = Math.max(0, seconds);
+      const version = ++seekVersion;
+      positionRequest?.abort();
+      pendingTarget = target;
+      if (needsFile()) return true;
       const activePlayer = ensurePlayer();
       if (Platform.OS === "android" && !file) {
         // ExoPlayer cannot seek a stream of unknown length; the environment opens it there.
         opensAt = target;
         lastKnownCurrentSeconds = target;
-        activePlayer.replace(speech.urlAt(target));
+        const url = speech.urlAt(target);
+        activePlayer.replace(url);
+        pendingTarget = undefined;
+        const request = new AbortController();
+        positionRequest = request;
+        void speech.readSeekStart(url, request.signal).then((actual) => {
+          if (stopped || signal.aborted || version !== seekVersion || actual === undefined || file)
+            return;
+          opensAt = actual;
+          timed.refresh();
+          emitProgress();
+        });
         timed.refresh();
         emitProgress();
       } else {
         lastKnownCurrentSeconds = target;
         void activePlayer.seekTo(target).then(
           () => {
+            if (stopped || signal.aborted || version !== seekVersion) return;
+            pendingTarget = undefined;
             timed.refresh();
             emitProgress();
           },
-          () => {},
+          (error: Error) => {
+            if (!stopped && !signal.aborted && version === seekVersion) fail(error);
+          },
         );
       }
       return true;
     };
 
-    const canChangeRateInline = hold || Platform.OS !== "ios" || Boolean(file);
-
     return {
       play: async () => {
-        if (pauseInBackground(settings)) return;
-        // If toggled live from Notify -> Play mid-generation before file finishes, stream immediately.
-        if (!file && hold) {
-          downloadAbort.abort();
-        }
-        const activePlayer = ensurePlayer();
-        if (settings.backgroundPlayback)
-          activePlayer.setActiveForLockScreen(true, { title: "T3 Code", artist: "Read aloud" });
+        if (stopped || signal.aborted || pauseInBackground(settings)) return;
+        // AVPlayer ignores non-unit rates on streams of unknown length, even after leaving Notify.
+        if (needsFile()) await prepareReady(signal);
+        if (stopped || signal.aborted || pauseInBackground(settings)) return;
+        // A focus loss during activation leaves a paused player whose rate can still change.
+        ensurePlayer();
+        if (pendingTarget !== undefined) seekToSeconds(pendingTarget);
         if (!(await session.play())) throw new Error("Finish recording before reading aloud.");
       },
       pause: () => session.pause(),
       stop: () => {
         stopped = true;
-        downloadAbort.abort();
+        positionRequest?.abort();
+        seekVersion++;
         timed.stop();
         speech.cancel();
         stopWatching();
@@ -422,7 +433,7 @@ export const readAloudController = createReadAloudController(
         done();
       },
       finished,
-      ...(readyToPlay ? { readyToPlay } : {}),
+      prepareReady,
       words: (listener) => timed.subscribe(listener),
       seek: (at) => {
         const seconds = timed.secondsAt(at);
@@ -431,15 +442,12 @@ export const readAloudController = createReadAloudController(
       },
       seekSeconds: seekToSeconds,
       // A new rate is ignored on an iOS stream, so the controller reads on from the current word.
-      ...(canChangeRateInline
-        ? {
-            setSpeed: (speed: number) => {
-              currentSpeed = speed;
-              if (player) player.setPlaybackRate(speech.rate(speed));
-              timed.refresh();
-            },
-          }
-        : {}),
+      canSetSpeed: () => Platform.OS !== "ios" || Boolean(file),
+      setSpeed: (speed: number) => {
+        currentSpeed = speed;
+        player?.setPlaybackRate(speech.rate(speed));
+        timed.refresh();
+      },
       levels: (listener) => timed.followLevels(listener),
       subscribeProgress: (listener) => {
         progressListeners.add(listener);
@@ -468,11 +476,18 @@ export const readAloudController = createReadAloudController(
   prepareReadAloudMath,
   {
     onReady: ({ durationSeconds }) => {
+      const ready = readAloudController.getReadingToken();
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       if (AppState.currentState !== "active") {
         void Promise.all([Notifications.getPermissionsAsync(), getMessages()])
           .then(([perms, resolve]) => {
-            if (!perms.granted) return;
+            if (
+              !perms.granted ||
+              ready?.aborted ||
+              readAloudController.getSnapshot().status !== "ready" ||
+              AppState.currentState === "active"
+            )
+              return;
             const body =
               durationSeconds !== null && durationSeconds > 0
                 ? resolve(msg("{duration} ready to listen."), {

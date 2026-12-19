@@ -11,6 +11,10 @@ it("counts MP3 playing time across split chunks and after an ID3 tag", () => {
   const duration = mp3Duration();
   for (let at = 0; at < bytes.length; at += 7) duration.push(bytes.subarray(at, at + 7));
   expect(duration.seconds).toBeCloseTo((2 * 1152) / 44100, 9);
+  expect(duration.frameAtTime(0)?.offset).toBe(tag.length);
+  expect(duration.frameAtTime(0.04)?.offset).toBe(tag.length + frame.length);
+  expect(duration.frameAtTime(duration.seconds, 0.1)?.offset).toBe(tag.length + frame.length);
+  expect(duration.frameAtTime(duration.seconds)).toBeUndefined();
 });
 
 it("builds words from character alignment that spans chunks", () => {

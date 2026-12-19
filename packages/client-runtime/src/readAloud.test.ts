@@ -1,11 +1,12 @@
 import { expect, it, vi } from "vite-plus/test";
-import { DEFAULT_READ_ALOUD_SETTINGS, EnvironmentId } from "@t3tools/contracts";
+import { DEFAULT_READ_ALOUD_SETTINGS, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { readAloudTapAtShown } from "@t3tools/shared/read-aloud";
 import {
   createReadAloudController,
   createReadAloudWarmup,
   createTimedWords,
   readAloudButtonAction,
+  readAloudTimeline,
   resolveEffectiveReadAloudSettings,
   type ReadAloudProgress,
   type SpeechPlayback,
@@ -127,11 +128,21 @@ it.each(["prepare", "play"])("keeps a pause requested during %s", async (phase) 
     playing.resolve();
     if (phase === "play") await release.promise;
   });
-  const controller = createReadAloudController(async () => {
-    preparing.resolve();
-    if (phase === "prepare") await release.promise;
-    return { play, pause, stop: () => finished.resolve(), finished: finished.promise };
-  });
+  const controller = createReadAloudController(
+    async (_text, _settings, _signal, _from, options) => {
+      preparing.resolve();
+      if (phase === "prepare") await release.promise;
+      return {
+        play: async () => {
+          await play();
+          options?.onPlay?.();
+        },
+        pause,
+        stop: () => finished.resolve(),
+        finished: finished.promise,
+      };
+    },
+  );
   const run = controller.start("1", "reply", {
     ...DEFAULT_READ_ALOUD_SETTINGS,
     provider: "system",
@@ -720,7 +731,7 @@ it("supports notify-when-ready pre-rendering, live toggle mid-generation, skippi
         pause: () => {},
         stop: () => finished.resolve(),
         finished: finished.promise,
-        readyToPlay: ready.promise,
+        prepareReady: () => ready.promise,
         seek: (at) => {
           seeks.push(at);
           return true;
@@ -823,7 +834,7 @@ it("immediately begins playing when toggling Notify -> Play mid-generation", asy
       pause: () => {},
       stop: () => finished.resolve(),
       finished: finished.promise,
-      readyToPlay: neverReady.promise,
+      prepareReady: () => neverReady.promise,
     }),
     undefined,
     undefined,
@@ -844,4 +855,157 @@ it("immediately begins playing when toggling Notify -> Play mid-generation", asy
 
   controller.stop();
   await run;
+});
+
+it.each(["play", "seek", "stop"] as const)(
+  "cancels late Notify preparation on %s",
+  async (action) => {
+    const player = deferred<SpeechPlayback>();
+    const waiting = deferred<AbortSignal>();
+    const download = Promise.withResolvers<void>();
+    const finished = deferred<void>();
+    const play = vi.fn(async () => {});
+    const onReady = vi.fn();
+    const controller = createReadAloudController(() => player.promise, undefined, undefined, {
+      onReady,
+    });
+    const run = controller.start("reply", "one two", {
+      ...DEFAULT_READ_ALOUD_SETTINGS,
+      provider: "otis",
+    });
+    controller.setReadyBehavior("notify");
+    player.resolve({
+      play,
+      pause: () => {},
+      stop: () => finished.resolve(),
+      finished: finished.promise,
+      seekSeconds: () => true,
+      prepareReady: (signal) => {
+        waiting.resolve(signal);
+        return download.promise;
+      },
+    });
+    const signal = await waiting.promise;
+    expect(controller.getSnapshot().status).toBe("loading");
+    expect(play).not.toHaveBeenCalled();
+    controller.pause();
+    if (action === "play") controller.setReadyBehavior("play");
+    else if (action === "seek") controller.seekSeconds(4);
+    else controller.stop();
+    expect(signal.aborted).toBe(true);
+    download.reject(new Error("cancelled"));
+    if (action !== "stop") {
+      expect(controller.getSnapshot().status).toBe("paused");
+      await controller.resume();
+      await vi.waitFor(() => expect(controller.getSnapshot().status).toBe("playing"));
+      expect(play).toHaveBeenCalledOnce();
+      controller.stop();
+    }
+    await run;
+    expect(onReady).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().status).toBe("idle");
+  },
+);
+
+it("keeps a pending skip target until the player acknowledges it and retries at the failed word", async () => {
+  const seeks: number[] = [];
+  const starts: Array<number | undefined> = [];
+  const origin = {
+    threadRef: { threadId: ThreadId.make("a"), environmentId: EnvironmentId.make("host") },
+    routeThreadKey: "host:a",
+    threadTitle: "Reply",
+  };
+  let word: ((word: SpokenWord) => void) | undefined;
+  let failed: (() => void) | undefined;
+  const controller = createReadAloudController(
+    async (_text, _settings, _signal, from) => {
+      starts.push(from);
+      const finished = deferred<void>();
+      return {
+        play: async () => {},
+        pause: () => {},
+        stop: () => finished.resolve(),
+        finished: finished.promise,
+        seekSeconds: (value) => {
+          seeks.push(value);
+          return true;
+        },
+        words: (listener) => {
+          word = listener;
+          return () => {};
+        },
+        subscribeGeneration: (listener) => {
+          failed = () => listener({ failed: true });
+          return () => {};
+        },
+        subscribeProgress: (listener) => {
+          listener({
+            currentSeconds: 3,
+            bufferedSeconds: 22,
+            durationSeconds: null,
+            canSeek: true,
+            readyToPlay: false,
+          });
+          return () => {};
+        },
+      };
+    },
+    undefined,
+    undefined,
+    { getOrigin: () => (starts.length ? undefined : origin) },
+  );
+  const run = controller.start("a", "One two three.", {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "otis",
+  });
+  await vi.waitFor(() => expect(controller.getSnapshot().status).toBe("playing"));
+  controller.skipBy(5);
+  controller.skipBy(5);
+  controller.skipBy(-5);
+  expect(seeks).toEqual([8, 13, 8]);
+  expect(readAloudTimeline(controller.getProgress(), 0.5)).toEqual({
+    estimate: 44,
+    available: 22,
+    totalSeconds: 44,
+  });
+  word?.({ start: 4, end: 7 });
+  const stale = failed;
+  failed?.();
+  await run;
+  expect(controller.getSnapshot()).toMatchObject({ id: "a", status: "error", origin });
+  const retry = controller.retry();
+  await vi.waitFor(() => expect(controller.getSnapshot().status).toBe("playing"));
+  expect(starts).toEqual([undefined, 4]);
+  expect(controller.getSnapshot().origin).toEqual(origin);
+  stale?.();
+  await Promise.resolve();
+  expect(controller.getSnapshot().status).toBe("playing");
+  controller.stop();
+  await retry;
+  expect(controller.retry()).toBeNull();
+});
+
+it("retries timing reads with the same cursor and stops polling on reported failure", async () => {
+  vi.useFakeTimers();
+  try {
+    const load = vi
+      .fn(async (_after: number) => ({ done: false, failed: true, words: [] }))
+      .mockRejectedValueOnce(new Error("network"))
+      .mockRejectedValueOnce(new Error("network"));
+    const timed = createTimedWords({
+      text: "One",
+      load,
+      clock: () => ({ playing: false, seconds: 0, rate: 1 }),
+    });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(load).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(load).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(load.mock.calls.map(([after]) => after)).toEqual([0, 0, 0]);
+    expect(timed.getMeta().failed).toBe(true);
+    timed.stop();
+  } finally {
+    vi.useRealTimers();
+  }
 });

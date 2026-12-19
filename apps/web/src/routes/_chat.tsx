@@ -29,11 +29,7 @@ function GlobalReadAloudDock({
     readAloudController.subscribe,
     readAloudController.getSnapshot,
   );
-  const active =
-    state.status === "loading" ||
-    state.status === "ready" ||
-    state.status === "playing" ||
-    state.status === "paused";
+  const active = state.status !== "idle";
   if (!active || !state.id || state.id === "read-aloud-preview") return null;
 
   const origin = getReadAloudOrigin(state.id);

@@ -854,7 +854,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
             if (markdown === null) return;
             const id = `${routeThreadKey}:${messageId}`;
             if (citationThreadRef) {
-              setReadAloudOrigin(id, { threadRef: citationThreadRef, routeThreadKey });
+              setReadAloudOrigin(id, {
+                threadRef: citationThreadRef,
+                routeThreadKey,
+                threadTitle: markdown.trim().slice(0, 80),
+              });
             }
             const from = readAloudSourceAt(id, markdown, node, offset);
             void (
@@ -1532,7 +1536,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     timestampFormat,
     routeThreadKey,
     threadRef: citationThreadRef,
-    readAloudEnabled: readAloudSettings.provider !== "off",
+    readAloudEnabled: effectiveReadAloudSettings.provider !== "off",
     markdownCwd,
     resolvedTheme,
     workspaceRoot,

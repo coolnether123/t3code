@@ -1,3 +1,4 @@
+import { readAloudTimeline } from "@t3tools/client-runtime/read-aloud";
 import { READ_ALOUD_SPEEDS, type ReadAloudReadyBehavior } from "@t3tools/contracts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
@@ -58,11 +59,7 @@ export function ReadAloudBar({
   );
   const away = useSyncExternalStore(subscribeReadAloudAway, readAloudAway);
   const settings = useClientSettings((value) => value.readAloud);
-  const active =
-    state.status === "loading" ||
-    state.status === "ready" ||
-    state.status === "playing" ||
-    state.status === "paused";
+  const active = state.status !== "idle";
   const origin = getReadAloudOrigin(state.id);
   const matchesRoute =
     routeThreadKey === undefined
@@ -83,6 +80,53 @@ export function ReadAloudBar({
     return () => view.document.removeEventListener("play", pauseForMedia, true);
   }, [shown, view]);
   if (!shown) return null;
+  const back =
+    docked && onBackToChat ? (
+      <div className="flex min-w-0 items-center justify-between gap-2 px-2 py-1">
+        <span className="truncate font-medium">{origin?.threadTitle}</span>
+        <Badge
+          variant="info"
+          size="control"
+          render={<button type="button" onClick={onBackToChat} />}
+        >
+          <MessageSquareIcon className="size-3" />
+          {gt`Back to chat`}
+        </Badge>
+      </div>
+    ) : null;
+  if (state.status === "error")
+    return (
+      <ComposerBanner.Attachment>
+        <ComposerBanner.Root
+          variant="error"
+          className="pointer-coarse:[&_button]:min-h-10 pointer-coarse:[&_button]:min-w-10"
+          detached={docked}
+          role="toolbar"
+          aria-label={gt`Read aloud`}
+        >
+          {back}
+          <ComposerBanner.Row>
+            <ComposerBanner.Content>
+              <span role="alert" className="line-clamp-2">
+                {state.error || gt`Could not read aloud`}
+              </span>
+            </ComposerBanner.Content>
+            <ComposerBanner.Actions>
+              <Button
+                size="xs-pill"
+                variant="secondary"
+                onClick={() => void readAloudController.retry()}
+              >{gt`Retry`}</Button>
+              <Button
+                size="xs-pill"
+                variant="ghost"
+                onClick={readAloudController.stop}
+              >{gt`Dismiss`}</Button>
+            </ComposerBanner.Actions>
+          </ComposerBanner.Row>
+        </ComposerBanner.Root>
+      </ComposerBanner.Attachment>
+    );
 
   const isLoading = state.status === "loading";
   const isReady = state.status === "ready";
@@ -126,8 +170,38 @@ export function ReadAloudBar({
 
   return (
     <ComposerBanner.Attachment className="transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none">
-      <ComposerBanner.Root role="toolbar" aria-label={gt`Read aloud`}>
-        <ComposerBanner.Row>
+      <ComposerBanner.Root
+        role="toolbar"
+        aria-label={gt`Read aloud`}
+        detached={docked}
+        className="pointer-coarse:[&_button]:min-h-10 pointer-coarse:[&_button]:min-w-10"
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (
+            event.defaultPrevented ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.shiftKey ||
+            (event.target instanceof Element &&
+              event.target.closest(
+                'input,textarea,select,button,[contenteditable],[role="button"],[role="menu"],[role="menuitem"],[role="slider"],[role="textbox"],[role="combobox"]',
+              ))
+          )
+            return;
+          if (event.key === " ") {
+            event.preventDefault();
+            if (event.repeat) return;
+            if (isPaused || isReady) void readAloudController.resume();
+            else readAloudController.pause();
+          } else if (canSeek && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+            event.preventDefault();
+            readAloudController.skipBy(event.key === "ArrowLeft" ? -5 : 5);
+          }
+        }}
+      >
+        {back}
+        <ComposerBanner.Row layout="wrap-actions">
           <ComposerBanner.Content className="gap-1">
             <BarButton
               label={gt`Previous section`}
@@ -185,16 +259,7 @@ export function ReadAloudBar({
             </span>
           </ComposerBanner.Content>
           <ComposerBanner.Actions className="flex-nowrap">
-            {docked && onBackToChat ? (
-              <Badge
-                variant="info"
-                size="control"
-                render={<button type="button" onClick={onBackToChat} />}
-              >
-                <MessageSquareIcon className="size-3" />
-                {gt`Back to chat`}
-              </Badge>
-            ) : !docked && away ? (
+            {!docked && away ? (
               <Badge
                 variant="info"
                 size="control"
@@ -223,8 +288,8 @@ export function ReadAloudBar({
                       ) : (
                         <ZapIcon className="size-3" />
                       )}
-                      <span className="hidden @min-[480px]:inline">
-                        {readyBehavior === "notify" ? gt`Notify` : gt`Auto-play`}
+                      <span className="hidden @min-[620px]:inline">
+                        {readyBehavior === "notify" ? gt`Notify when ready` : gt`Play when ready`}
                       </span>
                     </Button>
                   }
@@ -266,14 +331,25 @@ export function ReadAloudBar({
             </BarButton>
           </ComposerBanner.Actions>
         </ComposerBanner.Row>
-        {canSeek ? <ReadAloudScrubber isLoading={isLoading} /> : null}
+        {canSeek ? (
+          <ReadAloudScrubber
+            isLoading={isLoading}
+            fraction={hasChunks ? Math.min(1, completedChunks / state.totalChunks!) : 0}
+          />
+        ) : null}
       </ComposerBanner.Root>
     </ComposerBanner.Attachment>
   );
 }
 
 /** Isolated high-frequency progress scrubber so timeline ticks never re-render the parent bar or chat. */
-function ReadAloudScrubber({ isLoading }: { readonly isLoading: boolean }) {
+function ReadAloudScrubber({
+  isLoading,
+  fraction,
+}: {
+  readonly isLoading: boolean;
+  readonly fraction: number;
+}) {
   const gt = useGT();
   const progress = useSyncExternalStore(
     readAloudController.subscribeProgress,
@@ -282,22 +358,17 @@ function ReadAloudScrubber({ isLoading }: { readonly isLoading: boolean }) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [draggingSeconds, setDraggingSeconds] = useState<number | null>(null);
 
-  const totalSeconds = Math.max(
-    progress.durationSeconds ?? 0,
-    progress.bufferedSeconds,
-    progress.currentSeconds,
-  );
+  const { estimate, available: maxSeekable, totalSeconds } = readAloudTimeline(progress, fraction);
   const displayCurrent = draggingSeconds ?? progress.currentSeconds;
-  const maxSeekable = totalSeconds > 0 ? totalSeconds : 0;
-  const playedPct = maxSeekable > 0 ? Math.min(100, (displayCurrent / maxSeekable) * 100) : 0;
+  const playedPct = totalSeconds > 0 ? Math.min(100, (displayCurrent / totalSeconds) * 100) : 0;
   const bufferedPct =
-    maxSeekable > 0 ? Math.min(100, (progress.bufferedSeconds / maxSeekable) * 100) : 0;
+    totalSeconds > 0 ? Math.min(100, (progress.bufferedSeconds / totalSeconds) * 100) : 0;
 
   const secondsFromClientX = (clientX: number) => {
     const rect = trackRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || maxSeekable <= 0) return 0;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    return ratio * maxSeekable;
+    return Math.min(maxSeekable, ratio * totalSeconds);
   };
 
   return (
@@ -315,7 +386,7 @@ function ReadAloudScrubber({ isLoading }: { readonly isLoading: boolean }) {
         aria-valuenow={Math.round(displayCurrent)}
         aria-valuetext={`${formatTime(displayCurrent)} / ${formatTime(maxSeekable)}`}
         className={cn(
-          "group/scrubber relative flex h-4 flex-1 touch-none items-center select-none",
+          "group/scrubber relative flex h-4 pointer-coarse:h-10 flex-1 touch-none items-center select-none",
           maxSeekable > 0 ? "cursor-pointer" : "cursor-default opacity-60",
         )}
         onPointerDown={(event) => {
@@ -352,6 +423,13 @@ function ReadAloudScrubber({ isLoading }: { readonly isLoading: boolean }) {
         }}
       >
         <div className="relative h-1 w-full overflow-hidden rounded-full bg-foreground/12 transition-[height] group-hover/scrubber:h-1.5">
+          {fraction > 0 && fraction < 1 ? (
+            <div
+              aria-hidden
+              className="absolute inset-y-0 left-0 bg-primary/15"
+              style={{ width: `${fraction * 100}%` }}
+            />
+          ) : null}
           {bufferedPct > 0 ? (
             <div
               className={cn(
@@ -382,9 +460,11 @@ function ReadAloudScrubber({ isLoading }: { readonly isLoading: boolean }) {
       <span className="w-9 shrink-0 text-2xs text-muted-foreground tabular-nums">
         {progress.durationSeconds !== null
           ? formatTime(progress.durationSeconds)
-          : progress.bufferedSeconds > 0
-            ? `${formatTime(progress.bufferedSeconds)}+`
-            : "0:00"}
+          : estimate > 0
+            ? `≈${formatTime(estimate)}`
+            : progress.bufferedSeconds > 0
+              ? `${formatTime(progress.bufferedSeconds)}+`
+              : "0:00"}
       </span>
     </div>
   );

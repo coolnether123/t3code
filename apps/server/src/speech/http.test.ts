@@ -17,6 +17,7 @@ import {
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
   type SpeechSynthesisCatalog,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+  SPEECH_SYNTHESIS_AUDIO_PATH,
   SPEECH_SYNTHESIS_MAX_TEXT,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
@@ -722,6 +723,50 @@ effectIt.effect(
         "The environment failed to answer this request (internal_error).",
       );
     }),
+);
+
+effectIt.effect("exposes the actual frame clock for HEAD and ranges relative to a seek", () =>
+  Effect.gen(function* () {
+    const { handler, dispose } = HttpRouter.toWebHandler(
+      SpeechSynthesisStreams.speechSynthesisAudioRouteLayer.pipe(
+        Layer.provide(
+          makeSpeechSynthesisStreams({
+            readAudio: (_, at) =>
+              Effect.succeed({
+                kind: "complete",
+                bytes: Uint8Array.of(1, 2, 3),
+                startSeconds: at === 1.01 ? 0.993 : 0,
+              }),
+          }),
+        ),
+        Layer.provide(HttpServer.layerServices),
+        Layer.provide(NodeServices.layer),
+      ),
+      { disableLogger: true },
+    );
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const context = yield* Layer.build(NodeServices.layer);
+    const call = (init: RequestInit) =>
+      Effect.promise(() =>
+        handler(
+          new Request(
+            "http://localhost" + SPEECH_SYNTHESIS_AUDIO_PATH + "?token=test&at=1.01",
+            init,
+          ),
+          context,
+        ),
+      );
+    const head = yield* call({ method: "HEAD" });
+    expect(head.headers.get("x-audio-start-seconds")).toBe("0.993");
+    const range = yield* call({ headers: { range: "bytes=1-" } });
+    expect(range.status).toBe(206);
+    expect(range.headers.get("content-range")).toBe("bytes 1-2/3");
+    expect(range.headers.get("x-audio-start-seconds")).toBe("0.993");
+    expect(new Uint8Array(yield* Effect.promise(() => range.arrayBuffer()))).toEqual(
+      Uint8Array.of(2, 3),
+    );
+    expect((yield* call({ headers: { range: "bytes=3-" } })).status).toBe(416);
+  }),
 );
 
 effectIt.effect(

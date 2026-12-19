@@ -79,18 +79,24 @@ export function mp3FrameAt(bytes: Uint8Array, seconds: number) {
  * of later synthesis pieces start where the earlier pieces' audio ends.
  */
 export function mp3Duration() {
+  const frames: { offset: number; seconds: number }[] = [];
+  let length = 0;
   let carry = new Uint8Array(0);
   let skip = 0;
   let started = false;
   let seconds = 0;
   return {
     push(chunk: Uint8Array) {
-      let bytes = new Uint8Array(carry.length + chunk.length);
-      bytes.set(carry);
-      bytes.set(chunk, carry.length);
+      length += chunk.length;
+      let bytes = chunk;
+      if (carry.length) {
+        bytes = new Uint8Array(carry.length + chunk.length);
+        bytes.set(carry);
+        bytes.set(chunk, carry.length);
+      }
       if (!started) {
         if (bytes.length < 10) {
-          carry = bytes;
+          carry = bytes.slice();
           return;
         }
         started = true;
@@ -109,10 +115,25 @@ export function mp3Duration() {
           continue;
         }
         if (at + frame.length > bytes.length) break;
+        frames.push({ offset: length - bytes.length + at, seconds });
         seconds += frame.seconds;
         at += frame.length;
       }
       carry = bytes.slice(at);
+    },
+    get byteLength() {
+      return length;
+    },
+    frameAtTime(target: number, tolerance = 0) {
+      if (target > seconds + tolerance || (target >= seconds && !tolerance)) return undefined;
+      let low = 0;
+      let high = frames.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (frames[middle]!.seconds <= target) low = middle + 1;
+        else high = middle;
+      }
+      return frames[low - 1];
     },
     get seconds() {
       return seconds;

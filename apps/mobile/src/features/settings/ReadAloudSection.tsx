@@ -317,7 +317,7 @@ export function ReadAloudSection() {
             <ListActionRow
               label={gt`When ready`}
               detail={
-                settings.readyBehavior === "notify" ? gt`Notify when ready` : gt`Play automatically`
+                settings.readyBehavior === "notify" ? gt`Notify when ready` : gt`Play when ready`
               }
               onPress={() => setSheet("readyBehavior")}
             />
@@ -618,7 +618,7 @@ export function ReadAloudSection() {
               <ListSection>
                 {(
                   [
-                    ["play", gt`Play automatically`],
+                    ["play", gt`Play when ready`],
                     ["notify", gt`Notify when ready`],
                   ] as const
                 ).map(([behavior, label]) => (

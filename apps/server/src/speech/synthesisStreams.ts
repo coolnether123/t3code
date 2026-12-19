@@ -27,12 +27,7 @@ import * as CloudSpeech from "./CloudSpeech.ts";
 import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
 import * as OtisSpeechSynthesis from "./OtisSpeechSynthesis.ts";
 import * as SpeechAligner from "./SpeechAligner.ts";
-import {
-  MP3_ENCODER_DELAY_SAMPLES,
-  mp3Duration,
-  mp3FrameAt,
-  speechLevels,
-} from "./synthesisTimings.ts";
+import { MP3_ENCODER_DELAY_SAMPLES, mp3Duration, speechLevels } from "./synthesisTimings.ts";
 
 // A started stream nobody opens is abandoned.
 const UNREAD_GRACE: Duration.Input = "30 seconds";
@@ -74,6 +69,8 @@ type JobProgress = {
 
 type Job = {
   readonly chunks: Uint8Array[];
+  readonly offsets: number[];
+  complete?: Uint8Array;
   readonly words: SpeechSynthesisWord[];
   readonly levels: SpeechSynthesisLevel[];
   readonly duration: ReturnType<typeof mp3Duration>;
@@ -133,15 +130,6 @@ export class SpeechSynthesisStreams extends Context.Service<
     readonly cancel: (token: string) => Effect.Effect<void>;
   }
 >()("t3/speech/synthesisStreams/SpeechSynthesisStreams") {}
-
-function resolveSeekFrame(bytes: Uint8Array, durationSeconds: number, at: number) {
-  const direct = mp3FrameAt(bytes, at);
-  if (direct) return direct;
-  if (bytes.length > 0 && at <= durationSeconds + SEEK_BOUNDARY_TOLERANCE_SECONDS) {
-    return mp3FrameAt(bytes, Math.max(0, durationSeconds - 0.05)) ?? { offset: 0, seconds: 0 };
-  }
-  return undefined;
-}
 
 function parseByteRange(
   header: string | undefined,
@@ -223,6 +211,7 @@ const make = Effect.gen(function* () {
     const hold = request.hold === true;
     const job: Job = {
       chunks: [],
+      offsets: [],
       words: [],
       levels: [],
       duration: mp3Duration(),
@@ -267,6 +256,7 @@ const make = Effect.gen(function* () {
     const initialPrebufferSeconds = provider === "otis" ? 0.5 : 0;
     const publishChunk = (chunk: Uint8Array) =>
       Effect.sync(() => {
+        job.offsets.push(job.duration.byteLength);
         job.chunks.push(chunk);
         job.duration.push(chunk);
       }).pipe(
@@ -277,7 +267,7 @@ const make = Effect.gen(function* () {
             bufferedSeconds: round(job.duration.seconds),
           })),
         ),
-        Effect.andThen(
+        Effect.andThen(() =>
           job.duration.seconds >= initialPrebufferSeconds
             ? Deferred.succeed(first, undefined)
             : Effect.void,
@@ -326,14 +316,16 @@ const make = Effect.gen(function* () {
         if (!lead || lead.cut >= 0) return Effect.void;
         const target = lead.words.find((word) => word.end > from)?.startSeconds;
         if (target === undefined && !force) return Effect.void;
-        const bytes = joined(lead.held);
         const frame =
-          (target === undefined ? undefined : mp3FrameAt(bytes, target)) ??
+          (target === undefined
+            ? undefined
+            : lead.total.frameAtTime(target, force ? SEEK_BOUNDARY_TOLERANCE_SECONDS : 0)) ??
           (force ? { offset: 0, seconds: 0 } : undefined);
         if (!frame) return Effect.void;
         lead.cut = frame.seconds;
         const words = shifted(lead.words, frame.seconds);
         const levels = shiftedLevels(lead.levels, frame.seconds);
+        const bytes = joined(lead.held);
         lead.held = [];
         lead.words = [];
         lead.levels = [];
@@ -362,9 +354,8 @@ const make = Effect.gen(function* () {
       return Effect.void;
     };
     const addChunk = (chunk: Uint8Array) => {
-      if (!lead) return publishChunk(chunk);
+      if (!lead || lead.cut >= 0) return publishChunk(chunk);
       lead.total.push(chunk);
-      if (lead.cut >= 0) return publishChunk(chunk);
       lead.held.push(chunk);
       return release(false);
     };
@@ -455,31 +446,39 @@ const make = Effect.gen(function* () {
     const job = jobs.get(token);
     if (!job) return undefined;
     const currentProgress = yield* SubscriptionRef.get(job.progress);
-    let startSeconds = 0;
+    const frame =
+      at === undefined
+        ? { seconds: 0, offset: 0 }
+        : job.duration.frameAtTime(at, SEEK_BOUNDARY_TOLERANCE_SECONDS);
+    if (!frame) return undefined;
+    const startSeconds = round(frame.seconds);
     if (currentProgress.done && !job.failed) {
-      const bytes = joined(job.chunks);
-      let sliced = bytes;
-      if (at !== undefined) {
-        const frame = resolveSeekFrame(bytes, job.duration.seconds, at);
-        if (!frame) return undefined;
-        startSeconds = round(frame.seconds);
-        sliced = bytes.subarray(frame.offset);
+      // Rebase the chunk views so live readers keep their indices without retaining two copies.
+      if (!job.complete) {
+        const complete = joined(job.chunks);
+        job.complete = complete;
+        for (const [index, offset] of job.offsets.entries()) {
+          job.chunks[index] = complete.subarray(offset, job.offsets[index + 1]);
+        }
       }
+      const bytes = job.complete.subarray(frame.offset);
       job.everRead = true;
       job.idle++;
       yield* expireWhenIdle(token, job).pipe(Effect.forkIn(scope));
-      return { kind: "complete" as const, bytes: sliced, startSeconds };
+      return { kind: "complete" as const, bytes, startSeconds };
     }
 
-    // Players that cannot seek a stream of unknown length open it again where they want to be.
-    const served = at === undefined ? 0 : job.chunks.length;
+    let served = 0;
     let head: Stream.Stream<Uint8Array> = Stream.empty;
     if (at !== undefined) {
-      const bytes = joined(job.chunks);
-      const frame = resolveSeekFrame(bytes, job.duration.seconds, at);
-      if (!frame) return undefined;
-      startSeconds = round(frame.seconds);
-      head = Stream.make(bytes.subarray(frame.offset));
+      let high = job.offsets.length;
+      while (served < high) {
+        const middle = (served + high) >>> 1;
+        if (job.offsets[middle]! <= frame.offset) served = middle + 1;
+        else high = middle;
+      }
+      const index = served - 1;
+      head = Stream.make(job.chunks[index]!.subarray(frame.offset - job.offsets[index]!));
     }
     const tracked = Effect.acquireRelease(
       Effect.sync(() => {
@@ -501,7 +500,10 @@ const make = Effect.gen(function* () {
             Stream.takeUntil((progress) => progress.done),
             Stream.mapAccum(
               () => served,
-              (sent, progress) => [progress.count, job.chunks.slice(sent, progress.count)],
+              (sent, progress) => [
+                Math.max(sent, progress.count),
+                job.chunks.slice(sent, progress.count),
+              ],
             ),
             // A cut-off stream must fail the player rather than end as if complete.
             Stream.concat(
@@ -613,6 +615,15 @@ export const speechSynthesisAudioRouteLayer = Layer.unwrap(
                 ),
               );
         if (!audio) return HttpServerResponse.empty({ status: 404 });
+        const startHeaders = {
+          "access-control-expose-headers": "X-Audio-Start-Seconds",
+          "x-audio-start-seconds": String(audio.startSeconds),
+        };
+        if (request.method === "HEAD")
+          return HttpServerResponse.empty({
+            status: 200,
+            headers: { ...startHeaders, "cache-control": "no-store" },
+          });
         if (audio.kind === "complete") {
           const total = audio.bytes.byteLength;
           const rangeHeader = request.headers["range"];
@@ -624,7 +635,7 @@ export const speechSynthesisAudioRouteLayer = Layer.unwrap(
                 "content-range": `bytes */${total}`,
                 "accept-ranges": "bytes",
                 "cache-control": "no-store, no-transform",
-                "x-audio-start-seconds": String(audio.startSeconds),
+                ...startHeaders,
               },
             });
           }
@@ -638,7 +649,7 @@ export const speechSynthesisAudioRouteLayer = Layer.unwrap(
                 "content-range": `bytes ${parsedRange.start}-${parsedRange.end}/${total}`,
                 "content-length": String(slice.byteLength),
                 "cache-control": "no-store, no-transform",
-                "x-audio-start-seconds": String(audio.startSeconds),
+                ...startHeaders,
               },
             });
           }
@@ -649,7 +660,7 @@ export const speechSynthesisAudioRouteLayer = Layer.unwrap(
               "accept-ranges": "bytes",
               "content-length": String(total),
               "cache-control": "no-store, no-transform",
-              "x-audio-start-seconds": String(audio.startSeconds),
+              ...startHeaders,
             },
           });
         }
@@ -658,7 +669,7 @@ export const speechSynthesisAudioRouteLayer = Layer.unwrap(
           // no-transform keeps compression and proxies from buffering the live stream.
           headers: {
             "cache-control": "no-store, no-transform",
-            "x-audio-start-seconds": String(audio.startSeconds),
+            ...startHeaders,
           },
         });
       }),

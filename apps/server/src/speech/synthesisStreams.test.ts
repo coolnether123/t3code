@@ -451,6 +451,20 @@ it.effect(
     }),
 );
 
+it.effect("starts Otis on one qualifying chunk while synthesis remains open", () =>
+  Effect.gen(function* () {
+    const source = yield* Queue.unbounded<Uint8Array, SpeechSynthesisError | Cause.Done>();
+    const chunk = Uint8Array.from({ length: 208 * 20 }, (_, i) => [0xff, 0xfb, 0x50][i % 208] ?? 0);
+    yield* Effect.gen(function* () {
+      const streams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
+      yield* Queue.offer(source, chunk);
+      const token = yield* streams.start("otis", request);
+      expect((yield* streams.readAudio!(token, 0.5))?.kind).toBe("stream");
+      yield* Queue.end(source);
+    }).pipe(Effect.provide(withSource(Stream.fromQueue(source))));
+  }),
+);
+
 it.effect("clamps near-boundary seeks and serves complete buffered audio via readAudio", () =>
   Effect.gen(function* () {
     const source = yield* Queue.unbounded<Uint8Array, SpeechSynthesisError | Cause.Done>();
@@ -470,7 +484,10 @@ it.effect("clamps near-boundary seeks and serves complete buffered audio via rea
       const clamped = yield* streams.readAudio!(token, totalDuration + 0.02);
       expect(clamped?.kind).toBe("complete");
       if (clamped?.kind === "complete") {
-        expect(clamped.bytes.byteLength).toBeGreaterThan(0);
+        expect(clamped.bytes).toEqual(frame(2));
+        expect(clamped.startSeconds).toBeCloseTo(2 * frameSeconds, 3);
+        const again = yield* streams.readAudio!(token, frameSeconds);
+        expect(again?.kind === "complete" && again.bytes.buffer).toBe(clamped.bytes.buffer);
       }
       // Seeking far past buffered duration still returns undefined.
       expect(yield* streams.readAudio!(token, totalDuration + 5)).toBeUndefined();
@@ -501,10 +518,10 @@ it.effect(
         yield* Queue.offer(source, frame);
         yield* Effect.yieldNow;
         expect(starting.pollUnsafe()).toBeUndefined();
-        // Reaching >= 500 ms of buffered MP3 releases playback cleanly.
-        yield* Queue.offerAll(
+        // No subsequent chunk or EOF can rescue a threshold evaluated before push.
+        yield* Queue.offer(
           source,
-          Array.from({ length: 21 }, () => frame),
+          Uint8Array.from(Array.from({ length: 19 }, () => [...frame]).flat()),
         );
         const token = yield* Fiber.join(starting);
         expect(typeof token).toBe("string");

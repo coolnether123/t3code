@@ -240,6 +240,7 @@ it("allows selecting Otis voice and toggling When ready to Notify when ready", a
   // Re-render with updated settings and toggle When ready
   await using updated = await mount();
   await click(updated.host, "When ready");
+  expect(updated.host.textContent).toContain("Play when ready");
   await click(updated.host, "Notify when ready");
   expect(mocks.settings).toMatchObject({
     provider: "otis",

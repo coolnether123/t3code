@@ -79,6 +79,7 @@ export function ReadAloudButton({
               if (threadRef) {
                 setReadAloudOrigin(id, {
                   threadRef,
+                  threadTitle: text.trim().slice(0, 80),
                   routeThreadKey: scopedThreadKey(threadRef),
                 });
               }

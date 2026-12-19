@@ -97,6 +97,12 @@ it("sub-splits sentences longer than 1600 chars at punctuation while keeping exa
   }
   expect(spans[0]!.text).toBe("Intro.");
   expect(spans.at(-1)!.text).toBe("Outro.");
+  const opening = "word ".repeat(65) + "😀,";
+  const long = " and".repeat(130) + ".";
+  const text = opening + long + "\n" + long.trim();
+  const split = otisSentenceSpans(text);
+  expect(split.map((span) => span.text)).toEqual([opening, long.trim(), long.trim()]);
+  for (const span of split) expect(text.slice(span.start, span.end)).toBe(span.text);
 });
 
 it.effect(
@@ -374,6 +380,35 @@ it.effect("sends DELETE for all unfinished Otis jobs when stream is interrupted 
     expect(deletedIds.toSorted()).toEqual(["job_a", "job_b"]);
   }),
 );
+
+it("ramps only trimmed joins across fragmented PCM and leaves inner pauses intact", () => {
+  const tone = Array<number>(12).fill(1000);
+  const gap = Array<number>(150).fill(0);
+  const render = (edge: number[]) => {
+    const trimmer = createClipBoundaryTrimmer(1000, { trimLeading: true, trimTrailing: true });
+    const raw = new Uint8Array(
+      Int16Array.from([...edge, ...tone, ...gap, ...tone, ...edge]).buffer,
+    );
+    const parts = [];
+    for (let i = 0; i < raw.length; i += 3) parts.push(trimmer.push(raw.subarray(i, i + 3)));
+    const joined = Buffer.concat([...parts, trimmer.flush()]);
+    return [...new Int16Array(joined.buffer, joined.byteOffset, joined.length / 2)];
+  };
+  expect(render([0])).toEqual([0, ...tone, ...gap, ...tone, 0]);
+  expect(render(gap).slice(40, -40)).toEqual([
+    0,
+    250,
+    500,
+    750,
+    ...tone.slice(4),
+    ...gap,
+    ...tone.slice(4),
+    750,
+    500,
+    250,
+    0,
+  ]);
+});
 
 it("trims excessive (>120ms) leading/trailing PCM16 silence while preserving mid-clip pauses", () => {
   const rate = 24000;

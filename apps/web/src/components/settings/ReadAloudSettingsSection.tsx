@@ -997,11 +997,11 @@ export function ReadAloudSettingsSection() {
                   <SelectValue>
                     {settings.readyBehavior === "notify"
                       ? gt`Notify when ready`
-                      : gt`Play automatically`}
+                      : gt`Play when ready`}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value="play">{gt`Play automatically`}</SelectItem>
+                  <SelectItem value="play">{gt`Play when ready`}</SelectItem>
                   <SelectItem value="notify">{gt`Notify when ready`}</SelectItem>
                 </SelectPopup>
               </Select>

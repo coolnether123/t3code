@@ -1,3 +1,4 @@
+import { readAloudTimeline } from "@t3tools/client-runtime/read-aloud";
 import {
   READ_ALOUD_SPEEDS,
   type EnvironmentId,
@@ -60,6 +61,29 @@ export function ReadAloudBar(props: {
     readAloudController.getSnapshot,
   );
   const id = state.id;
+  const gt = useGT();
+  if (id?.startsWith(`${props.environmentId}:${props.threadId}:`) && state.status === "error")
+    return (
+      <View className="flex-row items-center gap-2 px-3">
+        <Text className="min-w-0 flex-1 text-xs text-foreground" numberOfLines={2}>
+          {state.error || gt`Could not read aloud`}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          className="min-h-11 justify-center px-2"
+          onPress={() => void readAloudController.retry()}
+        >
+          <Text>{gt`Retry`}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          className="min-h-11 justify-center px-2"
+          onPress={readAloudController.stop}
+        >
+          <Text>{gt`Dismiss`}</Text>
+        </Pressable>
+      </View>
+    );
   if (
     !id?.startsWith(`${props.environmentId}:${props.threadId}:`) ||
     (state.status !== "loading" &&
@@ -184,7 +208,7 @@ function ReadAloudBarControls(props: {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={gt`Jump to current`}
-                className="h-8 min-w-0 shrink flex-row items-center gap-1 active:opacity-70"
+                className="h-11 min-w-0 shrink flex-row items-center gap-1 active:opacity-70"
                 onPress={scrollToReadAloud}
               >
                 <SymbolView
@@ -216,7 +240,7 @@ function ReadAloudBarControls(props: {
                 readyBehavior === "notify" ? gt`Notify when ready` : gt`Play when ready`
               }
               accessibilityState={{ selected: readyBehavior === "notify" }}
-              className="h-7 flex-row items-center gap-1 rounded-full bg-surface-subtle px-2 active:opacity-70"
+              className="h-11 max-w-[34%] flex-row items-center gap-1 rounded-full bg-surface-subtle px-2 active:opacity-70"
               onPress={toggleReadyBehavior}
             >
               <SymbolView
@@ -225,8 +249,11 @@ function ReadAloudBarControls(props: {
                 tintColorClassName="accent-foreground-secondary"
                 type="monochrome"
               />
-              <Text className="font-t3-medium text-[11px] text-foreground-secondary">
-                {readyBehavior === "notify" ? gt`Notify` : gt`Auto`}
+              <Text
+                numberOfLines={2}
+                className="shrink font-t3-medium text-[11px] text-foreground-secondary"
+              >
+                {readyBehavior === "notify" ? gt`Notify when ready` : gt`Play when ready`}
               </Text>
             </Pressable>
           ) : null}
@@ -243,7 +270,7 @@ function ReadAloudBarControls(props: {
             }))}
             onPressAction={({ nativeEvent }) => changeSpeed(Number(nativeEvent.event))}
           >
-            <View className="h-8 flex-row items-center justify-end gap-0.5 px-1">
+            <View className="h-11 min-w-11 flex-row items-center justify-end gap-0.5 px-1">
               <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
                 {speedLabel}
               </Text>
@@ -276,7 +303,13 @@ function ReadAloudBarControls(props: {
               onPress={() => readAloudController.skipBy(-5)}
             />
           ) : null}
-          {canSeek ? <MobileReadAloudScrubber /> : <View className="flex-1" />}
+          {canSeek ? (
+            <MobileReadAloudScrubber
+              fraction={hasChunks ? Math.min(1, completedChunks / totalChunks) : 0}
+            />
+          ) : (
+            <View className="flex-1" />
+          )}
           {canSeek ? (
             <CompactButton
               label={gt`Forward 5 seconds`}
@@ -296,7 +329,7 @@ function ReadAloudBarControls(props: {
 }
 
 /** Isolated scrubber subscribed to the high-frequency progress store so ticks don't re-render the bar. */
-function MobileReadAloudScrubber() {
+function MobileReadAloudScrubber({ fraction }: { readonly fraction: number }) {
   const gt = useGT();
   const progress = useSyncExternalStore(
     readAloudController.subscribeProgress,
@@ -305,11 +338,7 @@ function MobileReadAloudScrubber() {
   const trackWidthRef = useRef(0);
   const [draggingSeconds, setDraggingSeconds] = useState<number | null>(null);
 
-  const totalSeconds = Math.max(
-    progress.durationSeconds ?? 0,
-    progress.bufferedSeconds,
-    progress.currentSeconds,
-  );
+  const { estimate, available, totalSeconds } = readAloudTimeline(progress, fraction);
   const displayCurrent = draggingSeconds ?? progress.currentSeconds;
   const playedRatio = totalSeconds > 0 ? Math.min(1, displayCurrent / totalSeconds) : 0;
   const bufferedRatio = totalSeconds > 0 ? Math.min(1, progress.bufferedSeconds / totalSeconds) : 0;
@@ -318,7 +347,7 @@ function MobileReadAloudScrubber() {
     const width = trackWidthRef.current;
     if (width <= 0 || totalSeconds <= 0) return 0;
     const ratio = Math.max(0, Math.min(1, event.nativeEvent.locationX / width));
-    return ratio * totalSeconds;
+    return Math.min(available, ratio * totalSeconds);
   };
 
   const onLayout = (event: LayoutChangeEvent) => {
@@ -336,10 +365,10 @@ function MobileReadAloudScrubber() {
         accessibilityLabel={gt`Seek audio`}
         accessibilityValue={{
           min: 0,
-          max: Math.round(totalSeconds),
+          max: Math.round(available),
           now: Math.round(displayCurrent),
         }}
-        className="h-7 flex-1 justify-center"
+        className="h-11 flex-1 justify-center"
         onLayout={onLayout}
         onStartShouldSetResponder={() => totalSeconds > 0}
         onMoveShouldSetResponder={() => totalSeconds > 0}
@@ -353,6 +382,12 @@ function MobileReadAloudScrubber() {
         onResponderTerminate={() => setDraggingSeconds(null)}
       >
         <View className="h-1.5 w-full overflow-hidden rounded-full bg-border-subtle">
+          {fraction > 0 && fraction < 1 ? (
+            <View
+              className="absolute inset-y-0 left-0 bg-foreground/10"
+              style={{ width: `${fraction * 100}%` }}
+            />
+          ) : null}
           <View
             className="absolute inset-y-0 left-0 rounded-full bg-foreground/20"
             style={{ width: `${bufferedRatio * 100}%` }}
@@ -366,9 +401,11 @@ function MobileReadAloudScrubber() {
       <Text className="w-8 font-t3-medium text-[11px] tabular-nums text-foreground-secondary">
         {progress.durationSeconds !== null
           ? formatTime(progress.durationSeconds)
-          : progress.bufferedSeconds > 0
-            ? `${formatTime(progress.bufferedSeconds)}+`
-            : "0:00"}
+          : estimate > 0
+            ? `≈${formatTime(estimate)}`
+            : progress.bufferedSeconds > 0
+              ? `${formatTime(progress.bufferedSeconds)}+`
+              : "0:00"}
       </Text>
     </View>
   );
@@ -383,7 +420,7 @@ function CompactButton(props: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={props.label}
-      className="h-8 w-8 items-center justify-center active:opacity-70"
+      className="h-11 w-11 items-center justify-center active:opacity-70"
       onPress={props.onPress}
     >
       <SymbolView

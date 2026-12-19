@@ -1,11 +1,12 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ReadAloudSettings, SpeechSynthesisTimings } from "@t3tools/contracts";
 import { getMessages, msg } from "gt-react";
 import { prepareReadAloudMath } from "./readAloudMath";
 import {
   createEnvironmentReadAloud,
   createReadAloudController,
-  EMPTY_READ_ALOUD_PROGRESS,
+  createTimedWords,
   type ReadAloudGenerationUpdate,
+  type ReadAloudOrigin,
   type ReadAloudProgress,
   type SpeechPlayback,
   type SpokenWord,
@@ -16,10 +17,7 @@ import { toastManager } from "../components/ui/toast";
 import { canCapturePlayback, playbackLevels } from "./playbackLevels";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 
-export interface ReadAloudOrigin {
-  readonly threadRef: ScopedThreadRef;
-  readonly routeThreadKey: string;
-}
+export type { ReadAloudOrigin } from "@t3tools/client-runtime/read-aloud";
 
 const originById = new Map<string, ReadAloudOrigin>();
 
@@ -33,6 +31,8 @@ export function setReadAloudOrigin(id: string, origin: ReadAloudOrigin) {
 
 export function getReadAloudOrigin(id: string | null | undefined): ReadAloudOrigin | null {
   if (!id) return null;
+  const state = readAloudController.getSnapshot();
+  if (state.id === id && state.origin) return state.origin;
   return originById.get(id) ?? null;
 }
 
@@ -41,12 +41,17 @@ export interface CachedReadAloudAudio {
   readonly text: string;
   readonly blob: Blob;
   readonly objectUrl: string;
+  readonly timings?: SpeechSynthesisTimings;
   readonly durationSeconds: number | null;
 }
 
 const MAX_AUDIO_CACHE_ENTRIES = 8;
 
-export function createReadAloudAudioCache(maxEntries = MAX_AUDIO_CACHE_ENTRIES) {
+export function createReadAloudAudioCache(
+  maxEntries = MAX_AUDIO_CACHE_ENTRIES,
+  maxBytes = 32 * 1024 * 1024,
+) {
+  let bytes = 0;
   const entries = new Map<string, CachedReadAloudAudio>();
 
   const get = (key: string): CachedReadAloudAudio | undefined => {
@@ -58,35 +63,26 @@ export function createReadAloudAudioCache(maxEntries = MAX_AUDIO_CACHE_ENTRIES) 
     return existing;
   };
 
-  const set = (input: {
-    readonly key: string;
-    readonly text: string;
-    readonly blob: Blob;
-    readonly durationSeconds: number | null;
-    readonly existingObjectUrl?: string;
-  }): CachedReadAloudAudio => {
+  const set = (input: Omit<CachedReadAloudAudio, "objectUrl">) => {
+    if (input.blob.size > maxBytes) return;
     const previous = entries.get(input.key);
     if (previous) {
-      if (previous.objectUrl !== input.existingObjectUrl) {
-        URL.revokeObjectURL(previous.objectUrl);
-      }
+      bytes -= previous.blob.size;
+      URL.revokeObjectURL(previous.objectUrl);
       entries.delete(input.key);
     }
-    const objectUrl = input.existingObjectUrl ?? URL.createObjectURL(input.blob);
-    const entry: CachedReadAloudAudio = {
-      key: input.key,
-      text: input.text,
-      blob: input.blob,
-      objectUrl,
-      durationSeconds: input.durationSeconds,
-    };
+    const entry = { ...input, objectUrl: URL.createObjectURL(input.blob) };
     entries.set(input.key, entry);
-    while (entries.size > maxEntries) {
+    bytes += input.blob.size;
+    while (entries.size > maxEntries || bytes > maxBytes) {
       const oldestKey = entries.keys().next().value;
       if (oldestKey === undefined) break;
       const oldest = entries.get(oldestKey);
       entries.delete(oldestKey);
-      if (oldest) URL.revokeObjectURL(oldest.objectUrl);
+      if (oldest) {
+        bytes -= oldest.blob.size;
+        URL.revokeObjectURL(oldest.objectUrl);
+      }
     }
     return entry;
   };
@@ -96,17 +92,31 @@ export function createReadAloudAudioCache(maxEntries = MAX_AUDIO_CACHE_ENTRIES) 
       URL.revokeObjectURL(entry.objectUrl);
     }
     entries.clear();
+    bytes = 0;
   };
 
   const size = () => entries.size;
 
-  return { get, set, clear, size };
+  return { get, set, clear, size, peek: (key: string) => entries.get(key) };
 }
 
 export const readAloudAudioCache = createReadAloudAudioCache(MAX_AUDIO_CACHE_ENTRIES);
 
-export function readAloudAudioCacheKey(id: string, provider: string, voice: string): string {
-  return `${id}:${provider}:${voice}`;
+export function readAloudAudioCacheKey(
+  id: string,
+  settings: ReadAloudSettings,
+  model: string,
+  synthesizedSpeed: number,
+) {
+  return JSON.stringify([
+    id,
+    settings.environmentId,
+    settings.provider,
+    model,
+    settings.voice,
+    settings.language,
+    synthesizedSpeed,
+  ]);
 }
 
 function formatDurationCompact(seconds: number): string {
@@ -152,6 +162,8 @@ function systemPlayback(
   voice: string,
   speed: number,
   language: string,
+  signal: AbortSignal,
+  id: string | undefined,
 ): SpeechPlayback {
   if (!("speechSynthesis" in window))
     throw new Error("System voices are not available in this browser.");
@@ -175,6 +187,7 @@ function systemPlayback(
     for (const listener of listeners) listener(word);
   };
   let started = false;
+  const { disposeMedia } = bindMediaSession(signal, id, () => speed, false);
   return {
     play: async () => {
       if (started) speechSynthesis.resume();
@@ -187,7 +200,8 @@ function systemPlayback(
     pause: () => speechSynthesis.pause(),
     stop: () => {
       utterance.onerror = null;
-      speechSynthesis.cancel();
+      disposeMedia();
+      if (started) speechSynthesis.cancel();
       done();
     },
     finished,
@@ -214,122 +228,95 @@ const CLOCK_EVENTS = [
   "durationchange",
 ] as const;
 
-function cachedAudioPlayback(cached: CachedReadAloudAudio, speed: number): SpeechPlayback {
-  const audio = new Audio(cached.objectUrl);
-  audio.preload = "auto";
-  audio.defaultPlaybackRate = audio.playbackRate = speed;
-  let stopped = false;
-
-  let done: () => void = () => {};
-  const finished = new Promise<void>((resolve, reject) => {
-    done = resolve;
-    audio.onended = () => resolve();
-    audio.onerror = () => {
-      if (!stopped) reject(new Error("Could not play cached speech."));
-    };
-  });
-
-  const progressListeners = new Set<(progress: ReadAloudProgress) => void>();
-  const generationListeners = new Set<(update: ReadAloudGenerationUpdate) => void>();
-
-  const readDuration = (): number | null => {
-    if (Number.isFinite(audio.duration) && audio.duration > 0) return audio.duration;
-    return cached.durationSeconds;
+let mediaOwner: AbortSignal | undefined;
+function bindMediaSession(
+  signal: AbortSignal,
+  id: string | undefined,
+  rate: () => number,
+  seekableAudio = true,
+) {
+  const session = typeof navigator !== "undefined" ? navigator.mediaSession : undefined;
+  const actions: Partial<Record<MediaSessionAction, MediaSessionActionHandler>> = {
+    play: () => void readAloudController.resume(),
+    pause: () => readAloudController.pause(),
+    stop: () => readAloudController.stop(),
+    seekbackward: ({ seekOffset }) => readAloudController.skipBy(-(seekOffset ?? 5)),
+    seekforward: ({ seekOffset }) => readAloudController.skipBy(seekOffset ?? 5),
+    seekto: ({ seekTime }) => {
+      if (seekTime !== undefined) readAloudController.seekSeconds(seekTime);
+    },
   };
-
-  const emitProgress = () => {
-    if (stopped) return;
-    const durationSeconds = readDuration();
-    const currentSeconds = audio.currentTime;
-    const snapshot: ReadAloudProgress = {
-      currentSeconds,
-      bufferedSeconds: durationSeconds ?? currentSeconds,
-      durationSeconds,
-      readyToPlay: true,
-      canSeek: true,
-    };
-    for (const listener of progressListeners) listener(snapshot);
-  };
-
-  for (const type of CLOCK_EVENTS) audio.addEventListener(type, emitProgress);
-  let progressTimer: number | null = null;
-  const syncProgressTimer = () => {
-    const shouldRun = !stopped && !audio.paused;
-    if (shouldRun && progressTimer === null) {
-      progressTimer = window.setInterval(emitProgress, 120);
-    } else if (!shouldRun && progressTimer !== null) {
-      window.clearInterval(progressTimer);
-      progressTimer = null;
+  if (!seekableAudio) {
+    delete actions.seekbackward;
+    delete actions.seekforward;
+    delete actions.seekto;
+  }
+  const syncMediaPosition = () => {
+    if (!session || signal.aborted) return;
+    const { durationSeconds, currentSeconds } = readAloudController.getProgress();
+    if (!durationSeconds || !Number.isFinite(durationSeconds)) return;
+    try {
+      session.setPositionState({
+        duration: durationSeconds,
+        position: Math.min(durationSeconds, Math.max(0, currentSeconds)),
+        playbackRate: rate(),
+      });
+    } catch {
+      /* Some WebViews expose only transport controls. */
     }
   };
-  audio.addEventListener("play", syncProgressTimer);
-  audio.addEventListener("pause", syncProgressTimer);
-  audio.addEventListener("ended", syncProgressTimer);
-
-  const seekSeconds = (seconds: number) => {
-    if (stopped || !Number.isFinite(seconds)) return false;
-    audio.currentTime = Math.max(0, seconds);
-    emitProgress();
-    return true;
-  };
-
-  return {
-    play: () => audio.play(),
-    pause: () => audio.pause(),
-    stop: () => {
-      stopped = true;
-      if (progressTimer !== null) {
-        window.clearInterval(progressTimer);
-        progressTimer = null;
+  if (!session || signal.aborted) return { syncMediaPosition, disposeMedia: () => {} };
+  const transport = (enable: boolean) => {
+    for (const [action, handler] of Object.entries(actions)) {
+      try {
+        session.setActionHandler(
+          action as MediaSessionAction,
+          enable
+            ? (details) => {
+                if (!signal.aborted) handler(details);
+              }
+            : null,
+        );
+      } catch {
+        /* Each platform supports a subset of actions. */
       }
-      for (const type of CLOCK_EVENTS) audio.removeEventListener(type, emitProgress);
-      audio.removeEventListener("play", syncProgressTimer);
-      audio.removeEventListener("pause", syncProgressTimer);
-      audio.removeEventListener("ended", syncProgressTimer);
-      audio.pause();
-      audio.removeAttribute("src");
-      audio.load();
-      progressListeners.clear();
-      generationListeners.clear();
-      done();
-    },
-    finished,
-    readyToPlay: Promise.resolve(),
-    seekSeconds,
-    setSpeed: (nextSpeed) => {
-      audio.defaultPlaybackRate = audio.playbackRate = nextSpeed;
-    },
-    levels: (listener) => (canCapturePlayback(audio) ? playbackLevels(audio, listener) : () => {}),
-    subscribeProgress: (listener) => {
-      progressListeners.add(listener);
-      const durationSeconds = readDuration();
-      listener({
-        ...EMPTY_READ_ALOUD_PROGRESS,
-        currentSeconds: audio.currentTime,
-        bufferedSeconds: durationSeconds ?? audio.currentTime,
-        durationSeconds,
-        readyToPlay: true,
-        canSeek: true,
-      });
-      return () => {
-        progressListeners.delete(listener);
-      };
-    },
-    subscribeGeneration: (listener) => {
-      generationListeners.add(listener);
-      listener({
-        phase: "ready",
-        audioDone: true,
-        durationSeconds: readDuration(),
-      });
-      return () => {
-        generationListeners.delete(listener);
-      };
+    }
+  };
+  const sync = () => {
+    if (signal.aborted) return;
+    session.playbackState =
+      readAloudController.getSnapshot().status === "playing" ? "playing" : "paused";
+  };
+  mediaOwner = signal;
+  transport(true);
+  sync();
+  if (typeof MediaMetadata !== "undefined")
+    session.metadata = new MediaMetadata({
+      title: getReadAloudOrigin(id)?.threadTitle || "T3 Code",
+      artist: "T3 Code",
+    });
+  const unsubscribe = readAloudController.subscribe(sync);
+  const unprogress = readAloudController.subscribeProgress(syncMediaPosition);
+  return {
+    syncMediaPosition,
+    disposeMedia: () => {
+      unsubscribe();
+      unprogress();
+      if (mediaOwner !== signal) return;
+      mediaOwner = undefined;
+      transport(false);
+      session.metadata = null;
+      session.playbackState = "none";
+      try {
+        session.setPositionState?.();
+      } catch {
+        /* Position state is optional. */
+      }
     },
   };
 }
 
-const environmentReadAloud = createEnvironmentReadAloud({
+export const environmentReadAloud = createEnvironmentReadAloud({
   connection: readPreparedConnection,
   run: (effect, signal) => runEnvironmentSpeech(effect, signal && { signal }),
 });
@@ -339,314 +326,349 @@ export const warmReadAloud = environmentReadAloud.warm;
 export const readAloudController = createReadAloudController(
   async (text, settings, signal, from, options) => {
     if (settings.provider === "system")
-      return systemPlayback(text, settings.voice, settings.speed, settings.language);
+      return systemPlayback(
+        text,
+        settings.voice,
+        settings.speed,
+        settings.language,
+        signal,
+        options?.id,
+      );
 
-    const cacheKey =
-      options?.id && options.isFullMessage !== false && from === undefined
-        ? readAloudAudioCacheKey(options.id, settings.provider, settings.voice)
+    const voice = await environmentReadAloud.resolveVoice(settings, signal);
+    signal.throwIfAborted();
+    const key =
+      options?.id && options.fullText
+        ? readAloudAudioCacheKey(options.id, settings, voice.model, voice.synthesizedSpeed)
         : null;
-    if (cacheKey) {
-      const cached = readAloudAudioCache.get(cacheKey);
-      if (cached && cached.text === text) {
-        return cachedAudioPlayback(cached, settings.speed);
-      }
+    const entry = key ? readAloudAudioCache.get(key) : undefined;
+    const base = options?.chunkStart ?? 0;
+    const offset = base + (from ?? 0);
+    const start =
+      offset === 0
+        ? 0
+        : entry?.timings?.words.find((word) => word.end > offset && word.start >= offset)
+            ?.startSeconds;
+    const cached =
+      entry && entry.text === options?.fullText && start !== undefined ? entry : undefined;
+    const speech = cached
+      ? undefined
+      : await environmentReadAloud.start(text, settings, signal, from, options);
+    if (signal.aborted) {
+      speech?.cancel();
+      signal.throwIfAborted();
     }
-
-    const speech = await environmentReadAloud.start(text, settings, signal, from, options);
     const audio = new Audio();
-    // CORS mode, like the environment's API requests, so the waveform can read what plays.
     audio.crossOrigin = "anonymous";
-    audio.defaultPlaybackRate = audio.playbackRate = speech.rate(settings.speed);
-    // Where in the speech the element's audio starts, once a seek opened it again.
-    let opensAt = 0;
-    let blobUrl: string | null = null;
-    let blobUrlOwnedByCache = false;
-    let srcAssigned = false;
-    let stopped = false;
-    let readyFlag = false;
-    let cacheFetchStarted = false;
-    const holdDownloadAbort = new AbortController();
-
-    const assignLiveSrc = () => {
-      if (srcAssigned) return;
-      srcAssigned = true;
-      audio.src = speech.url;
-    };
-
-    let done: () => void = () => {};
-    const finished = new Promise<void>((resolve, reject) => {
-      done = resolve;
-      audio.onended = () => resolve();
-      audio.onerror = () => {
-        if (!stopped) reject(new Error("Could not play the generated speech."));
-      };
-    });
-
+    audio.defaultPlaybackRate = audio.playbackRate = voice.rate(settings.speed);
+    const finished = Promise.withResolvers<void>();
     const progressListeners = new Set<(progress: ReadAloudProgress) => void>();
     const generationListeners = new Set<(update: ReadAloudGenerationUpdate) => void>();
     let latestGeneration: ReadAloudGenerationUpdate = { phase: "generating" };
-
-    // Safari cannot capture the audio element's output, so the meter follows the loudness the
-    // environment measured instead.
+    let stopped = false;
+    let playing = false;
+    let opensAt = 0;
+    let source = "";
+    let blob = cached?.blob;
+    let localUrl = "";
+    let pendingDownload: AbortController | undefined;
+    let positionRequest: AbortController | undefined;
+    let playVersion = 0;
+    let stored = Boolean(cached);
     const measured = !canCapturePlayback(audio);
-
-    const readBufferedSeconds = () => {
-      let elementBuffered = 0;
-      for (let i = 0; i < audio.buffered.length; i++) {
-        elementBuffered = Math.max(elementBuffered, opensAt + audio.buffered.end(i));
-      }
-      const meta = timed.getMeta();
-      return Math.max(elementBuffered, meta.bufferedSeconds);
-    };
-
-    const readDurationSeconds = (): number | null => {
-      const meta = timed.getMeta();
-      if (meta.durationSeconds !== null && Number.isFinite(meta.durationSeconds)) {
-        return meta.durationSeconds;
-      }
-      if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        return opensAt + audio.duration;
-      }
-      return null;
-    };
-
+    const clock = () => ({
+      seconds: opensAt + audio.currentTime,
+      rate: audio.playbackRate,
+      playing: !audio.paused,
+    });
+    const timed = speech
+      ? speech.timedWords(clock, measured)
+      : createTimedWords({
+          text: cached?.text ?? text,
+          clock,
+          levels: measured,
+          load: async () => ({
+            ...cached?.timings,
+            words: cached?.timings?.words ?? [],
+            done: true,
+            ...(cached?.durationSeconds ? { durationSeconds: cached.durationSeconds } : {}),
+          }),
+        });
+    const duration = () =>
+      timed.getMeta().durationSeconds ??
+      cached?.durationSeconds ??
+      ((localUrl || timed.getMeta().audioDone) &&
+      Number.isFinite(audio.duration) &&
+      audio.duration > 0
+        ? opensAt + audio.duration
+        : null);
     const emitProgress = () => {
       if (stopped) return;
-      const currentSeconds = srcAssigned ? opensAt + audio.currentTime : 0;
-      const bufferedSeconds = readBufferedSeconds();
-      const durationSeconds = readDurationSeconds();
-      const snapshot: ReadAloudProgress = {
-        currentSeconds,
-        bufferedSeconds:
-          durationSeconds !== null ? Math.max(bufferedSeconds, durationSeconds) : bufferedSeconds,
+      const meta = timed.getMeta();
+      const durationSeconds = duration();
+      let bufferedSeconds = meta.bufferedSeconds;
+      for (let i = 0; i < audio.buffered.length; i++)
+        bufferedSeconds = Math.max(bufferedSeconds, opensAt + audio.buffered.end(i));
+      const snapshot = {
+        currentSeconds: clock().seconds,
+        bufferedSeconds: blob && durationSeconds ? durationSeconds : bufferedSeconds,
         durationSeconds,
-        readyToPlay: readyFlag,
+        readyToPlay: Boolean(blob),
         canSeek: true,
       };
       for (const listener of progressListeners) listener(snapshot);
     };
-
-    const cacheCompletedAudioInBackground = (durationSeconds: number | null) => {
-      if (!cacheKey || cacheFetchStarted || options?.hold) return;
-      cacheFetchStarted = true;
-      void fetch(speech.url, { credentials: "same-origin" })
-        .then(async (response) => {
-          if (!response.ok) return;
-          const blob = await response.blob();
-          if (blob.size <= 0) return;
-          readAloudAudioCache.set({
-            key: cacheKey,
-            text,
-            blob,
-            durationSeconds: durationSeconds ?? readDurationSeconds(),
-          });
-        })
+    const assign = (url: string, at: number) => {
+      if (source === url) return;
+      source = url;
+      opensAt = at;
+      audio.src = url;
+      audio.playbackRate = audio.defaultPlaybackRate;
+    };
+    const assignLocal = (seconds: number) => {
+      if (!blob) return;
+      // Playback owns a separate URL so eviction or replacement cannot interrupt it.
+      localUrl ||= URL.createObjectURL(blob);
+      assign(localUrl, 0);
+      audio.currentTime = seconds;
+    };
+    const remember = () => {
+      const meta = timed.getMeta();
+      if (
+        stored ||
+        stopped ||
+        signal.aborted ||
+        !key ||
+        !blob ||
+        offset ||
+        !meta.done ||
+        meta.failed
+      )
+        return;
+      if (readAloudAudioCache.peek(key) !== entry) return;
+      stored = true;
+      readAloudAudioCache.set({
+        key,
+        text,
+        blob,
+        durationSeconds: duration(),
+        timings: timed.snapshot(),
+      });
+    };
+    const download = async (abort: AbortSignal) => {
+      if (!speech || blob) return;
+      const response = await fetch(speech.url, { signal: abort, credentials: "same-origin" });
+      if (!response.ok) throw new Error("Could not prepare the generated speech.");
+      const result = await response.blob();
+      if (stopped || signal.aborted || abort.aborted) return;
+      if (!result.size) throw new Error("Could not prepare the generated speech.");
+      blob = result;
+      remember();
+      emitProgress();
+    };
+    const cacheCompletedAudioInBackground = () => {
+      if (
+        !speech ||
+        blob ||
+        pendingDownload ||
+        stopped ||
+        signal.aborted ||
+        !timed.getMeta().audioDone ||
+        timed.getMeta().failed
+      )
+        return;
+      const task = new AbortController();
+      pendingDownload = task;
+      void download(AbortSignal.any([signal, task.signal]))
         .catch(() => {
-          // Caching is best-effort; never interrupt active playback.
+          // Playback can continue on the live source if local caching fails.
+        })
+        .finally(() => {
+          if (pendingDownload === task) pendingDownload = undefined;
         });
     };
-
-    const timed = speech.timedWords(
-      () => ({
-        seconds: srcAssigned ? opensAt + audio.currentTime : 0,
-        rate: audio.playbackRate,
-        playing: srcAssigned && !audio.paused,
-      }),
-      measured,
-      (meta) => {
-        if (stopped) return;
-        const phase = meta.audioDone
-          ? readyFlag
-            ? ("ready" as const)
-            : ("buffering" as const)
-          : ("generating" as const);
-        latestGeneration = {
-          phase,
-          ...(meta.totalChunks !== undefined ? { totalChunks: meta.totalChunks } : {}),
-          ...(meta.completedChunks !== undefined ? { completedChunks: meta.completedChunks } : {}),
-          bufferedSeconds: meta.bufferedSeconds,
-          durationSeconds: meta.durationSeconds,
-          audioDone: meta.audioDone,
-          failed: meta.failed,
-        };
-        if (meta.audioDone && !meta.failed) {
-          cacheCompletedAudioInBackground(meta.durationSeconds);
-        }
-        for (const listener of generationListeners) listener(latestGeneration);
+    const prepareReady = async (abort: AbortSignal) => {
+      pendingDownload?.abort();
+      const task = new AbortController();
+      pendingDownload = task;
+      const cancel = () => {
+        if (pendingDownload === task) pendingDownload = undefined;
+        task.abort();
+      };
+      abort.addEventListener("abort", cancel, { once: true });
+      try {
+        await download(AbortSignal.any([abort, signal, task.signal]));
+        if (stopped || signal.aborted || abort.aborted || task.signal.aborted) return;
+        assignLocal(clock().seconds);
         emitProgress();
-      },
-    );
-
+      } finally {
+        abort.removeEventListener("abort", cancel);
+        if (pendingDownload === task) pendingDownload = undefined;
+      }
+    };
+    timed.subscribeMeta((meta) => {
+      if (stopped || signal.aborted) return;
+      latestGeneration = {
+        phase: meta.audioDone ? (blob ? "ready" : "buffering") : "generating",
+        ...(meta.totalChunks !== undefined ? { totalChunks: meta.totalChunks } : {}),
+        ...(meta.completedChunks !== undefined ? { completedChunks: meta.completedChunks } : {}),
+        bufferedSeconds: meta.bufferedSeconds,
+        durationSeconds: meta.durationSeconds,
+        audioDone: meta.audioDone,
+        failed: meta.failed,
+      };
+      remember();
+      if (source) cacheCompletedAudioInBackground();
+      for (const listener of generationListeners) listener(latestGeneration);
+      emitProgress();
+    });
     const onClockEvent = () => {
       timed.refresh();
       emitProgress();
     };
     for (const type of CLOCK_EVENTS) audio.addEventListener(type, onClockEvent);
-
-    let progressTimer: number | null = null;
-    const syncProgressTimer = () => {
-      const shouldRun = !stopped && srcAssigned && !audio.paused;
-      if (shouldRun && progressTimer === null) {
-        progressTimer = window.setInterval(emitProgress, 120);
-      } else if (!shouldRun && progressTimer !== null) {
-        window.clearInterval(progressTimer);
-        progressTimer = null;
+    let timer: number | undefined;
+    audio.onplaying = () => {
+      if (stopped || audio.paused) return;
+      playing = true;
+      options?.onPlay?.();
+      timer ??= window.setInterval(emitProgress, 120);
+    };
+    audio.onpause = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+      if (!stopped && playing && audio.paused && !audio.ended && !audio.error) {
+        playing = false;
+        options?.onPause?.();
       }
     };
-    audio.addEventListener("play", syncProgressTimer);
-    audio.addEventListener("pause", syncProgressTimer);
-    audio.addEventListener("ended", syncProgressTimer);
-
-    // In Notify-when-ready mode (`hold`), buffer the completed MP3 into an in-memory Blob URL so
-    // playback is instant, exact duration is known, scrubbing is instant, and server TTL never expires it.
-    let readyToPlay: Promise<void> | undefined;
-    if (options?.hold) {
-      readyToPlay = (async () => {
-        const response = await fetch(speech.url, {
-          signal: AbortSignal.any([signal, holdDownloadAbort.signal]),
-          credentials: "same-origin",
-        });
-        if (!response.ok) {
-          throw new Error("Could not prepare the generated speech.");
+    audio.onended = () => finished.resolve();
+    audio.onerror = () => {
+      if (!stopped) finished.reject(new Error("Could not play the generated speech."));
+    };
+    const play = async () => {
+      if (stopped || signal.aborted) return;
+      const version = ++playVersion;
+      playing = true;
+      if (!source && speech) assign(speech.url, 0);
+      cacheCompletedAudioInBackground();
+      try {
+        await audio.play();
+      } catch (error) {
+        if (stopped || signal.aborted || version !== playVersion) return;
+        playing = false;
+        if (error instanceof Error && error.name === "NotAllowedError") {
+          options?.onBlocked?.();
+          return;
         }
-        const blob = await response.blob();
-        if (stopped || signal.aborted || holdDownloadAbort.signal.aborted) return;
-        blobUrl = URL.createObjectURL(blob);
-        srcAssigned = true;
-        audio.src = blobUrl;
-        audio.preload = "auto";
-        await new Promise<void>((resolve) => {
-          if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
-            resolve();
-            return;
-          }
-          const finish = () => {
-            audio.removeEventListener("loadedmetadata", finish);
-            audio.removeEventListener("error", finish);
-            window.clearTimeout(timeout);
-            resolve();
-          };
-          const timeout = window.setTimeout(finish, 1500);
-          audio.addEventListener("loadedmetadata", finish, { once: true });
-          audio.addEventListener("error", finish, { once: true });
-          audio.load();
-        });
-        if (stopped || signal.aborted) return;
-        if (cacheKey && blob.size > 0) {
-          const cachedEntry = readAloudAudioCache.set({
-            key: cacheKey,
-            text,
-            blob,
-            durationSeconds: readDurationSeconds(),
-            existingObjectUrl: blobUrl,
-          });
-          blobUrl = cachedEntry.objectUrl;
-          blobUrlOwnedByCache = true;
-        }
-        readyFlag = true;
-        emitProgress();
-      })();
-    } else {
-      assignLiveSrc();
-    }
-
-    const seekToSeconds = (seconds: number) => {
-      if (stopped || !Number.isFinite(seconds)) return false;
-      const target = Math.max(0, seconds);
-      if (!srcAssigned) assignLiveSrc();
-      if (blobUrl || seekable(audio, target - opensAt)) {
-        audio.currentTime = Math.max(0, target - opensAt);
-      } else {
-        // A live stream ignores seeks beyond what the browser can seek; the environment opens
-        // the audio there instead.
-        const playing = !audio.paused;
-        opensAt = target;
-        audio.src = speech.urlAt(target);
-        if (playing) void audio.play().catch(() => {});
+        throw error;
       }
-      timed.refresh();
-      emitProgress();
+    };
+    const seekToSeconds = (target: number) => {
+      if (stopped || signal.aborted || !Number.isFinite(target)) return false;
+      positionRequest?.abort();
+      const resume = playing;
+      const changingSource = blob ? !localUrl : !source || !seekable(audio, target - opensAt);
+      if (changingSource) {
+        playVersion++;
+        playing = false;
+      }
+      if (blob) assignLocal(target);
+      else if (changingSource && speech) {
+        const url = speech.urlAt(target);
+        assign(url, target);
+        const request = new AbortController();
+        positionRequest = request;
+        void speech.readSeekStart(url, request.signal).then((actual) => {
+          if (
+            actual === undefined ||
+            request.signal.aborted ||
+            stopped ||
+            signal.aborted ||
+            source !== url
+          )
+            return;
+          opensAt = actual;
+          onClockEvent();
+        });
+      } else audio.currentTime = Math.max(0, target - opensAt);
+      if (changingSource && resume) void play().catch(finished.reject);
+      onClockEvent();
       return true;
     };
-
+    if (cached) assignLocal(start ?? 0);
+    const { syncMediaPosition, disposeMedia } = bindMediaSession(
+      signal,
+      options?.id,
+      () => audio.playbackRate,
+    );
     return {
-      play: () => {
-        // If toggled from Notify -> Play mid-generation before Blob finished, switch seamlessly to live stream.
-        if (!srcAssigned) {
-          holdDownloadAbort.abort();
-          assignLiveSrc();
-        }
-        return audio.play();
+      play,
+      pause: () => {
+        playing = false;
+        playVersion++;
+        audio.pause();
       },
-      pause: () => audio.pause(),
       stop: () => {
         stopped = true;
-        holdDownloadAbort.abort();
-        if (progressTimer !== null) {
-          window.clearInterval(progressTimer);
-          progressTimer = null;
-        }
+        disposeMedia();
+        playVersion++;
+        positionRequest?.abort();
+        pendingDownload?.abort();
+        window.clearInterval(timer);
         for (const type of CLOCK_EVENTS) audio.removeEventListener(type, onClockEvent);
-        audio.removeEventListener("play", syncProgressTimer);
-        audio.removeEventListener("pause", syncProgressTimer);
-        audio.removeEventListener("ended", syncProgressTimer);
         timed.stop();
-        speech.cancel();
+        speech?.cancel();
         audio.pause();
         audio.removeAttribute("src");
         audio.load();
-        if (blobUrl && !blobUrlOwnedByCache) {
-          URL.revokeObjectURL(blobUrl);
-        }
-        blobUrl = null;
+        if (localUrl) URL.revokeObjectURL(localUrl);
         progressListeners.clear();
         generationListeners.clear();
-        done();
+        finished.resolve();
       },
-      finished,
-      ...(readyToPlay ? { readyToPlay } : {}),
-      words: (listener) => timed.subscribe(listener),
+      finished: finished.promise,
+      prepareReady,
+      fullTimeline: Boolean(cached),
+      words: timed.subscribe,
       seek: (at) => {
         const seconds = timed.secondsAt(at);
-        if (seconds === undefined) return false;
-        return seekToSeconds(seconds);
+        return seconds !== undefined && seekToSeconds(seconds);
       },
       seekSeconds: seekToSeconds,
       setSpeed: (speed) => {
-        audio.defaultPlaybackRate = audio.playbackRate = speech.rate(speed);
+        audio.defaultPlaybackRate = audio.playbackRate = voice.rate(speed);
         timed.refresh();
+        syncMediaPosition();
       },
       levels: (listener) =>
         measured ? timed.followLevels(listener) : playbackLevels(audio, listener),
       subscribeProgress: (listener) => {
         progressListeners.add(listener);
-        listener({
-          ...EMPTY_READ_ALOUD_PROGRESS,
-          currentSeconds: srcAssigned ? opensAt + audio.currentTime : 0,
-          bufferedSeconds: readBufferedSeconds(),
-          durationSeconds: readDurationSeconds(),
-          readyToPlay: readyFlag,
-          canSeek: true,
-        });
-        return () => {
-          progressListeners.delete(listener);
-        };
+        emitProgress();
+        return () => progressListeners.delete(listener);
       },
       subscribeGeneration: (listener) => {
         generationListeners.add(listener);
         listener(latestGeneration);
-        return () => {
-          generationListeners.delete(listener);
-        };
+        return () => generationListeners.delete(listener);
       },
     };
   },
   getMessages,
   prepareReadAloudMath,
   {
-    onReady: ({ durationSeconds }) => {
+    getOrigin: (id) => originById.get(id),
+    onReady: ({ id, durationSeconds }) => {
+      const ready = readAloudController.getReadingToken();
+      const current = () =>
+        ready &&
+        !ready.aborted &&
+        readAloudController.getSnapshot().id === id &&
+        readAloudController.getSnapshot().status === "ready";
       playReadyChime();
       void getMessages().then((resolve) => {
+        if (!current()) return;
         const title = resolve(msg("Read aloud is ready"));
         const description =
           durationSeconds !== null && durationSeconds > 0
@@ -661,7 +683,7 @@ export const readAloudController = createReadAloudController(
           actionProps: {
             children: resolve(msg("Play now")),
             onClick: () => {
-              void readAloudController.resume();
+              if (current()) void readAloudController.resume();
               toastManager.close(toastId);
             },
           },
@@ -677,8 +699,10 @@ export const readAloudController = createReadAloudController(
               body: description,
             });
             notification.onclick = () => {
-              window.focus();
-              void readAloudController.resume();
+              if (current()) {
+                window.focus();
+                void readAloudController.resume();
+              }
               notification.close();
             };
           } catch {
@@ -689,6 +713,8 @@ export const readAloudController = createReadAloudController(
     },
   },
 );
+
+if (import.meta.hot) import.meta.hot.dispose(() => readAloudController.stop());
 
 function seekable(audio: HTMLAudioElement, seconds: number) {
   if (seconds < 0) return false;

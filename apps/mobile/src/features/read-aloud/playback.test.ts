@@ -436,6 +436,7 @@ it("pre-renders Notify-when-ready audio to a local temp file, keeps lock screen 
 
     readAloudController.stop();
     await run;
+    expect(player.setActiveForLockScreen).toHaveBeenLastCalledWith(false);
     expect(deleteFile).toHaveBeenCalledTimes(1);
     expect(cancelSpeechSynthesis).toHaveBeenCalledWith(expect.anything(), "stream");
   } finally {
@@ -443,3 +444,54 @@ it("pre-renders Notify-when-ready audio to a local temp file, keeps lock screen 
     readAloudController.stop();
   }
 });
+
+it.each([1, 1.5])(
+  "keeps iOS playback at %s× when switching Notify to Play before download finishes",
+  async (speed) => {
+    using _os = vi.spyOn(Platform, "OS", "get").mockReturnValue("ios");
+    const waiting = Promise.withResolvers<AbortSignal>();
+    const stale = Promise.withResolvers<File>();
+    const remove = vi.fn();
+    vi.mocked(File.downloadFileAsync).mockImplementationOnce((_url, _file, options) => {
+      waiting.resolve(options!.signal!);
+      return stale.promise;
+    });
+    const player = {
+      play: vi.fn(),
+      pause: vi.fn(),
+      release: vi.fn(),
+      setPlaybackRate: vi.fn(),
+      setActiveForLockScreen: vi.fn(),
+      addListener: vi.fn(),
+    };
+    vi.mocked(createAudioPlayer).mockReturnValue(
+      player as unknown as ReturnType<typeof createAudioPlayer>,
+    );
+    const run = readAloudController.start("ios", "Hello.", {
+      ...DEFAULT_READ_ALOUD_SETTINGS,
+      provider: "openrouter",
+      environmentId: EnvironmentId.make("host"),
+      readyBehavior: "notify",
+      speed,
+      backgroundPlayback: true,
+    });
+    try {
+      const abort = await waiting.promise;
+      readAloudController.setReadyBehavior("play");
+      expect(abort.aborted).toBe(true);
+      await vi.waitFor(() => expect(player.play).toHaveBeenCalledOnce());
+      expect(createAudioPlayer).toHaveBeenLastCalledWith(
+        speed === 1 ? expect.stringContaining("https://host.test/") : "file:///cache/speech.mp3",
+        expect.anything(),
+      );
+      if (speed !== 1) expect(player.setPlaybackRate).toHaveBeenCalledWith(speed);
+      stale.resolve({ uri: "file:///stale.mp3", exists: true, delete: remove } as unknown as File);
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+      expect(readAloudController.getSnapshot().status).toBe("playing");
+      expect(player.setActiveForLockScreen).toHaveBeenLastCalledWith(true, expect.anything());
+    } finally {
+      readAloudController.stop();
+      await run;
+    }
+  },
+);
