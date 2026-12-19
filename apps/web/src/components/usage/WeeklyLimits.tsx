@@ -3,9 +3,20 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { planQuotaTime, planRunOutTime } from "@t3tools/shared/usagePlanOutlook";
 import { QUOTA_STALE_MS, quotaDuration } from "@t3tools/shared/usageQuotaForecast";
 import { useGT } from "gt-react";
+import { useState } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { usePlanReadings } from "./PlanOutlook";
 import { useScheduledPublicReset } from "./useScheduledPublicReset";
+
+export function formatLimitCountdown(ms: number, gt: ReturnType<typeof useGT>): string {
+  if (ms < 3_600_000) {
+    const minutes = Math.max(1, Math.round(ms / 60_000));
+    return gt`in ${{ minutes }} min`;
+  }
+  const rawHours = ms / 3_600_000;
+  const hours = rawHours < 10 ? Math.round(rawHours * 10) / 10 : Math.round(rawHours);
+  return hours === 1 ? gt`in 1 hour` : gt`in ${{ hours }} hours`;
+}
 
 const shortTime = new Intl.DateTimeFormat(undefined, {
   timeZone: "America/Chicago",
@@ -28,6 +39,7 @@ export function WeeklyLimits({
   const gt = useGT();
   const { now, plans } = usePlanReadings(environmentId, null, true);
   const scheduledReset = useScheduledPublicReset();
+  const [hoveredPlanId, setHoveredPlanId] = useState<string | null>(null);
   const trackedPlans = plans.filter((entry) => entry.tracked);
   if (trackedPlans.length === 0) return null;
   return (
@@ -84,6 +96,18 @@ export function WeeklyLimits({
                   : thibaultTime
                     ? gt`Thibault reset ${{ time: thibaultTime }}`
                     : gt`resets ${{ time }}`;
+        const targetTimeMs = !reading
+          ? thibaultReset?.ms
+          : expired || old
+            ? undefined
+            : remaining === 0
+              ? (thibaultReset?.ms ?? reading.reset)
+              : (runsOut ?? thibaultReset?.ms ?? reading.reset);
+        const hoverDetail =
+          targetTimeMs !== undefined && targetTimeMs > now
+            ? formatLimitCountdown(targetTimeMs - now, gt)
+            : undefined;
+        const showingCountdown = hoveredPlanId === plan.id && hoverDetail !== undefined;
         const thibaultAnnouncement = thibaultReset?.reset.text.trim() ?? "";
         const thibaultNote = thibaultReset
           ? thibaultAnnouncement
@@ -125,7 +149,20 @@ export function WeeklyLimits({
               <span className="w-10 shrink-0 text-xs">{plan.short}</span>
               <span className="whitespace-nowrap text-2xs tabular-nums @min-[300px]/plan-strip:text-xs">
                 {reading && !expired && <>{gt`${{ percent: remaining }}% left`} · </>}
-                <span className={runsOut ? "text-warning-foreground" : undefined}>{detail}</span>
+                <span
+                  data-limit-time=""
+                  className={runsOut ? "text-warning-foreground" : undefined}
+                  onMouseEnter={
+                    hoverDetail !== undefined ? () => setHoveredPlanId(plan.id) : undefined
+                  }
+                  onMouseLeave={
+                    hoverDetail !== undefined
+                      ? () => setHoveredPlanId((current) => (current === plan.id ? null : current))
+                      : undefined
+                  }
+                >
+                  {showingCountdown ? hoverDetail : detail}
+                </span>
               </span>
               {runsOut && <span className="size-1.5 shrink-0 rounded-full bg-warning" />}
             </TooltipTrigger>

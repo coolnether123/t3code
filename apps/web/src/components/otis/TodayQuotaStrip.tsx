@@ -3,11 +3,13 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { planQuotaTime, planRunOutTime } from "@t3tools/shared/usagePlanOutlook";
 import { QUOTA_STALE_MS, quotaDuration } from "@t3tools/shared/usageQuotaForecast";
 import { useGT } from "gt-react";
+import { useState } from "react";
 import { cn } from "../../lib/utils";
 import { UsageBar } from "../chat/ThreadDetailsUsage";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { usePlanReadings } from "../usage/PlanOutlook";
 import { useScheduledPublicReset } from "../usage/useScheduledPublicReset";
+import { formatLimitCountdown } from "../usage/WeeklyLimits";
 
 const shortTime = new Intl.DateTimeFormat(undefined, {
   timeZone: "America/Chicago",
@@ -32,6 +34,7 @@ export function TodayQuotaStrip({
   const gt = useGT();
   const { now, plans } = usePlanReadings(environmentId ?? undefined, null, true);
   const scheduledReset = useScheduledPublicReset();
+  const [hoveredPlanId, setHoveredPlanId] = useState<string | null>(null);
   if (environmentId === null) return null;
   const trackedPlans = plans.filter((entry) => entry.tracked);
   if (trackedPlans.length === 0) return null;
@@ -166,12 +169,21 @@ export function TodayQuotaStrip({
               >
                 {showPercent ? `${remaining}%` : "--"}
               </span>
-              {thibaultTime && !expired && !old ? (
-                <span className="whitespace-nowrap text-2xs text-primary/90 tabular-nums">
+              {thibaultTime && thibaultReset && !expired && !old ? (
+                <span
+                  data-limit-time=""
+                  className="whitespace-nowrap text-2xs text-primary/90 tabular-nums"
+                  onMouseEnter={() => setHoveredPlanId(plan.id)}
+                  onMouseLeave={() =>
+                    setHoveredPlanId((current) => (current === plan.id ? null : current))
+                  }
+                >
                   ·{" "}
-                  {remaining === 0
-                    ? gt`back ${{ time: thibaultTime }} (Thibault)`
-                    : gt`Thibault reset ${{ time: thibaultTime }}`}
+                  {hoveredPlanId === plan.id && thibaultReset.ms > now
+                    ? formatLimitCountdown(thibaultReset.ms - now, gt)
+                    : remaining === 0
+                      ? gt`back ${{ time: thibaultTime }} (Thibault)`
+                      : gt`Thibault reset ${{ time: thibaultTime }}`}
                 </span>
               ) : null}
               {showWarningDot ? (

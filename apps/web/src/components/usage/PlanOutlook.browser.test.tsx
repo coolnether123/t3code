@@ -410,3 +410,62 @@ it("shows Thibault's scheduled Codex reset in WeeklyLimits and TodayQuotaStrip w
   expect(fallbackCodex.textContent).toContain("back Mon 4 PM");
   expect(fallbackCodex.textContent).not.toContain("Thibault");
 });
+
+it("swaps WeeklyLimits day and time to in X hours on hover and restores it on unhover", async () => {
+  const id = EnvironmentId.make("hover-countdown");
+  const now = Date.parse("2026-12-19T21:15:00.000Z");
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  // 2h 45m from now (2.8 hours) and 48 hours from now
+  const codexReset = now + (2 * 60 + 45) * 60_000;
+  const geminiReset = now + 48 * 3_600_000;
+  using scope = withPresentations(
+    new Map([
+      [
+        id,
+        {
+          serverConfig: {
+            providers: [
+              { enabled: true, driver: "codex" },
+              { enabled: true, driver: "antigravity" },
+            ],
+            weeklyPlanReadings: [
+              { plan: "codex", remaining: 0, observed: now - 60_000, reset: codexReset },
+              { plan: "gemini", remaining: 82, observed: now - 60_000, reset: geminiReset },
+            ],
+          },
+        },
+      ],
+    ]),
+  );
+
+  await using screen = await render(
+    <RegistryContext.Provider value={scope.registry}>
+      <div>
+        <WeeklyLimits environmentId={id} onOpen={() => {}} />
+        <div data-outside="">outside</div>
+      </div>
+    </RegistryContext.Provider>,
+  );
+
+  const timeSpans = Array.from(screen.container.querySelectorAll<HTMLElement>("[data-limit-time]"));
+  expect(timeSpans).toHaveLength(2);
+  const codexTime = timeSpans[0]!;
+  const geminiTime = timeSpans[1]!;
+  const outside = screen.container.querySelector<HTMLElement>("[data-outside]")!;
+
+  expect(codexTime.textContent).toBe("back Sat 6 PM");
+  expect(geminiTime.textContent).toBe("resets Mon 3 PM");
+
+  await userEvent.hover(codexTime);
+  await expect.poll(() => codexTime.textContent).toBe("in 2.8 hours");
+  expect(geminiTime.textContent).toBe("resets Mon 3 PM");
+
+  await userEvent.hover(outside);
+  await expect.poll(() => codexTime.textContent).toBe("back Sat 6 PM");
+
+  await userEvent.hover(geminiTime);
+  await expect.poll(() => geminiTime.textContent).toBe("in 48 hours");
+
+  await userEvent.hover(outside);
+  await expect.poll(() => geminiTime.textContent).toBe("resets Mon 3 PM");
+});
