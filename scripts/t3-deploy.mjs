@@ -348,10 +348,8 @@ export function productionAdapter(config, io = {}) {
           const instances = providers.filter(
             (provider) => provider.driver === driver && provider.enabled,
           );
-          if (
-            instances.length > 0 &&
-            instances.every((provider) => provider.auth.status === "unauthenticated")
-          ) {
+          if (instances.length === 0) continue;
+          if (instances.every((provider) => provider.auth.status === "unauthenticated")) {
             return { providerModels, signInDriver: driver };
           }
           providerModels[driver] = instances.reduce(
@@ -359,7 +357,9 @@ export function productionAdapter(config, io = {}) {
             0,
           );
         }
-        const missing = Object.keys(providerModels).filter((driver) => !providerModels[driver]);
+        const checked = Object.keys(providerModels);
+        if (checked.length === 0) throw new Error("No enabled providers were available");
+        const missing = checked.filter((driver) => !providerModels[driver]);
         if (missing.length > 0) throw new Error(`${missing.join(", ")} did not list models`);
         return { providerModels };
       }, 120);
