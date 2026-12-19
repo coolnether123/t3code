@@ -25,7 +25,7 @@ import type { CloudSpeechModelId, CloudSpeechProvider } from "@t3tools/contracts
 import * as Schema from "effect/Schema";
 
 import { readAppleSpeechLocales, resolveAppleSpeechLocale } from "./appleSpeech";
-import { createBrowserPcmCapture } from "./browserPcmCapture";
+import { createBrowserPcmCapture, type DictationPersistenceMetadata } from "./browserPcmCapture";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import { msg } from "gt-react";
 import { messageFromError, translatableMessage } from "@t3tools/client-runtime/errors";
@@ -34,6 +34,8 @@ const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
 
 export function createBrowserVoiceInputPlatform(input: {
   readonly prepared: PreparedConnection;
+  /** Latest live connection, so batch fallback after a server restart uses the reconnected socket. */
+  readonly getPrepared?: () => PreparedConnection | null;
   readonly cloudProvider?: CloudSpeechProvider | undefined;
   /** The exact OpenRouter model the grant names; required with that provider. */
   readonly cloudModel?: CloudSpeechModelId | undefined;
@@ -44,11 +46,15 @@ export function createBrowserVoiceInputPlatform(input: {
   /** False when the recording's editor shows no live transcript. */
   readonly getPartialText?: () => boolean;
   readonly getMicrophoneId: () => string | Promise<string>;
+  readonly getDictationMetadata?: () => DictationPersistenceMetadata | null;
+  readonly onDictationSessionCreated?: (sessionId: string) => void;
+  readonly onStreamFallback?: () => void;
   readonly onLevel: (level: number) => void;
   readonly onText: (text: SpeechStreamText) => void;
   readonly onError: (failure: VoiceInputFailure) => void;
 }) {
-  return createBrowserPcmCapture(input, async (options, canStream, recording) => {
+  const getPrepared = input.getPrepared ?? (() => input.prepared);
+  return createBrowserPcmCapture(input, async (options, canStream, recording, detachStreaming) => {
     const onStatus = input.getStatusListener?.();
     const recordingOptions = input.getTranscriptionOptions();
     const streamingEnabled = input.getStreamingEnabled();
@@ -57,16 +63,27 @@ export function createBrowserVoiceInputPlatform(input: {
       { signal: transcriptionSignal }: VoiceTranscriptionOptions,
     ) => {
       try {
+        const currentPrepared = getPrepared();
+        if (!currentPrepared) {
+          throw new VoiceTranscriptionError({
+            code: "transcription-failed",
+            ...translatableMessage(
+              msg(
+                "Voice transcription server is disconnected. Your audio is saved and will transcribe on reconnect.",
+              ),
+            ),
+          });
+        }
         const response = await fetch(uri, { signal: transcriptionSignal });
         const recording = await response.arrayBuffer();
         // PCM16 halves the upload; older environments only take the recorder's Float32.
-        const pcm = input.prepared.descriptor?.capabilities.voicePcm16
+        const pcm = currentPrepared.descriptor?.capabilities.voicePcm16
           ? { s16le: encodeSpeechPcm16(new Float32Array(recording)) }
           : new Uint8Array(recording);
         const result = await runEnvironmentSpeech(
           input.cloudProvider
             ? transcribeCloudPcm(
-                input.prepared,
+                currentPrepared,
                 input.cloudProvider,
                 pcm,
                 recordingOptions,
@@ -74,7 +91,7 @@ export function createBrowserVoiceInputPlatform(input: {
                 input.cloudModel,
               )
             : transcribeEnvironmentPcm(
-                input.prepared,
+                currentPrepared,
                 pcm,
                 recordingOptions,
                 input.hasAudioConsent,
@@ -95,23 +112,37 @@ export function createBrowserVoiceInputPlatform(input: {
         });
       }
     };
+    const initialPrepared = getPrepared();
     if (input.cloudProvider) {
       if (input.cloudProvider === "openrouter" && !input.cloudModel)
         throw new VoiceTranscriptionError({
           code: "unavailable",
           ...translatableMessage(msg("Choose an OpenRouter model in Settings → Voice.")),
         });
-      await runEnvironmentSpeech(
-        requireCloudSpeechKey(input.prepared, input.cloudProvider),
-        options,
-      );
+      if (initialPrepared) {
+        await runEnvironmentSpeech(
+          requireCloudSpeechKey(initialPrepared, input.cloudProvider),
+          options,
+        );
+      }
       throwIfVoiceTranscriptionAborted(options.signal);
       return {
         locale: effectiveSpeechLanguage(cloudSpeechLanguages, recordingOptions.speechLanguage),
         transcribe: transcribeRecording,
       };
     }
-    const status = await runEnvironmentSpeech(getEnvironmentSpeechStatus(input.prepared), options);
+    if (!initialPrepared) {
+      return { locale: "auto", transcribe: transcribeRecording };
+    }
+    let status: EnvironmentSpeechStatus;
+    try {
+      status = await runEnvironmentSpeech(getEnvironmentSpeechStatus(initialPrepared), options);
+    } catch (cause) {
+      throwIfVoiceTranscriptionAborted(options.signal);
+      if (isVoiceTranscriptionError(cause) || !input.hasAudioConsent()) throw cause;
+      // Server may be restarting: keep recording locally and transcribe via batch HTTP on stop.
+      return { locale: "auto", transcribe: transcribeRecording };
+    }
     throwIfVoiceTranscriptionAborted(options.signal);
     onStatus?.(status);
     throwIfVoiceTranscriptionAborted(options.signal);
@@ -145,22 +176,47 @@ export function createBrowserVoiceInputPlatform(input: {
     // browser's microphone prompt can stay open longer than that.
     await recording;
     if (!canStream()) return batch;
-    const url = await runEnvironmentSpeech(getEnvironmentSpeechStreamUrl(input.prepared), options);
+    const streamPrepared = getPrepared();
+    if (!streamPrepared) return batch;
+    let url: string;
+    try {
+      url = await runEnvironmentSpeech(getEnvironmentSpeechStreamUrl(streamPrepared), options);
+    } catch (cause) {
+      throwIfVoiceTranscriptionAborted(options.signal);
+      if (!input.hasAudioConsent()) throw cause;
+      return batch;
+    }
     if (!canStream()) return batch;
-    return {
-      locale: nativeStreaming ? language : batchLocale,
-      transcribe: transcribeRecording,
-      streaming: openSpeechStream({
-        url,
-        canSend: input.hasAudioConsent,
-        options: recordingOptions,
-        audioEncoding: status.supportsStreamPcm16 ? "pcm16" : "float32",
-        partialText: input.getPartialText?.() ?? true,
-        signal: options.signal,
-        onText: input.onText,
-        onError: (error) => input.onError(messageFromError(error)),
-      }),
-    };
+    try {
+      return {
+        locale: nativeStreaming ? language : batchLocale,
+        transcribe: transcribeRecording,
+        streaming: openSpeechStream({
+          url,
+          canSend: input.hasAudioConsent,
+          options: recordingOptions,
+          audioEncoding: status.supportsStreamPcm16 ? "pcm16" : "float32",
+          partialText: input.getPartialText?.() ?? true,
+          signal: options.signal,
+          onText: input.onText,
+          onError: (error) => {
+            if (options.signal.aborted) return;
+            if (!input.hasAudioConsent()) {
+              input.onError(messageFromError(error));
+              return;
+            }
+            // Live WS dropped mid-sentence (e.g. server restart): detach the stream and keep
+            // recording locally so the full saved PCM16 transcribes via batch HTTP on stop.
+            detachStreaming();
+            input.onStreamFallback?.();
+          },
+        }),
+      };
+    } catch (cause) {
+      throwIfVoiceTranscriptionAborted(options.signal);
+      if (!input.hasAudioConsent()) throw cause;
+      return batch;
+    }
   });
 }
 
@@ -181,6 +237,8 @@ export function createAppleSpeechVoiceInputPlatform(input: {
   readonly hasAudioConsent: () => boolean;
   readonly getTranscriptionOptions: () => SpeechTranscriptionOptions;
   readonly getMicrophoneId: () => string | Promise<string>;
+  readonly getDictationMetadata?: () => DictationPersistenceMetadata | null;
+  readonly onDictationSessionCreated?: (sessionId: string) => void;
   readonly onLevel: (level: number) => void;
   readonly onError: (failure: VoiceInputFailure) => void;
 }) {

@@ -148,7 +148,7 @@ export type VoiceInputControllerDependencies = {
     rebase?: (draft: VoiceDraftSnapshot, edit?: "paste") => TranscriptCommitResult,
   ) => void;
   /** Fires before returning to idle, only after a recording or transcript reached the draft. */
-  readonly onDraftCommitted?: () => void;
+  readonly onDraftCommitted?: (transcript?: string) => void;
   readonly onStateChange: (state: VoiceInputState) => void;
 };
 
@@ -686,24 +686,34 @@ export class VoiceInputController {
         if (live && "error" in live) throw live.error;
         transcript =
           live?.text ??
-          (await runTranscriptionOperation(() =>
-            transcription.streaming
-              ? transcription.streaming.finish({ signal })
-              : transcription.transcribe(recordingUri!, { signal }),
-          ));
+          (await runTranscriptionOperation(async () => {
+            if (!transcription.streaming) {
+              return transcription.transcribe(recordingUri!, { signal });
+            }
+            try {
+              return await transcription.streaming.finish({ signal });
+            } catch (streamError) {
+              if (!signal.aborted && errorCode(streamError) !== "cancelled" && recordingUri) {
+                return await transcription.transcribe(recordingUri, { signal });
+              }
+              throw streamError;
+            }
+          }));
       } catch (error) {
         if (this.isCurrent(operationToken)) {
           if (
             this.dependencies.retryFailedRecording &&
             errorCode(error) !== "preparation-failed" &&
+            errorCode(error) !== "cancelled" &&
             !this.liveTranscription &&
-            !transcription.streaming &&
             recordingUri
           ) {
             this.retryRecording = {
               uri: recordingUri,
               ownerKey: capturedDraft.ownerKey,
-              transcription,
+              transcription: transcription.streaming
+                ? { locale: transcription.locale, transcribe: transcription.transcribe }
+                : transcription,
             };
           }
           this.setFailure(transcriptionFailure(error), "retry");
@@ -774,7 +784,7 @@ export class VoiceInputController {
       this.dependencies.commitDraft(result.text, result.selection, (draft, edit) =>
         resolveTranscriptCommit(capturedDraft, draft, transcript, locale, edit),
       );
-      this.dependencies.onDraftCommitted?.();
+      this.dependencies.onDraftCommitted?.(transcript);
       this.setState(IDLE_STATE);
     } catch (error) {
       if (this.isCurrent(operationToken)) {

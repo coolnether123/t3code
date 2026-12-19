@@ -235,7 +235,7 @@ it("streams the opening audio in order when the destination becomes ready during
   microphone.feed(continuing);
   await platform.recorder.stop();
   expect(feed.mock.calls).toEqual([[opening], [continuing]]);
-  expect(platform.recorder.uri).toBeNull();
+  expect(platform.recorder.uri).not.toBeNull();
   await expect(transcription.streaming?.finish({ signal: abort.signal })).resolves.toBe("hello");
 });
 
@@ -311,3 +311,121 @@ it.each([
     );
   },
 );
+
+it("survives a WebSocket drop mid-sentence and transcribes the full audio via batch HTTP on stop", async () => {
+  using microphone = capture();
+  const sockets: Array<EventTarget & { sent: Array<string | Uint8Array>; close: () => void }> = [];
+  using _socket = stubGlobal(
+    "WebSocket",
+    class extends EventTarget {
+      sent: Array<string | Uint8Array> = [];
+      constructor(_url: string) {
+        super();
+        sockets.push(this);
+      }
+      send(data: string | Uint8Array) {
+        this.sent.push(data);
+      }
+      close() {}
+    },
+  );
+  const batchRequests: Uint8Array[] = [];
+  let failFirstBatch = true;
+  const fetch = globalThis.fetch;
+  using _network = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url.endsWith("/api/voice/status")) return Response.json(status);
+    if (request.url.includes("/api/auth/websocket-ticket/"))
+      return Response.json({ ticket: "stream-ticket", expiresAt: "2030-01-01T00:00:00.000Z" });
+    if (request.url.endsWith("/api/voice/transcribe")) {
+      batchRequests.push(decodeSpeechPcmRequest(new Uint8Array(await request.arrayBuffer())).pcm);
+      if (failFirstBatch) {
+        failFirstBatch = false;
+        return new Response(null, { status: 503 });
+      }
+      return Response.json({ text: "full recovered sentence" });
+    }
+    return fetch(input, init);
+  });
+
+  const onError = vi.fn();
+  const onStreamFallback = vi.fn();
+  const platform = createBrowserVoiceInputPlatform({
+    prepared,
+    hasAudioConsent: () => true,
+    getStreamingEnabled: () => true,
+    getTranscriptionOptions: () => DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+    getMicrophoneId: () => "",
+    onStreamFallback,
+    onLevel() {},
+    onText() {},
+    onError,
+  });
+  const commitDraft = vi.fn();
+  const controller = new VoiceInputController({
+    recorder: platform.recorder,
+    retryFailedRecording: true,
+    getTranscriber: () => platform.transcriber,
+    requestPermission: async () => ({ granted: true, canAskAgain: true }),
+    configureRecording: async () => {},
+    releaseRecording: async () => platform.cancelRecording(),
+    deleteRecording: platform.deleteRecording,
+    readDraft: () => ({
+      ownerKey: "draft",
+      text: "",
+      selection: { start: 0, end: 0 },
+    }),
+    commitDraft,
+    onStateChange() {},
+  });
+  using _controller = { [Symbol.dispose]: () => controller.dispose() };
+
+  await controller.start();
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  const socket = sockets[0]!;
+  socket.dispatchEvent(new Event("open"));
+  socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "ready" }) }));
+
+  // Speak opening audio while live streaming is active.
+  microphone.feed(new Float32Array([0.1, 0.2]));
+
+  // Server restarts mid-sentence: WebSocket closes unexpectedly.
+  socket.dispatchEvent(new Event("close"));
+  await vi.waitFor(() => expect(onStreamFallback).toHaveBeenCalledOnce());
+
+  // Microphone MUST keep recording without error or interruption.
+  expect(controller.currentState.phase).toBe("recording");
+  expect(microphone.stopTrack).not.toHaveBeenCalled();
+  expect(onError).not.toHaveBeenCalled();
+
+  // User keeps speaking after the WS dropped.
+  microphone.feed(new Float32Array([0.3, 0.4]));
+
+  // Stop while server is still returning 503: audio is preserved for retry without re-recording.
+  await controller.stop();
+  expect(controller.currentState.phase).toBe("error");
+  expect(batchRequests).toHaveLength(1);
+  expect([...new Float32Array(batchRequests[0]!.slice().buffer)]).toEqual([
+    Math.fround(0.1),
+    Math.fround(0.2),
+    Math.fround(0.3),
+    Math.fround(0.4),
+  ]);
+
+  // Retry succeeds with the exact same complete audio (before + after WS drop) without reopening mic.
+  await controller.start();
+  expect(controller.currentState.phase).toBe("idle");
+  expect(batchRequests).toHaveLength(2);
+  expect([...new Float32Array(batchRequests[1]!.slice().buffer)]).toEqual([
+    Math.fround(0.1),
+    Math.fround(0.2),
+    Math.fround(0.3),
+    Math.fround(0.4),
+  ]);
+  expect(commitDraft).toHaveBeenCalledExactlyOnceWith(
+    "full recovered sentence",
+    { start: 23, end: 23 },
+    expect.any(Function),
+  );
+  expect(microphone.stopTrack).toHaveBeenCalledOnce();
+});

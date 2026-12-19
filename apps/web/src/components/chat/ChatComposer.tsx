@@ -2511,11 +2511,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // Another draft's recording dims this mic in place, so the footer keeps its width.
   const showMic = speechInput.available || speechDownload || speechInput.busyElsewhere;
   const speechControls =
-    showMic || speechInput.state.phase === "error" ? (
+    showMic || speechInput.state.phase === "error" || Boolean(speechInput.recovery) ? (
       <>
         <ComposerSpeechNotice
           state={speechInput.state}
           download={speechDownload}
+          recovery={speechInput.recovery}
           disabled={
             dictationDisabled ||
             (!speechInput.available && speechInput.state.errorAction !== "settings")

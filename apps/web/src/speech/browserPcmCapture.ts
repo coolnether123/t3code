@@ -6,6 +6,12 @@ import {
   type VoiceInputFailure,
   type VoiceTranscriptionOptions,
 } from "@t3tools/client-runtime/voice-input";
+import type {
+  CloudSpeechModelId,
+  CloudSpeechProvider,
+  SpeechTranscriptionOptions,
+} from "@t3tools/contracts";
+import { encodeSpeechPcm16 } from "@t3tools/shared/speech";
 import * as Schema from "effect/Schema";
 import { requestMicrophone } from "./requestMicrophone";
 import workletUrl from "./pcmWorklet.ts?worker&url";
@@ -15,8 +21,23 @@ import {
   translatableError,
   translatableMessage,
 } from "@t3tools/client-runtime/errors";
+import { randomUUID } from "../lib/utils";
+import { appendDictationChunk, createDictationSession } from "../lib/voiceRecordingStore";
 
 const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
+
+// ~1.5 seconds of 16 kHz mono PCM16 (32 KB/s) per IndexedDB chunk write.
+const DEFAULT_FLUSH_INTERVAL_MS = 1_500;
+const DEFAULT_FLUSH_THRESHOLD_BYTES = 48_000;
+
+export interface DictationPersistenceMetadata {
+  readonly ownerKey: string;
+  readonly environmentId: string | null;
+  readonly label: string | null;
+  readonly options: SpeechTranscriptionOptions;
+  readonly cloudProvider?: CloudSpeechProvider | undefined;
+  readonly cloudModel?: CloudSpeechModelId | undefined;
+}
 
 type PreparedBrowserTranscription = PreparedVoiceTranscription & {
   readonly streaming?: VoiceStreamingSession & { readonly feed: (pcm: Float32Array) => void };
@@ -27,14 +48,23 @@ export function createBrowserPcmCapture(
     readonly getMicrophoneId: () => string | Promise<string>;
     readonly onLevel: (level: number) => void;
     readonly onError: (failure: VoiceInputFailure) => void;
+    readonly getDictationMetadata?: () => DictationPersistenceMetadata | null;
+    readonly onDictationSessionCreated?: (sessionId: string) => void;
+    readonly flushIntervalMs?: number;
+    readonly flushThresholdBytes?: number;
   },
   prepare: (
     options: VoiceTranscriptionOptions,
     canStream: () => boolean,
     /** Settles once audio flows, or once it never will; `canStream` tells which. */
     recording: Promise<void>,
+    /** Detaches a dead live stream mid-recording so capture continues locally for batch transcription. */
+    detachStreaming: () => void,
   ) => Promise<PreparedBrowserTranscription>,
 ) {
+  const flushIntervalMs = input.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS;
+  const flushThresholdBytes = input.flushThresholdBytes ?? DEFAULT_FLUSH_THRESHOLD_BYTES;
+
   let stream: MediaStream | undefined;
   let recordingUri: string | null = null;
   let chunks: Float32Array<ArrayBuffer>[] = [];
@@ -48,7 +78,104 @@ export function createBrowserPcmCapture(
     | { readonly resolve: () => void; readonly reject: (error: Error) => void }
     | undefined;
 
+  let dictationSessionId: string | null = null;
+  let sessionCreateReady = false;
+  let pendingWriteChain: Promise<void> = Promise.resolve();
+  let chunkSeq = 0;
+  let pendingPcm16: Uint8Array<ArrayBuffer>[] = [];
+  let pendingPcm16Bytes = 0;
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+  let removeFlushListeners: (() => void) | undefined;
+
+  const clearFlushTimer = () => {
+    if (flushTimer !== undefined) {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+    }
+  };
+
+  const flushPendingPcm16 = (): Promise<void> => {
+    clearFlushTimer();
+    const sessionId = dictationSessionId;
+    if (!sessionId || pendingPcm16Bytes === 0) return pendingWriteChain;
+    const merged = new Uint8Array(new ArrayBuffer(pendingPcm16Bytes));
+    let offset = 0;
+    for (const part of pendingPcm16) {
+      merged.set(part, offset);
+      offset += part.byteLength;
+    }
+    pendingPcm16 = [];
+    pendingPcm16Bytes = 0;
+    const seq = chunkSeq++;
+    if (sessionCreateReady) {
+      const write = appendDictationChunk(sessionId, seq, merged).then(() => undefined);
+      pendingWriteChain = Promise.all([pendingWriteChain, write]).then(() => undefined);
+    } else {
+      pendingWriteChain = pendingWriteChain
+        .then(() => appendDictationChunk(sessionId, seq, merged))
+        .then(() => undefined);
+    }
+    return pendingWriteChain;
+  };
+
+  const installFlushListeners = () => {
+    removeFlushListeners?.();
+    const onHidden = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        void flushPendingPcm16();
+      }
+    };
+    const onUnload = () => {
+      void flushPendingPcm16();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onHidden);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("pagehide", onUnload);
+      window.addEventListener("beforeunload", onUnload);
+    }
+    removeFlushListeners = () => {
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onHidden);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("pagehide", onUnload);
+        window.removeEventListener("beforeunload", onUnload);
+      }
+      removeFlushListeners = undefined;
+    };
+  };
+
+  const ensureDictationSession = () => {
+    if (dictationSessionId !== null || !input.getDictationMetadata) return;
+    let metadata: DictationPersistenceMetadata | null;
+    try {
+      metadata = input.getDictationMetadata();
+    } catch {
+      return;
+    }
+    if (!metadata) return;
+    const id = randomUUID();
+    dictationSessionId = id;
+    chunkSeq = 0;
+    sessionCreateReady = false;
+    input.onDictationSessionCreated?.(id);
+    pendingWriteChain = createDictationSession({ id, ...metadata }).then(
+      () => {
+        sessionCreateReady = true;
+      },
+      () => {
+        sessionCreateReady = true;
+      },
+    );
+    installFlushListeners();
+  };
+
   const cleanupCapture = () => {
+    void flushPendingPcm16();
+    clearFlushTimer();
+    removeFlushListeners?.();
     worklet?.disconnect();
     worklet?.port.close();
     worklet = undefined;
@@ -78,6 +205,13 @@ export function createBrowserPcmCapture(
       if (recordingUri) URL.revokeObjectURL(recordingUri);
       recordingUri = null;
       chunks = [];
+      dictationSessionId = null;
+      chunkSeq = 0;
+      sessionCreateReady = false;
+      pendingPcm16 = [];
+      pendingPcm16Bytes = 0;
+      clearFlushTimer();
+      removeFlushListeners?.();
       const microphoneId = await input.getMicrophoneId();
       captureSignal.throwIfAborted();
       const captured = await new Promise<MediaStream>((resolve, reject) => {
@@ -120,8 +254,25 @@ export function createBrowserPcmCapture(
             input.onLevel(data);
             return;
           }
+          // Always retain local audio even when streaming is active.
+          chunks.push(data);
           if (feed) feed(data);
-          else chunks.push(data);
+          ensureDictationSession();
+          if (dictationSessionId !== null) {
+            const pcm16 = encodeSpeechPcm16(data);
+            if (pcm16.byteLength > 0) {
+              pendingPcm16.push(pcm16);
+              pendingPcm16Bytes += pcm16.byteLength;
+              if (pendingPcm16Bytes >= flushThresholdBytes) {
+                void flushPendingPcm16();
+              } else if (flushTimer === undefined) {
+                flushTimer = setTimeout(() => {
+                  flushTimer = undefined;
+                  void flushPendingPcm16();
+                }, flushIntervalMs);
+              }
+            }
+          }
         };
         node.onprocessorerror = () => {
           const error = translatableError(msg("Microphone processing failed."));
@@ -151,6 +302,7 @@ export function createBrowserPcmCapture(
       }
     },
     record: () => {
+      ensureDictationSession();
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
       worklet?.port.postMessage("start");
       recordingStarted?.();
@@ -160,6 +312,7 @@ export function createBrowserPcmCapture(
       if (!worklet) return;
       if (signal?.aborted) {
         cleanupCapture();
+        await pendingWriteChain;
         return;
       }
       const pending = new Promise<void>((resolve, reject) => {
@@ -173,19 +326,25 @@ export function createBrowserPcmCapture(
       worklet.port.postMessage("stop");
       try {
         await pending;
-        if (!feed && chunks.length) {
+        if (chunks.length > 0) {
           const blob = new Blob(chunks, { type: "application/octet-stream" });
           recordingUri = URL.createObjectURL(blob);
         }
       } finally {
         clearTimeout(timeout);
+        const flushed = flushPendingPcm16();
         cleanupCapture();
+        await flushed;
       }
     },
   };
 
   return {
     recorder,
+    get dictationSessionId() {
+      return dictationSessionId;
+    },
+    flushPendingAudio: flushPendingPcm16,
     cancelRecording: cleanupCapture,
     deleteRecording: (uri: string) => {
       URL.revokeObjectURL(uri);
@@ -204,15 +363,20 @@ export function createBrowserPcmCapture(
         options.signal.addEventListener("abort", () => recording.resolve(), { once: true });
         let streaming: VoiceStreamingSession | undefined;
         let destination: PreparedBrowserTranscription | undefined;
-        const pending = prepare(options, canStream, recording.promise)
+        let detached = false;
+        const detachStreaming = () => {
+          detached = true;
+          feed = undefined;
+          streaming = undefined;
+        };
+        const pending = prepare(options, canStream, recording.promise, detachStreaming)
           .then((prepared) => {
             options.signal.throwIfAborted();
             destination = prepared;
-            if (canStream() && prepared.streaming) {
+            if (!detached && canStream() && prepared.streaming) {
               streaming = prepared.streaming;
               feed = prepared.streaming.feed;
               for (const chunk of chunks) feed(chunk);
-              chunks = [];
             }
             return prepared;
           })

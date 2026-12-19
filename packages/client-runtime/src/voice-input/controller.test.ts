@@ -564,4 +564,46 @@ describe("VoiceInputController", () => {
     expect(harness.controller.currentState.error).toBe("Audio route changed");
     expect(harness.deleted).toEqual(["file:///voice.m4a", "file:///reset-empty.m4a"]);
   });
+
+  it("falls back to batch transcribe when streaming finish fails with a retained recording and supports retry", async () => {
+    const onDraftCommitted = vi.fn();
+    const transcribe = vi
+      .fn<PreparedVoiceTranscription["transcribe"]>()
+      .mockRejectedValueOnce(new Error("server still restarting"))
+      .mockResolvedValueOnce("recovered after restart");
+    const harness = createHarness({
+      retryFailedRecording: true,
+      onDraftCommitted,
+      getTranscriber: () => ({
+        prepare: async () => ({
+          locale: "en-US",
+          transcribe,
+          streaming: {
+            finish: async () => {
+              throw new Error("socket closed");
+            },
+          },
+        }),
+      }),
+    });
+
+    await harness.controller.start();
+    await harness.controller.stop();
+
+    // Streaming finish failed -> fell back to batch transcribe -> batch also failed -> retained for retry!
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(harness.controller.currentState.phase).toBe("error");
+    expect(harness.deleted).toEqual([]);
+
+    // Next start retries batch transcribe using the preserved recording without re-recording.
+    await harness.controller.start();
+    expect(transcribe).toHaveBeenCalledTimes(2);
+    expect(harness.recorder.record).toHaveBeenCalledOnce();
+    expect(harness.controller.currentState.phase).toBe("idle");
+    expect(harness.commits).toEqual([
+      { text: "hello recovered after restart", selection: { start: 29, end: 29 } },
+    ]);
+    expect(onDraftCommitted).toHaveBeenCalledExactlyOnceWith("recovered after restart");
+    expect(harness.deleted).toEqual(["file:///voice.m4a"]);
+  });
 });

@@ -16,10 +16,20 @@ import {
 } from "@t3tools/contracts";
 
 import { act, render, stubGlobal } from "../../test/render";
+import { ComposerSpeechNotice } from "../components/chat/ComposerSpeechButton";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { VoiceInputSetup } from "../components/chat/VoiceInputSetup";
+import {
+  appendDictationChunk,
+  clearDictationStoreForTests,
+  createDictationSession,
+  getDictationSession,
+} from "../lib/voiceRecordingStore";
 import type { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
-import { useEnvironmentSpeechInput } from "./useEnvironmentSpeechInput";
+import {
+  resetDictationRecoveryStateForTests,
+  useEnvironmentSpeechInput,
+} from "./useEnvironmentSpeechInput";
 import {
   chooseAudioDestination,
   chooseTranscriptCleanup,
@@ -62,6 +72,10 @@ const mocks = vi.hoisted(() => ({
   storedDraft: "" as string | null,
   renders: 0,
   onLevel: undefined as ((level: number) => void) | undefined,
+  presentationListeners: new Set<() => void>(),
+  notifyPresentations: () => {
+    for (const listener of mocks.presentationListeners) listener();
+  },
 }));
 
 vi.mock("../components/sidebar/mainAppLocation", () => ({
@@ -88,21 +102,28 @@ vi.mock("../state/presentation", async () => {
   return {
     environmentPresentations: {
       presentationAtom: (environmentId: string) =>
-        Atom.make(
-          mocks.connected.has(environmentId)
-            ? {
-                entry: { target: { label: environmentId } },
-                serverConfig: {
-                  environment: {
-                    capabilities: {
-                      voiceTranscription: mocks.voiceCapable.has(environmentId),
-                      cloudVoiceTranscription: mocks.cloudVoiceCapable.has(environmentId),
+        Atom.make((get) => {
+          const read = () =>
+            mocks.connected.has(environmentId)
+              ? {
+                  entry: { target: { label: environmentId } },
+                  serverConfig: {
+                    environment: {
+                      capabilities: {
+                        voiceTranscription: mocks.voiceCapable.has(environmentId),
+                        cloudVoiceTranscription: mocks.cloudVoiceCapable.has(environmentId),
+                      },
                     },
                   },
-                },
-              }
-            : null,
-        ),
+                }
+              : null;
+          const notify = () => get.setSelf(read());
+          mocks.presentationListeners.add(notify);
+          get.addFinalizer(() => {
+            mocks.presentationListeners.delete(notify);
+          });
+          return read();
+        }),
     },
   };
 });
@@ -193,6 +214,29 @@ vi.mock("@t3tools/client-runtime/voice-input", async (importOriginal) => ({
       mocks.cleanupDraft(draft);
       mocks.cleanupOptions.push(options);
       return { text: `Cleaned ${transcript}` };
+    }),
+  transcribeEnvironmentPcm: (prepared: PreparedConnection) =>
+    Effect.sync(() => {
+      mocks.transcribeCalls.push(prepared.environmentId);
+      const next = mocks.transcripts.shift() ?? "dictated";
+      if (next instanceof Error) throw next;
+      return { text: next };
+    }),
+  transcribeCloudPcm: (
+    prepared: PreparedConnection,
+    provider: string,
+    _pcm: unknown,
+    _options: unknown,
+    _canSend: unknown,
+    model?: string,
+  ) =>
+    Effect.sync(() => {
+      mocks.transcribeCalls.push(
+        `${[provider, model].filter(Boolean).join(":")} via ${prepared.environmentId}`,
+      );
+      const next = mocks.transcripts.shift() ?? "dictated";
+      if (next instanceof Error) throw next;
+      return { text: next };
     }),
 }));
 vi.mock("./appleSpeech", () => ({
@@ -815,4 +859,190 @@ it("keeps a raw recording in its thread draft while a question prompt takes the 
   } finally {
     localStorage.removeItem(key);
   }
+});
+
+function RecoveryProbe(props: { readonly ownerKey?: string }) {
+  const value = useEnvironmentSpeechInput({
+    environmentId: THREAD_ENV as EnvironmentId,
+    ownerKey: props.ownerKey ?? "draft-recover",
+    readDraft: () => ({
+      text: mocks.draft,
+      selection: { start: mocks.draft.length, end: mocks.draft.length },
+    }),
+    commitDraft: (text, selection) => {
+      mocks.draft = text;
+      mocks.committed(text, selection);
+    },
+  });
+  useLayoutEffect(() => {
+    mocks.voice = value;
+  });
+  return (
+    <div className="relative pt-16">
+      <ComposerSpeechNotice
+        state={value.state}
+        download={value.download ?? null}
+        recovery={value.recovery}
+        onStart={() => void value.start()}
+        onCancel={() => value.cancel()}
+        onCancelDownload={() => void value.setup.cancelDownload()}
+        onSkipPostProcessing={() => value.skipPostProcessing()}
+      />
+    </div>
+  );
+}
+
+it("auto-recovers orphaned dictation on environment reconnect and preserves existing draft text", async () => {
+  await clearDictationStoreForTests();
+  resetDictationRecoveryStateForTests();
+  setup({ destination: "env-a" });
+  mocks.connected.delete("env-a");
+  mocks.draft = "Existing draft";
+  mocks.transcripts = ["recovered after restart"];
+
+  await createDictationSession({
+    id: "orphan-1",
+    ownerKey: "draft-recover",
+    environmentId: "env-a",
+    label: "Recover Thread",
+    status: "pending-retry",
+    options: {
+      speechLanguage: "en",
+      speechTranslateToEnglish: false,
+      speechCustomWords: [],
+      speechRemoveFillerWords: false,
+      speechSilenceFiltering: false,
+    },
+  });
+  await appendDictationChunk("orphan-1", 0, new Uint8Array(new Int16Array(16_000).buffer));
+
+  await using screen = await render(<RecoveryProbe />);
+
+  // While disconnected, the recovery pill surfaces with Reconnecting status.
+  await expect.element(page.getByText(/Saved audio \(0:01\)/)).toBeInTheDocument();
+  await expect.element(page.getByText(/Reconnecting/)).toBeInTheDocument();
+  expect(mocks.transcribeCalls).toEqual([]);
+
+  // Environment reconnects -> automatically transcribes and inserts into existing draft.
+  mocks.connected.add("env-a");
+  mocks.notifyPresentations();
+  await screen.rerender(<RecoveryProbe />);
+
+  await vi.waitFor(() =>
+    expect(mocks.committed).toHaveBeenCalledExactlyOnceWith(
+      "Existing draft recovered after restart",
+      expect.anything(),
+    ),
+  );
+  expect(mocks.transcribeCalls).toEqual(["env-a"]);
+  const session = await getDictationSession("orphan-1");
+  expect(session?.status).toBe("transcribed");
+  expect(session?.transcript).toBe("recovered after restart");
+  await expect.element(page.getByText(/Saved audio/)).not.toBeInTheDocument();
+});
+
+it("supports Play/Pause, Download WAV, manual Retry, and Dismiss in the recovery UI", async () => {
+  await clearDictationStoreForTests();
+  resetDictationRecoveryStateForTests();
+  setup({ destination: "env-a" });
+  mocks.draft = "";
+  mocks.transcripts = [new Error("Still offline"), "manual retry transcript"];
+
+  await createDictationSession({
+    id: "failed-1",
+    ownerKey: "draft-ui",
+    environmentId: "env-a",
+    label: "UI Thread",
+    status: "failed",
+    options: {
+      speechLanguage: "en",
+      speechTranslateToEnglish: false,
+      speechCustomWords: [],
+      speechRemoveFillerWords: false,
+      speechSilenceFiltering: false,
+    },
+  });
+  await appendDictationChunk("failed-1", 0, new Uint8Array(new Int16Array(32_000).buffer));
+
+  const playSpy = vi.fn(async () => undefined);
+  const pauseSpy = vi.fn();
+  using _audio = stubGlobal(
+    "Audio",
+    class extends EventTarget {
+      paused = true;
+      src: string;
+      constructor(src: string) {
+        super();
+        this.src = src;
+      }
+      play = async () => {
+        this.paused = false;
+        await playSpy();
+        this.dispatchEvent(new Event("play"));
+      };
+      pause = () => {
+        this.paused = true;
+        pauseSpy();
+        this.dispatchEvent(new Event("pause"));
+      };
+    },
+  );
+  const createObjectUrlSpy = vi.spyOn(URL, "createObjectURL");
+  const revokeObjectUrlSpy = vi.spyOn(URL, "revokeObjectURL");
+  using _urls = {
+    [Symbol.dispose]: () => {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+    },
+  };
+
+  await using _screen = await render(<RecoveryProbe ownerKey="draft-ui" />);
+  await expect.element(page.getByText(/Saved audio \(0:02\)/)).toBeInTheDocument();
+
+  // Play & Pause toggle
+  await page.getByRole("button", { name: "Play saved audio" }).click();
+  await vi.waitFor(() => expect(playSpy).toHaveBeenCalledOnce());
+  await page.getByRole("button", { name: "Pause saved audio" }).click();
+  expect(pauseSpy).toHaveBeenCalledOnce();
+
+  // Download WAV
+  await page.getByRole("button", { name: "Download WAV" }).click();
+  await vi.waitFor(() => expect(createObjectUrlSpy.mock.calls.length).toBeGreaterThanOrEqual(2));
+
+  // Manual Retry fails once (keeps session) then succeeds on second click!
+  await page.getByRole("button", { name: "Retry transcription" }).click();
+  await vi.waitFor(() => expect(mocks.transcribeCalls).toEqual(["env-a"]));
+  expect(await getDictationSession("failed-1")).toMatchObject({ error: "Still offline" });
+
+  await page.getByRole("button", { name: "Retry transcription" }).click();
+  await vi.waitFor(() =>
+    expect(mocks.committed).toHaveBeenCalledExactlyOnceWith(
+      "manual retry transcript",
+      expect.anything(),
+    ),
+  );
+  await expect.element(page.getByText(/Saved audio/)).not.toBeInTheDocument();
+
+  // Dismiss removes another saved clip cleanly and revokes object URLs.
+  await createDictationSession({
+    id: "dismiss-1",
+    ownerKey: "draft-ui",
+    environmentId: "env-a",
+    label: "UI Thread",
+    status: "failed",
+    options: {
+      speechLanguage: "en",
+      speechTranslateToEnglish: false,
+      speechCustomWords: [],
+      speechRemoveFillerWords: false,
+      speechSilenceFiltering: false,
+    },
+  });
+  await appendDictationChunk("dismiss-1", 0, new Uint8Array(new Int16Array(16_000).buffer));
+  await expect.element(page.getByText(/Saved audio \(0:01\)/)).toBeInTheDocument();
+  await page.getByRole("button", { name: "Dismiss saved audio" }).click();
+  await expect.element(page.getByText(/Saved audio/)).not.toBeInTheDocument();
+  const dismissed = await getDictationSession("dismiss-1");
+  expect(dismissed?.dismissedAt).toBeTypeOf("number");
+  expect(revokeObjectUrlSpy).toHaveBeenCalled();
 });

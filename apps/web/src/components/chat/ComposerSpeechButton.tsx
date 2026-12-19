@@ -1,15 +1,18 @@
-import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
+import type { VoiceInputErrorCode, VoiceInputState } from "@t3tools/client-runtime/voice-input";
 import { speechModelDownloadPercent } from "@t3tools/shared/speech";
 import { mSource, msg, useGT, useMessages } from "gt-react";
-import { MicIcon, XIcon } from "lucide-react";
-import { useEffect, useEffectEvent, type PointerEvent } from "react";
+import { CircleAlertIcon, DownloadIcon, MicIcon, PauseIcon, PlayIcon, XIcon } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState, type PointerEvent } from "react";
 
 import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
 import { VoiceLevelLine } from "./VoiceLevelLine";
 import { VOICE_LEVEL_PILL_METER, VOICE_LEVEL_PILL_SURFACE, VoiceInputPill } from "./VoiceInputPill";
 import type { MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
-import { useVoiceTranscriptionDestination } from "~/speech/useEnvironmentSpeechInput";
+import {
+  useVoiceTranscriptionDestination,
+  type RecoverableDictationState,
+} from "~/speech/useEnvironmentSpeechInput";
 import {
   IDLE_VOICE_STATE,
   SILENT_LEVEL_HISTORY,
@@ -321,6 +324,211 @@ export function useQuietNoSpeech(state: VoiceInputState, onDismiss: () => void):
   return heardNothing;
 }
 
+const NON_AUDIO_ERROR_CODES = new Set<VoiceInputErrorCode | undefined>([
+  "microphone-blocked",
+  "microphone-missing",
+  "already-recording",
+  "language-unsupported",
+]);
+
+function formatDictationDuration(seconds: number): string {
+  const rounded = Math.max(1, Math.round(seconds));
+  const minutes = Math.floor(rounded / 60);
+  const remaining = rounded % 60;
+  return `${minutes}:${String(remaining).padStart(2, "0")}`;
+}
+
+/**
+ * Compact recovery strip for locally persisted dictation audio (surviving server restarts,
+ * disconnects, reloads, or failed transcription): offers Play / Pause, Download WAV, Retry, and Dismiss.
+ */
+export function VoiceRecoveryPill(props: {
+  recovery: RecoverableDictationState;
+  disabled?: boolean | undefined;
+  size?: "default" | "compact" | undefined;
+}) {
+  const gt = useGT();
+  const { recovery } = props;
+  const compact = props.size === "compact";
+  const [playing, setPlaying] = useState(false);
+  const [loadingAudio, setLoadingAudio] = useState(false);
+  const playbackRef = useRef<{
+    readonly sessionId: string;
+    readonly audio: HTMLAudioElement;
+    readonly url: string;
+  } | null>(null);
+
+  const cleanupPlayback = useEffectEvent(() => {
+    const active = playbackRef.current;
+    if (!active) return;
+    playbackRef.current = null;
+    active.audio.pause();
+    URL.revokeObjectURL(active.url);
+    setPlaying(false);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the temporary audio element and object URL when the saved clip changes or unmounts
+  useEffect(() => {
+    const sessionId = recovery.sessionId;
+    return () => {
+      if (playbackRef.current?.sessionId === sessionId) {
+        cleanupPlayback();
+      }
+    };
+  }, [recovery.sessionId]);
+
+  const togglePlayback = async () => {
+    const existing = playbackRef.current;
+    if (existing && existing.sessionId === recovery.sessionId) {
+      if (existing.audio.paused) {
+        try {
+          await existing.audio.play();
+          setPlaying(true);
+        } catch {
+          setPlaying(false);
+        }
+      } else {
+        existing.audio.pause();
+        setPlaying(false);
+      }
+      return;
+    }
+    cleanupPlayback();
+    setLoadingAudio(true);
+    try {
+      const blob = await recovery.readWavBlob();
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.addEventListener("ended", () => setPlaying(false));
+      audio.addEventListener("pause", () => setPlaying(false));
+      audio.addEventListener("play", () => setPlaying(true));
+      audio.addEventListener("error", () => setPlaying(false));
+      playbackRef.current = { sessionId: recovery.sessionId, audio, url };
+      await audio.play();
+      setPlaying(true);
+    } catch {
+      cleanupPlayback();
+    } finally {
+      setLoadingAudio(false);
+    }
+  };
+
+  const downloadWav = async () => {
+    const blob = await recovery.readWavBlob();
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `dictation-${recovery.sessionId.slice(0, 8)}.wav`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  };
+
+  const duration = formatDictationDuration(recovery.durationSeconds);
+  const savedLabel = gt`Saved audio (${{ duration }})`;
+  const statusDetail =
+    recovery.status === "transcribing"
+      ? gt`Transcribing…`
+      : recovery.status === "reconnecting"
+        ? gt`Reconnecting…`
+        : recovery.status === "ready"
+          ? gt`Ready to transcribe`
+          : (recovery.error ?? gt`Transcription failed`);
+  const summary = recovery.status === "failed" ? savedLabel : `${savedLabel} · ${statusDetail}`;
+
+  return (
+    <VoiceInputPill tone={recovery.status === "failed" ? "error" : "default"} size={props.size}>
+      <SharedTooltipTrigger
+        render={
+          <Button
+            type="button"
+            size={compact ? "icon-xs-pill" : "icon-sm-pill"}
+            variant="ghost"
+            aria-label={gt`Dismiss saved audio`}
+            onPointerDown={keepFocus}
+            onClick={() => {
+              cleanupPlayback();
+              void recovery.dismiss();
+            }}
+            className="shrink-0"
+          >
+            <XIcon />
+          </Button>
+        }
+        label={gt`Dismiss`}
+      />
+      <SharedTooltipTrigger
+        render={
+          <span
+            tabIndex={0}
+            role="status"
+            aria-label={`${savedLabel}: ${statusDetail}`}
+            className="flex min-w-0 items-center gap-1.5 rounded-sm text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          />
+        }
+        label={statusDetail}
+      >
+        {recovery.status === "reconnecting" || recovery.status === "transcribing" ? (
+          <Spinner aria-hidden size="sm" tone="muted" className="shrink-0" />
+        ) : recovery.status === "failed" ? (
+          <CircleAlertIcon aria-hidden className="size-3.5 shrink-0" />
+        ) : null}
+        <span className="truncate">{summary}</span>
+      </SharedTooltipTrigger>
+      <div className="ms-auto flex shrink-0 items-center gap-0.5">
+        <SharedTooltipTrigger
+          render={
+            <Button
+              type="button"
+              size={compact ? "icon-xs-pill" : "icon-sm-pill"}
+              variant="ghost"
+              aria-label={playing ? gt`Pause saved audio` : gt`Play saved audio`}
+              disabled={loadingAudio}
+              onPointerDown={keepFocus}
+              onClick={() => void togglePlayback()}
+              className="shrink-0"
+            >
+              {playing ? <PauseIcon /> : <PlayIcon />}
+            </Button>
+          }
+          label={playing ? gt`Pause saved audio` : gt`Play saved audio`}
+        />
+        <SharedTooltipTrigger
+          render={
+            <Button
+              type="button"
+              size={compact ? "icon-xs-pill" : "icon-sm-pill"}
+              variant="ghost"
+              aria-label={gt`Download WAV`}
+              onPointerDown={keepFocus}
+              onClick={() => void downloadWav()}
+              className="shrink-0"
+            >
+              <DownloadIcon />
+            </Button>
+          }
+          label={gt`Download WAV`}
+        />
+        <Button
+          type="button"
+          size={compact ? "xs-pill" : "sm-pill"}
+          variant="outline"
+          aria-label={gt`Retry transcription`}
+          disabled={props.disabled || !recovery.canRetry || recovery.status === "transcribing"}
+          onPointerDown={keepFocus}
+          onClick={() => void recovery.retry()}
+          className="shrink-0"
+        >
+          {gt({ context: "verb, retries transcription" })`Retry`}
+        </Button>
+      </div>
+    </VoiceInputPill>
+  );
+}
+
 /**
  * What dictation has to say while its control stays put: a failure and how to recover, a model
  * download with its cancel, or transcript cleanup with Skip. Null when there is nothing to say.
@@ -328,6 +536,7 @@ export function useQuietNoSpeech(state: VoiceInputState, onDismiss: () => void):
 export function ComposerSpeechNotice(props: {
   state: VoiceInputState;
   download: DownloadProgress;
+  recovery?: RecoverableDictationState | null | undefined;
   disabled?: boolean;
   onStart(): void;
   onCancel(): void;
@@ -337,11 +546,19 @@ export function ComposerSpeechNotice(props: {
   const gt = useGT();
   const m = useMessages();
   const { phase } = props.state;
-  const heardNothing = useQuietNoSpeech(props.state, props.onCancel);
+  const showRecovery =
+    Boolean(props.recovery) &&
+    (phase === "idle" || (phase === "error" && !NON_AUDIO_ERROR_CODES.has(props.state.errorCode)));
+  const heardNothing = useQuietNoSpeech(
+    showRecovery ? IDLE_VOICE_STATE : props.state,
+    props.onCancel,
+  );
 
   const content =
     phase === "idle" && props.download ? (
       <ComposerSpeechDownload progress={props.download} onCancel={props.onCancelDownload} />
+    ) : showRecovery && props.recovery ? (
+      <VoiceRecoveryPill recovery={props.recovery} disabled={props.disabled} />
     ) : heardNothing ? (
       <VoiceInputPill>
         <span role="status" className="px-3 text-sm text-muted-foreground">
@@ -380,7 +597,12 @@ export function ComposerSpeechNotice(props: {
     ) : null;
   // The capsules are translucent; this backs them so text under the notice does not show through.
   return content ? (
-    <div className="absolute end-0 bottom-full z-20 mb-2 w-max max-w-[min(22rem,100%)] rounded-full bg-popover shadow-lg">
+    <div
+      className={cn(
+        "absolute end-0 bottom-full z-20 mb-2 w-max rounded-full bg-popover shadow-lg",
+        showRecovery ? "max-w-[min(32rem,100%)]" : "max-w-[min(22rem,100%)]",
+      )}
+    >
       {content}
     </div>
   ) : null;

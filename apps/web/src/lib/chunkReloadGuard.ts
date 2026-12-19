@@ -1,12 +1,32 @@
 // Deploys and desktop server swaps can invalidate lazy chunks; one reload fetches the fresh index.
 // Keyed by build and kept across boots: a chunk loaded after boot can fail on every visit.
 const CHUNK_RELOAD_GUARD_KEY = "t3code:chunk-load-reloaded";
+const DEFERRED_FLUSH_TIMEOUT_MS = 2_000;
 
-export function reloadOnceForChunkLoadError(
-  getStorage: () => Storage = () => window.sessionStorage,
-  reload: () => void = () => window.location.reload(),
-  build = import.meta.env.APP_VERSION,
-): boolean {
+export interface ChunkReloadBlocker {
+  readonly isActive: () => boolean;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly waitUntilFlushed?: () => Promise<void>;
+}
+
+const reloadBlockers = new Set<ChunkReloadBlocker>();
+let deferredReloadPending = false;
+
+export function registerChunkReloadBlocker(blocker: ChunkReloadBlocker): () => void {
+  reloadBlockers.add(blocker);
+  return () => {
+    reloadBlockers.delete(blocker);
+  };
+}
+
+function hasActiveReloadBlocker(): boolean {
+  for (const blocker of reloadBlockers) {
+    if (blocker.isActive()) return true;
+  }
+  return false;
+}
+
+function performReloadOnce(getStorage: () => Storage, reload: () => void, build: string): boolean {
   let alreadyReloaded: boolean;
   try {
     const storage = getStorage();
@@ -19,6 +39,57 @@ export function reloadOnceForChunkLoadError(
   if (alreadyReloaded) return false;
   reload();
   return true;
+}
+
+export function reloadOnceForChunkLoadError(
+  getStorage: () => Storage = () => window.sessionStorage,
+  reload: () => void = () => window.location.reload(),
+  build = import.meta.env.APP_VERSION,
+): boolean {
+  let alreadyReloaded: boolean;
+  try {
+    alreadyReloaded = getStorage().getItem(CHUNK_RELOAD_GUARD_KEY) === build;
+  } catch {
+    // Without storage, the reload guard cannot prevent an infinite loop.
+    return false;
+  }
+  if (alreadyReloaded) return false;
+  if (!hasActiveReloadBlocker()) {
+    return performReloadOnce(getStorage, reload, build);
+  }
+  if (deferredReloadPending) return true;
+  deferredReloadPending = true;
+  const unsubscribes: Array<() => void> = [];
+  const tryComplete = () => {
+    if (!deferredReloadPending || hasActiveReloadBlocker()) return;
+    deferredReloadPending = false;
+    for (const unsubscribe of unsubscribes) unsubscribe();
+    unsubscribes.length = 0;
+    const flushes = [...reloadBlockers]
+      .map((blocker) => blocker.waitUntilFlushed?.())
+      .filter((promise): promise is Promise<void> => promise !== undefined);
+    const waitForFlush =
+      flushes.length === 0
+        ? Promise.resolve()
+        : Promise.race([
+            Promise.allSettled(flushes).then(() => undefined),
+            new Promise<void>((resolve) => setTimeout(resolve, DEFERRED_FLUSH_TIMEOUT_MS)),
+          ]);
+    void waitForFlush.finally(() => {
+      performReloadOnce(getStorage, reload, build);
+    });
+  };
+  for (const blocker of reloadBlockers) {
+    unsubscribes.push(blocker.subscribe(tryComplete));
+  }
+  tryComplete();
+  return true;
+}
+
+export function resetChunkReloadGuardForTests(): void {
+  deferredReloadPending = false;
+  reloadBlockers.clear();
+  chunkLoadState.reloadScheduled = false;
 }
 
 // Browsers cache a failed dynamic import per document, so only a reload can retry it.

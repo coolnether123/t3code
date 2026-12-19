@@ -27,11 +27,18 @@ import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
+import { registerChunkReloadBlocker } from "../lib/chunkReloadGuard";
+import {
+  dismissDictationSession,
+  pruneDictationVault,
+  updateDictationSession,
+} from "../lib/voiceRecordingStore";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
 import {
   createAppleSpeechVoiceInputPlatform,
   createBrowserVoiceInputPlatform,
 } from "./browserVoiceInput";
+import type { DictationPersistenceMetadata } from "./browserPcmCapture";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import {
   bindAudioGrant,
@@ -127,6 +134,9 @@ function cleanupContext({ text, selection }: DraftInput): DraftInput {
 export class VoiceInputSession {
   readonly key: SessionKey;
   private readonly controller: VoiceInputController;
+  private readonly flushPendingAudioImpl: () => Promise<void>;
+  private currentPrepared: PreparedConnection | null;
+  private activeDictationSessionId: string | null = null;
   private target: VoiceInputTarget | null = null;
   private pendingSubmission: {
     readonly ownerKey: string;
@@ -151,6 +161,7 @@ export class VoiceInputSession {
 
   constructor(key: SessionKey) {
     this.key = key;
+    this.currentPrepared = key.prepared;
     const hasAudioConsent = key.grantId ? bindAudioGrant(key.grantId) : () => false;
     let recordingPreferences:
       | {
@@ -159,6 +170,52 @@ export class VoiceInputSession {
           readonly cleanupPrepared: PreparedConnection | null;
         }
       | undefined;
+    const buildTranscriptionOptions = (): SpeechTranscriptionOptions => {
+      const context = this.target?.readContext();
+      if (!context) throw translatableError(msg("Voice input has no draft to record into."));
+      const settings = context.clientSettings;
+      const cleanupGrant = context.cleanup ? readCleanupGrant() : null;
+      const cleanupEnabled = cleanupGrant !== null;
+      const cue = cleanupEnabled && context.cleanupPrepared ? settings.speechCorrectionWord : "";
+      const { speechCustomWords, speechHints } = resolveSpeechVocabulary({
+        personal: settings.speechCustomWords,
+        project: context.projectWords,
+        hints: [cue, context.projectName ?? ""],
+      });
+      recordingPreferences = {
+        cleanupGrant,
+        cleanupPrepared: context.cleanupPrepared,
+        cleanup: cleanupEnabled
+          ? {
+              speechCustomWords,
+              speechPostProcessingPrompt: settings.speechPostProcessingPrompt,
+              ...(cue.trim() ? { speechCorrectionWord: cue } : {}),
+            }
+          : null,
+      };
+      return {
+        speechLanguage: settings.speechLanguage,
+        speechTranslateToEnglish: settings.speechTranslateToEnglish,
+        speechCustomWords,
+        ...(speechHints.length > 0 ? { speechHints } : {}),
+        speechRemoveFillerWords: settings.speechRemoveFillerWords,
+        ...(cue.trim() ? { speechCorrectionWord: cue } : {}),
+        speechSilenceFiltering: settings.speechSilenceFiltering,
+      };
+    };
+    const getDictationMetadata = (): DictationPersistenceMetadata | null => {
+      const target = this.target;
+      if (!target || target.attachRecording) return null;
+      return {
+        ownerKey: target.ownerKey,
+        environmentId:
+          this.currentPrepared?.environmentId ?? this.key.prepared?.environmentId ?? null,
+        label: target.label,
+        options: buildTranscriptionOptions(),
+        ...(this.key.cloudProvider !== undefined ? { cloudProvider: this.key.cloudProvider } : {}),
+        ...(this.key.cloudModel !== undefined ? { cloudModel: this.key.cloudModel } : {}),
+      };
+    };
     const platformInput = {
       hasAudioConsent,
       getStatusListener: () => this.onSpeechStatus,
@@ -166,38 +223,10 @@ export class VoiceInputSession {
         this.target?.readContext().clientSettings.speechStreaming ??
         DEFAULT_CLIENT_SETTINGS.speechStreaming,
       getPartialText: () => this.target?.readContext().partialText ?? true,
-      getTranscriptionOptions: (): SpeechTranscriptionOptions => {
-        const context = this.target?.readContext();
-        if (!context) throw translatableError(msg("Voice input has no draft to record into."));
-        const settings = context.clientSettings;
-        const cleanupGrant = context.cleanup ? readCleanupGrant() : null;
-        const cleanupEnabled = cleanupGrant !== null;
-        const cue = cleanupEnabled && context.cleanupPrepared ? settings.speechCorrectionWord : "";
-        const { speechCustomWords, speechHints } = resolveSpeechVocabulary({
-          personal: settings.speechCustomWords,
-          project: context.projectWords,
-          hints: [cue, context.projectName ?? ""],
-        });
-        recordingPreferences = {
-          cleanupGrant,
-          cleanupPrepared: context.cleanupPrepared,
-          cleanup: cleanupEnabled
-            ? {
-                speechCustomWords,
-                speechPostProcessingPrompt: settings.speechPostProcessingPrompt,
-                ...(cue.trim() ? { speechCorrectionWord: cue } : {}),
-              }
-            : null,
-        };
-        return {
-          speechLanguage: settings.speechLanguage,
-          speechTranslateToEnglish: settings.speechTranslateToEnglish,
-          speechCustomWords,
-          ...(speechHints.length > 0 ? { speechHints } : {}),
-          speechRemoveFillerWords: settings.speechRemoveFillerWords,
-          ...(cue.trim() ? { speechCorrectionWord: cue } : {}),
-          speechSilenceFiltering: settings.speechSilenceFiltering,
-        };
+      getTranscriptionOptions: buildTranscriptionOptions,
+      getDictationMetadata,
+      onDictationSessionCreated: (sessionId: string) => {
+        this.activeDictationSessionId = sessionId;
       },
       getMicrophoneId: chooseRecordingMicrophone,
       onLevel: (level: number) => {
@@ -214,13 +243,21 @@ export class VoiceInputSession {
       ? createBrowserVoiceInputPlatform({
           ...platformInput,
           prepared: key.prepared,
+          getPrepared: () => this.currentPrepared,
           cloudProvider: key.cloudProvider,
           cloudModel: key.cloudModel,
+          onStreamFallback: () => {
+            if (!this.disposed) this.publishActivity({ ...this.activity, preview: null });
+          },
           onText: (preview) => {
             if (!this.disposed) this.publishActivity({ ...this.activity, preview });
           },
         })
       : createAppleSpeechVoiceInputPlatform(platformInput);
+    this.flushPendingAudioImpl = () =>
+      typeof platform.flushPendingAudio === "function"
+        ? platform.flushPendingAudio()
+        : Promise.resolve();
     const postProcess: NonNullable<VoiceInputControllerDependencies["postProcess"]> = (
       transcript,
       options,
@@ -302,6 +339,16 @@ export class VoiceInputSession {
           this.pendingSubmission.text = text;
         }
       },
+      onDraftCommitted: (transcript) => {
+        const dictationId = this.activeDictationSessionId;
+        if (!dictationId) return;
+        this.activeDictationSessionId = null;
+        void updateDictationSession(dictationId, {
+          status: "transcribed",
+          ...(transcript !== undefined ? { transcript } : {}),
+          error: undefined,
+        }).then(() => pruneDictationVault());
+      },
       onStateChange: (state) => {
         if (this.disposed) return;
         const recordingStartedAt =
@@ -312,13 +359,27 @@ export class VoiceInputSession {
           recordingStartedAt,
           sendPending: voiceInputBlocksSubmission(state) && this.pendingSubmission !== null,
         });
-        if (this.target?.attachRecording) {
-          for (const listener of registryListeners) listener();
-        }
+        notifyActiveRecordingListeners();
+        for (const listener of registryListeners) listener();
         if (state.phase !== "recording" && state.phase !== "transcribing")
           this.publishActivity(SILENT_ACTIVITY);
         if (state.phase === "error") {
           this.pendingSubmission = null;
+          const dictationId = this.activeDictationSessionId;
+          if (dictationId) {
+            const retryable =
+              state.errorCode === "transcription-failed" ||
+              state.errorCode === "finish-failed" ||
+              state.errorCode === "interrupted" ||
+              state.errorCode === "microphone-disconnected" ||
+              state.errorCode === "microphone-failed" ||
+              state.errorCode === "start-failed" ||
+              state.errorCode === "unavailable";
+            void updateDictationSession(dictationId, {
+              status: retryable ? "pending-retry" : "failed",
+              error: state.error ?? undefined,
+            });
+          }
           return;
         }
         if (state.phase === "idle" && this.pendingSubmission !== null) {
@@ -336,6 +397,18 @@ export class VoiceInputSession {
 
   get ownerKey(): string | null {
     return this.target?.ownerKey ?? null;
+  }
+
+  get dictationSessionId(): string | null {
+    return this.activeDictationSessionId;
+  }
+
+  setPrepared(prepared: PreparedConnection | null): void {
+    this.currentPrepared = prepared;
+  }
+
+  flushPendingAudio(): Promise<void> {
+    return this.flushPendingAudioImpl();
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -412,6 +485,16 @@ export class VoiceInputSession {
 
   cancel(): void {
     this.pendingSubmission = null;
+    const phase = this.controller.currentState.phase;
+    const dictationId = this.activeDictationSessionId;
+    if ((phase === "recording" || phase === "preparing") && dictationId) {
+      this.activeDictationSessionId = null;
+      void this.flushPendingAudio().finally(() => {
+        void dismissDictationSession(dictationId);
+      });
+    } else if (phase === "error") {
+      this.activeDictationSessionId = null;
+    }
     this.controller.cancel();
   }
 
@@ -433,6 +516,7 @@ export class VoiceInputSession {
     this.controller.dispose();
     this.listeners.clear();
     this.activityListeners.clear();
+    notifyActiveRecordingListeners();
   }
 
   private publish(snapshot: VoiceInputSessionSnapshot): void {
@@ -454,6 +538,70 @@ export class VoiceInputSession {
 
 const sessions = new Map<VoiceInputSession, number>();
 const registryListeners = new Set<() => void>();
+const activeRecordingListeners = new Set<() => void>();
+let unloadGuardInstalled = false;
+
+function flushAllActiveSessions(): void {
+  for (const session of sessions.keys()) {
+    if (voiceInputBlocksSubmission(session.state)) {
+      void session.flushPendingAudio();
+    }
+  }
+}
+
+function syncUnloadFlushGuard(): void {
+  if (typeof window === "undefined") return;
+  const active = hasAnyActiveVoiceRecording();
+  if (active && !unloadGuardInstalled) {
+    unloadGuardInstalled = true;
+    window.addEventListener("pagehide", flushAllActiveSessions);
+    window.addEventListener("beforeunload", flushAllActiveSessions);
+  } else if (!active && unloadGuardInstalled) {
+    unloadGuardInstalled = false;
+    window.removeEventListener("pagehide", flushAllActiveSessions);
+    window.removeEventListener("beforeunload", flushAllActiveSessions);
+  }
+}
+
+function notifyActiveRecordingListeners(): void {
+  syncUnloadFlushGuard();
+  for (const listener of activeRecordingListeners) listener();
+}
+
+export function hasAnyActiveVoiceRecording(): boolean {
+  for (const session of sessions.keys()) {
+    if (voiceInputBlocksSubmission(session.state)) return true;
+  }
+  return false;
+}
+
+export function subscribeActiveVoiceRecording(listener: () => void): () => void {
+  activeRecordingListeners.add(listener);
+  return () => {
+    activeRecordingListeners.delete(listener);
+  };
+}
+
+export function waitForPendingVoiceRecordingFlush(): Promise<void> {
+  return Promise.allSettled(
+    [...sessions.keys()].map((session) => session.flushPendingAudio()),
+  ).then(() => undefined);
+}
+
+export function isActiveDictationSession(sessionId: string): boolean {
+  for (const session of sessions.keys()) {
+    if (session.dictationSessionId === sessionId && voiceInputBlocksSubmission(session.state)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+registerChunkReloadBlocker({
+  isActive: hasAnyActiveVoiceRecording,
+  subscribe: subscribeActiveVoiceRecording,
+  waitUntilFlushed: waitForPendingVoiceRecordingFlush,
+});
 
 export function hasActiveVoiceInput(ownerKey: string): boolean {
   for (const session of sessions.keys()) {
@@ -523,6 +671,22 @@ function activeRecording() {
   return null;
 }
 
+// Keep an active dictation alive across server restarts / reconnects as long as its consent grant
+// is still active. Revoking or changing the destination mints a new grantId and ends it at once.
+function activeDictationForGrant(grantId: string | null) {
+  if (!grantId) return null;
+  for (const session of sessions.keys()) {
+    if (
+      !session.getSnapshot().target?.attachRecording &&
+      session.key.grantId === grantId &&
+      voiceInputBlocksSubmission(session.state)
+    ) {
+      return session;
+    }
+  }
+  return null;
+}
+
 export function useRetainedVoiceInputSession(input: {
   readonly prepared: PreparedConnection | null;
   readonly grantId: string | null;
@@ -532,10 +696,22 @@ export function useRetainedVoiceInputSession(input: {
 }) {
   const [rawAudio] = useRawAudioChoice();
   const recording = useSyncExternalStore(subscribeRegistry, activeRecording);
+  const activeDictation = useSyncExternalStore(subscribeRegistry, () =>
+    activeDictationForGrant(input.grantId),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retain raw capture independently of changes to the transcription destination
   useEffect(() => (recording ? retainVoiceInputSession(recording.key) : undefined), [recording]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep active dictation alive while the destination reconnects under the same consent grant
+  useEffect(
+    () => (activeDictation ? retainVoiceInputSession(activeDictation.key) : undefined),
+    [activeDictation],
+  );
   const { cloudProvider, cloudModel } = input;
   const prepared = input.onDevice ? null : input.prepared;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- propagate reconnected prepared connection into an active dictation session
+  useEffect(() => {
+    activeDictation?.setPrepared(prepared);
+  }, [activeDictation, prepared]);
   const grantId = input.onDevice || prepared ? input.grantId : null;
   const ready = grantId !== null || rawAudio === true;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retains the shared recording session for this destination while mounted
@@ -546,7 +722,7 @@ export function useRetainedVoiceInputSession(input: {
   const destinationSession = useSyncExternalStore(subscribeRegistry, () =>
     ready ? findSession({ prepared, grantId, cloudProvider, cloudModel }) : null,
   );
-  return { session: recording ?? destinationSession, destinationSession };
+  return { session: recording ?? activeDictation ?? destinationSession, destinationSession };
 }
 
 const IDLE_SNAPSHOT: VoiceInputSessionSnapshot = {

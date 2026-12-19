@@ -6,8 +6,11 @@ import {
   getEnvironmentSpeechStatus,
   getSpeechModelDownloadOutcome,
   prewarmEnvironmentSpeech,
+  resolveTranscriptCommit,
   selectEnvironmentSpeechModel,
   speechModelDownloadErrorDetail,
+  transcribeCloudPcm,
+  transcribeEnvironmentPcm,
   VoiceTranscriptionError,
   voiceInputBlocksSubmission,
 } from "@t3tools/client-runtime/voice-input";
@@ -24,7 +27,11 @@ import type {
   SpeechBenchmarkTier,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { chooseSetupSpeechModel, encodeSpeechWav } from "@t3tools/shared/speech";
+import {
+  chooseSetupSpeechModel,
+  encodeSpeechWav,
+  speechPcm16ToFloat32,
+} from "@t3tools/shared/speech";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -34,6 +41,17 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { toastManager } from "../components/ui/toast";
+import {
+  dictationSessionDurationSeconds,
+  dismissDictationSession,
+  listRecoverableDictationSessions,
+  pruneDictationVault,
+  readDictationPcm16,
+  readDictationWavBlob,
+  subscribeDictationSessions,
+  updateDictationSession,
+  type DictationSessionRecord,
+} from "../lib/voiceRecordingStore";
 
 import {
   getClientSettings,
@@ -44,7 +62,11 @@ import { useIsClientHostEnvironment } from "../state/clientHostEnvironment";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
 import { useEnvironmentScope, usePreparedConnection } from "../state/session";
-import { useAppleSpeechLocales } from "./appleSpeech";
+import {
+  readAppleSpeechLocales,
+  resolveAppleSpeechLocale,
+  useAppleSpeechLocales,
+} from "./appleSpeech";
 import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import {
@@ -55,6 +77,7 @@ import {
 } from "./voiceConsent";
 import {
   IDLE_VOICE_STATE,
+  isActiveDictationSession,
   presentVoiceOwner,
   useRetainedVoiceInputSession,
   useVoiceInputSessionActivity,
@@ -106,6 +129,24 @@ export type VoiceInputPersistentDraft = {
   readonly commitStoredText: (text: string) => void;
   readonly open: () => void;
 };
+
+export interface RecoverableDictationState {
+  readonly sessionId: string;
+  readonly durationSeconds: number;
+  readonly status: "reconnecting" | "transcribing" | "ready" | "failed";
+  readonly error: string | null;
+  readonly canRetry: boolean;
+  readonly retry: () => Promise<void>;
+  readonly dismiss: () => Promise<void>;
+  readonly readWavBlob: () => Promise<Blob | null>;
+}
+
+const inFlightRecoverySessions = new Set<string>();
+const attemptedAutoRecoveryByConnection = new WeakMap<PreparedConnection, Set<string>>();
+
+export function resetDictationRecoveryStateForTests(): void {
+  inFlightRecoverySessions.clear();
+}
 
 type HookInput = {
   /** Model support gates starting a recording. The same draft can still finish it after a switch. */
@@ -246,6 +287,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     readonly value: EnvironmentSpeechStatus | null;
   } | null>(null);
   const [setup, setSetup] = useState(INITIAL_SETUP);
+  const [recoverableSessions, setRecoverableSessions] = useState<DictationSessionRecord[]>([]);
+  const [recoveringSessionId, setRecoveringSessionId] = useState<string | null>(null);
   const [previousDestination, setPreviousDestination] = useState({ prepared, grantId });
   const [previousOwner, setPreviousOwner] = useState({
     key: input.ownerKey,
@@ -308,6 +351,12 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     session,
     destinationSession,
     rawAudio,
+    prepared,
+    grantId,
+    onDevice,
+    cloudProvider,
+    cloudModel,
+    destinationEnvironmentId: destination.environmentId,
   };
   const latestRef = useRef(latest);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed props before an async completion can read them through the session
@@ -726,6 +775,251 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     start,
   ]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads and subscribes to locally persisted dictation sessions for this draft
+  useEffect(() => {
+    let disposed = false;
+    const refresh = () => {
+      void listRecoverableDictationSessions(input.ownerKey).then((entries) => {
+        if (!disposed) {
+          setRecoverableSessions(entries.filter((entry) => !isActiveDictationSession(entry.id)));
+        }
+      });
+    };
+    refresh();
+    const unsubscribe = subscribeDictationSessions(refresh);
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
+  }, [input.ownerKey, state.phase]);
+
+  const transcribeSavedSession = useStableCallback(
+    async (saved: DictationSessionRecord, options: { readonly manual: boolean }) => {
+      if (inFlightRecoverySessions.has(saved.id) || isActiveDictationSession(saved.id)) return;
+      const current = latestRef.current;
+      const hasAudioConsent = current.grantId ? bindAudioGrant(current.grantId) : () => false;
+      if (!hasAudioConsent()) return;
+      const targetPrepared = current.prepared;
+      const targetOnDevice = current.onDevice;
+      if (!options.manual) {
+        if (saved.cloudProvider !== undefined) {
+          if (
+            !targetPrepared ||
+            current.cloudProvider !== saved.cloudProvider ||
+            current.cloudModel !== saved.cloudModel ||
+            (saved.environmentId !== null &&
+              current.destinationEnvironmentId !== saved.environmentId)
+          ) {
+            return;
+          }
+        } else if (saved.environmentId !== null) {
+          if (
+            !targetPrepared ||
+            current.cloudProvider !== undefined ||
+            current.destinationEnvironmentId !== saved.environmentId
+          ) {
+            return;
+          }
+        } else if (!targetOnDevice) {
+          return;
+        }
+      }
+      if (!targetPrepared && !(targetOnDevice && window.desktopBridge?.appleSpeech)) return;
+
+      if (targetPrepared) {
+        let attempted = attemptedAutoRecoveryByConnection.get(targetPrepared);
+        if (!attempted) {
+          attempted = new Set<string>();
+          attemptedAutoRecoveryByConnection.set(targetPrepared, attempted);
+        }
+        attempted.add(saved.id);
+      }
+
+      inFlightRecoverySessions.add(saved.id);
+      if (mountedRef.current) setRecoveringSessionId(saved.id);
+      try {
+        const pcm16 = await readDictationPcm16(saved.id);
+        if (!pcm16 || pcm16.byteLength === 0) {
+          await dismissDictationSession(saved.id);
+          return;
+        }
+        let transcript: string;
+        if (targetPrepared) {
+          const pcm = targetPrepared.descriptor?.capabilities.voicePcm16
+            ? { s16le: pcm16 }
+            : speechPcm16ToFloat32(pcm16);
+          const provider = options.manual ? current.cloudProvider : saved.cloudProvider;
+          const model = options.manual ? current.cloudModel : saved.cloudModel;
+          const result = await runEnvironmentSpeech(
+            provider
+              ? transcribeCloudPcm(
+                  targetPrepared,
+                  provider,
+                  pcm,
+                  saved.options,
+                  hasAudioConsent,
+                  model,
+                )
+              : transcribeEnvironmentPcm(targetPrepared, pcm, saved.options, hasAudioConsent),
+          );
+          transcript = result.text;
+        } else {
+          const appleSpeech = window.desktopBridge?.appleSpeech;
+          if (!appleSpeech) throw new Error("Apple Speech is not available.");
+          const system = window.desktopBridge?.getPreferredSystemLanguages?.() ?? [];
+          const preparedApple = await appleSpeech.prepare(
+            resolveAppleSpeechLocale(
+              readAppleSpeechLocales(),
+              saved.options.speechLanguage,
+              system,
+            ) ?? navigator.language,
+          );
+          if (!preparedApple.ok) throw new Error("Apple Speech could not prepare.");
+          const result = await appleSpeech.transcribe({
+            locale: preparedApple.value,
+            pcm: speechPcm16ToFloat32(pcm16),
+          });
+          if (!result.ok) throw new Error("Apple Speech could not transcribe.");
+          transcript = result.value;
+        }
+
+        if (transcript.trim().length === 0) {
+          await updateDictationSession(saved.id, {
+            status: "failed",
+            error: m(msg("No speech was detected.")),
+          });
+          return;
+        }
+
+        const after = latestRef.current;
+        const locale = saved.options.speechLanguage || "auto";
+        const isLiveOwner =
+          mountedRef.current && after.input.ownerKey === saved.ownerKey && !after.input.disabled;
+        if (isLiveOwner) {
+          const draft = after.input.readDraft();
+          const snapshotDraft = { ownerKey: saved.ownerKey, ...draft };
+          const commit = resolveTranscriptCommit(snapshotDraft, snapshotDraft, transcript, locale);
+          if (commit.kind === "commit") {
+            after.input.commitDraft(commit.text, commit.selection);
+          }
+        } else if (after.input.persistentDraft) {
+          const stored = after.input.persistentDraft.readStoredText();
+          if (stored !== null) {
+            const end = stored.length;
+            const snapshotDraft = {
+              ownerKey: saved.ownerKey,
+              text: stored,
+              selection: { start: end, end },
+            };
+            const commit = resolveTranscriptCommit(
+              snapshotDraft,
+              snapshotDraft,
+              transcript,
+              locale,
+            );
+            if (commit.kind === "commit") {
+              after.input.persistentDraft.commitStoredText(commit.text);
+            }
+          }
+        }
+
+        await updateDictationSession(saved.id, {
+          status: "transcribed",
+          transcript,
+          error: undefined,
+        });
+        void pruneDictationVault();
+        if (after.session?.ownerKey === saved.ownerKey && after.session.state.phase === "error") {
+          after.session.cancel();
+        }
+        toastManager.add({
+          type: "success",
+          title: m(msg("Recovered voice dictation")),
+        });
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : m(msg("Voice transcription failed. Check the destination in Settings → Voice."));
+        await updateDictationSession(saved.id, {
+          status: "pending-retry",
+          error: message,
+        });
+      } finally {
+        inFlightRecoverySessions.delete(saved.id);
+        if (mountedRef.current) {
+          setRecoveringSessionId((active) => (active === saved.id ? null : active));
+        }
+      }
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-transcribes orphaned or pending-retry dictation once the destination connects or reconnects
+  useEffect(() => {
+    if (rawAudio || input.disabled || !prepared || !grantId || voiceInputBlocksSubmission(state)) {
+      return;
+    }
+    let attempted = attemptedAutoRecoveryByConnection.get(prepared);
+    if (!attempted) {
+      attempted = new Set<string>();
+      attemptedAutoRecoveryByConnection.set(prepared, attempted);
+    }
+    const candidate = recoverableSessions.find(
+      (entry) =>
+        (entry.status === "recording" || entry.status === "pending-retry") &&
+        !isActiveDictationSession(entry.id) &&
+        !inFlightRecoverySessions.has(entry.id) &&
+        !attempted.has(entry.id) &&
+        entry.cloudProvider === cloudProvider &&
+        entry.cloudModel === cloudModel &&
+        (entry.environmentId === null || entry.environmentId === destination.environmentId),
+    );
+    if (!candidate) return;
+    attempted.add(candidate.id);
+    void transcribeSavedSession(candidate, { manual: false });
+  }, [
+    rawAudio,
+    input.disabled,
+    prepared,
+    grantId,
+    state,
+    recoverableSessions,
+    cloudProvider,
+    cloudModel,
+    destination.environmentId,
+    transcribeSavedSession,
+  ]);
+
+  const activeRecoverySession =
+    !rawAudio && !voiceInputBlocksSubmission(state)
+      ? (recoverableSessions.find((entry) => !isActiveDictationSession(entry.id)) ?? null)
+      : null;
+  const recovery: RecoverableDictationState | null = activeRecoverySession
+    ? {
+        sessionId: activeRecoverySession.id,
+        durationSeconds: dictationSessionDurationSeconds(activeRecoverySession),
+        status:
+          recoveringSessionId === activeRecoverySession.id
+            ? "transcribing"
+            : !prepared && !onDevice
+              ? "reconnecting"
+              : activeRecoverySession.status === "failed" || Boolean(activeRecoverySession.error)
+                ? "failed"
+                : "ready",
+        error: activeRecoverySession.error ?? null,
+        canRetry:
+          !input.disabled &&
+          grantId !== null &&
+          (prepared !== null || (onDevice && Boolean(window.desktopBridge?.appleSpeech))),
+        retry: () => transcribeSavedSession(activeRecoverySession, { manual: true }),
+        dismiss: async () => {
+          await dismissDictationSession(activeRecoverySession.id);
+          if (owns && session?.state.phase === "error") session.cancel();
+        },
+        readWavBlob: () => readDictationWavBlob(activeRecoverySession.id),
+      }
+    : null;
+
   const destinationReady =
     grantId === null
       ? Boolean(destination.localDefaultEnvironmentId) ||
@@ -776,6 +1070,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         }
       : {}),
     state,
+    ...(recovery ? { recovery } : {}),
     preview: state.phase === "recording" || state.phase === "transcribing" ? preview : null,
     level,
     recordingStartedAt: owns ? snapshot.recordingStartedAt : null,

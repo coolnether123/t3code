@@ -6,7 +6,9 @@ import {
   isChunkLoadError,
   loadOptionalChunk,
   preloadChunk,
+  registerChunkReloadBlocker,
   reloadOnceForChunkLoadError,
+  resetChunkReloadGuardForTests,
   trackRequiredChunkLoad,
 } from "./chunkReloadGuard";
 
@@ -158,6 +160,40 @@ describe("preloadChunk and trackRequiredChunkLoad", () => {
       vi.useRealTimers();
       chunkLoadState.reloadScheduled = false;
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("defers reload while an active voice recording blocker is set and waits for flush before reloading", async () => {
+    const storage = createStorageStub();
+    const reload = vi.fn();
+    let active = true;
+    const listeners = new Set<() => void>();
+    const flushDeferred = Promise.withResolvers<void>();
+    const unregister = registerChunkReloadBlocker({
+      isActive: () => active,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      waitUntilFlushed: () => flushDeferred.promise,
+    });
+    try {
+      expect(reloadOnceForChunkLoadError(() => storage, reload, "2.0.0")).toBe(true);
+      // Must NOT reload while recording is still active.
+      expect(reload).not.toHaveBeenCalled();
+
+      // Recording stops, but IndexedDB flush is still pending.
+      active = false;
+      for (const listener of listeners) listener();
+      await Promise.resolve();
+      expect(reload).not.toHaveBeenCalled();
+
+      // Once chunk flush completes, deferred reload executes once.
+      flushDeferred.resolve();
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    } finally {
+      unregister();
+      resetChunkReloadGuardForTests();
     }
   });
 });
