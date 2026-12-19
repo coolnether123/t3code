@@ -1216,7 +1216,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const threads = useQuietThreadShells(isSearchingThreads);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
-  const listedThreads =
+  const [otisThreadId, setOtisThreadId] = useState<ThreadId | null>(null);
+  const rawListedThreads =
     promotingDraftThreadKeys.length === 0
       ? threads
       : threads.map((thread) =>
@@ -1224,8 +1225,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
+  const listedThreads =
+    otisThreadId === null || primaryEnvironmentId === null
+      ? rawListedThreads
+      : rawListedThreads.filter(
+          (thread) =>
+            !(thread.environmentId === primaryEnvironmentId && thread.id === otisThreadId),
+        );
+  const isOtisRoute =
+    otisThreadId !== null &&
+    primaryEnvironmentId !== null &&
+    routeThreadRef?.environmentId === primaryEnvironmentId &&
+    routeThreadRef.threadId === otisThreadId;
   const routeRowThreadKey =
-    routeThreadRef === null
+    routeThreadRef === null || isOtisRoute
       ? null
       : scopedThreadKey(resolveListedAncestorThreadRef(routeThreadRef, threads));
   // The open draft's first send names its thread in place; a finalized draft reached by
@@ -1256,7 +1269,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // An unsent draft's key names no thread, so it never scans the list.
     findThread: (key) =>
       key === routeRowThreadKey
-        ? threads.find((candidate) => threadShellKey(candidate) === key)
+        ? listedThreads.find((candidate) => threadShellKey(candidate) === key)
         : undefined,
   });
   const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
@@ -3702,7 +3715,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 />
                 <OtisChat
                   environmentId={primaryEnvironmentId}
-                  onOpen={(id) => void navigateToThread(scopeThreadRef(primaryEnvironmentId, id))}
+                  isActive={isOtisRoute}
+                  onResolvedThreadId={setOtisThreadId}
+                  onOpen={(id) => {
+                    if (isMobile) setOpenMobile(false);
+                    void navigateToThread(scopeThreadRef(primaryEnvironmentId, id));
+                  }}
                 />
                 <WeeklyLimits
                   environmentId={primaryEnvironmentId}

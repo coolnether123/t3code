@@ -4494,6 +4494,21 @@ const layerWsRpc = (
                 const thread = yield* threadManagement.getThreadShell(threadId);
                 if (thread && thread.deletedAt === null) return threadId;
               }
+              const activeShells = yield* Effect.flatten(
+                threadManagement.readShellSnapshot({ location: "active" }),
+              );
+              const existingOtis = activeShells.threads.find(
+                (thread) => thread.deletedAt === null && thread.title === "Otis #1",
+              );
+              if (existingOtis) {
+                const temp = file + "." + existingOtis.id;
+                yield* fs.writeFileString(
+                  temp,
+                  yield* encodeOtisThread({ threadId: existingOtis.id }),
+                );
+                yield* fs.rename(temp, file);
+                return existingOtis.id;
+              }
               if (!create) return null;
               const project = (yield* projectStore.listShells()).find(
                 (entry) =>
@@ -4512,14 +4527,14 @@ const layerWsRpc = (
                 commandId: CommandId.make(NodeCrypto.randomUUID()),
                 threadId,
                 projectId: project.id,
-                title: "Otis",
+                title: "Otis #1",
                 titleRenamed: true,
                 createdBy: "user",
                 creationSource: "web",
                 modelSelection: {
-                  instanceId: "claudeAgent",
-                  model: "claude-opus-5-5",
-                  options: [{ id: "effort", value: "high" }],
+                  instanceId: "antigravity",
+                  model: "gemini-4-neon",
+                  options: [{ id: "thought_level", value: "high" }],
                 },
                 runtimeMode: "full-access",
                 interactionMode: "default",
