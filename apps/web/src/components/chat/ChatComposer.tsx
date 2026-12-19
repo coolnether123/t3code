@@ -126,7 +126,11 @@ import {
   replaceTextRange,
 } from "../../composer-logic";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
-import { deriveComposerSendState, getAntigravitySendBlockReason } from "../ChatView.logic";
+import {
+  deriveComposerFollowUpBehavior,
+  deriveComposerSendState,
+  getAntigravitySendBlockReason,
+} from "../ChatView.logic";
 import { threadHasStarted } from "../../lib/chatThreadActions";
 import {
   dataTransferHasComposerMention,
@@ -1565,11 +1569,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isComposerApprovalState = activePendingApproval !== null;
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
-  const followUpBehavior = pendingApprovals.some(
-    (approval) => !heldRequestIds.has(approval.requestId),
-  )
-    ? "steer"
-    : settings.followUpBehavior;
+  // A turn parked inside a blocking wait also steers by default when supported so messages reach
+  // the agent without queueing behind the wait.
+  const followUpBehavior = deriveComposerFollowUpBehavior({
+    hasVisiblePendingApprovals: pendingApprovals.some(
+      (approval) => !heldRequestIds.has(approval.requestId),
+    ),
+    blockedOnThreadWait: activeThread?.blockedOnThreadWait === true,
+    canSteer,
+    configuredFollowUpBehavior: settings.followUpBehavior,
+  });
   const activePendingUserInput = pendingUserInputs[0] ?? null;
   const isChoiceOnlyPendingQuestion =
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;

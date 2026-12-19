@@ -1517,6 +1517,21 @@ export function deriveTimelineWorking(input: {
   );
 }
 
+/**
+ * Active-turn Enter/Send behavior: visible approvals decline-and-steer, and a turn parked
+ * inside a blocking wait steers when supported instead of queuing behind the wait.
+ */
+export function deriveComposerFollowUpBehavior(input: {
+  readonly hasVisiblePendingApprovals: boolean;
+  readonly blockedOnThreadWait: boolean;
+  readonly canSteer: boolean;
+  readonly configuredFollowUpBehavior: "queue" | "steer";
+}): "queue" | "steer" {
+  if (input.hasVisiblePendingApprovals) return "steer";
+  if (input.blockedOnThreadWait && input.canSteer) return "steer";
+  return input.configuredFollowUpBehavior;
+}
+
 /** How a composer send dispatches: where it runs and whether it waits behind other work. */
 export function planComposerTurn(input: {
   readonly messageText: string;

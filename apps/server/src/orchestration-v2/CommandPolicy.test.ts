@@ -119,7 +119,7 @@ it("resolves automatic message delivery from authoritative provider capabilities
   );
 });
 
-it.each(["preparing"] as const)(
+it.each(["preparing", "starting"] as const)(
   "queues an automatic message while the handoff run is %s",
   (status) => {
     const projection = dispatchProjection(baseCapabilities);
@@ -134,16 +134,60 @@ it.each(["preparing"] as const)(
   },
 );
 
-it.each([
-  ["has completed", [{ runAttemptId: activeAttemptId, status: "completed" }]],
-  [
-    "belongs to a previous attempt",
-    [{ runAttemptId: RunAttemptId.make("previous-attempt"), status: "running" }],
-  ],
-])("queues only automatic delivery when the active run's provider turn %s", (_, providerTurns) => {
+it("starts immediately on a parked waiting run unless checkpoint capture is still pending", () => {
+  const projection = dispatchProjection(baseCapabilities);
+  const waitingProjection = {
+    ...projection,
+    runs: projection.runs.map((run) => ({ ...run, status: "waiting" as const })),
+    providerTurns: [{ runAttemptId: activeAttemptId, status: "completed" as const }],
+  } as unknown as OrchestrationV2ThreadProjection;
+
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatchIntent(
+      waitingProjection,
+      { type: "start_immediately" },
+      "auto",
+    ),
+    { type: "start_immediately" },
+  );
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatchIntent(
+      waitingProjection,
+      { type: "start_immediately" },
+      "auto",
+      { awaitingCheckpointCaptureRunIds: new Set([activeRunId]) },
+    ),
+    { type: "queue_after_active" },
+  );
+});
+
+it("starts automatic delivery immediately when the active run's provider turn has completed", () => {
   const projection = {
     ...dispatchProjection(baseCapabilities),
-    providerTurns,
+    providerTurns: [{ runAttemptId: activeAttemptId, status: "completed" }],
+  } as unknown as OrchestrationV2ThreadProjection;
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatchIntent(projection, { type: "start_immediately" }, "auto"),
+    { type: "start_immediately" },
+  );
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatchIntent(projection, { type: "start_immediately" }, "steer"),
+    { type: "steer_active", targetRunId: activeRunId },
+  );
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatchIntent(
+      projection,
+      { type: "start_immediately" },
+      "restart",
+    ),
+    { type: "restart_active", targetRunId: activeRunId },
+  );
+});
+
+it("queues only automatic delivery when the active run's provider turn belongs to a previous attempt", () => {
+  const projection = {
+    ...dispatchProjection(baseCapabilities),
+    providerTurns: [{ runAttemptId: RunAttemptId.make("previous-attempt"), status: "running" }],
   } as unknown as OrchestrationV2ThreadProjection;
   assert.deepEqual(
     CommandPolicy.resolveMessageDispatchIntent(projection, { type: "start_immediately" }, "auto"),

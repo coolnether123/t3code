@@ -2134,6 +2134,346 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
+  it.effect(
+    "starts a new turn immediately on a persisted waiting run without cancelling pending background work",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threadId = ThreadId.make("runtime-waiting-starts-immediately");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make("runtime-waiting-starts-immediately-project"),
+          title: "Waiting thread accepts new turn",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:first`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:first`),
+          text: "Launch background work.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const initial = yield* orchestrator.getThreadProjection(threadId);
+        const firstRun = initial.runs[0]!;
+        const providerThread = initial.providerThreads.find(
+          (candidate) => candidate.id === firstRun.providerThreadId,
+        )!;
+        yield* outbox.cancelUnsettled({
+          threadId,
+          effectTypes: ["provider-turn.start"],
+          reason: "provider completion supplied by fixture",
+        });
+        const now = yield* DateTime.now;
+        const pendingTask = {
+          taskId: "bg-subagent-1",
+          kind: "subagent" as const,
+          description: "Background research subagent",
+          runId: firstRun.id,
+        };
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:run-waiting`),
+              type: "run.updated",
+              threadId,
+              runId: firstRun.id,
+              occurredAt: now,
+              payload: { ...firstRun, status: "waiting", startedAt: now },
+            },
+            {
+              id: EventId.make(`${threadId}:provider-thread-bg`),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...providerThread,
+                pendingBackgroundTasks: [pendingTask],
+              },
+            },
+            {
+              id: EventId.make(`${threadId}:turn-completed`),
+              type: "provider-turn.updated",
+              threadId,
+              runId: firstRun.id,
+              occurredAt: now,
+              payload: {
+                id: ProviderTurnId.make(`${threadId}:turn-1`),
+                providerThreadId: providerThread.id,
+                nodeId: firstRun.rootNodeId!,
+                runAttemptId: firstRun.activeAttemptId,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+          ],
+        });
+
+        const followUpMessageId = MessageId.make(`${threadId}:second`);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:second`),
+          threadId,
+          messageId: followUpMessageId,
+          text: "Also check this while the subagent runs.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          deliveryIntent: "auto",
+        });
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const secondRun = after.runs.find((run) => run.userMessageId === followUpMessageId);
+        assert.isDefined(secondRun);
+        assert.equal(secondRun!.status, "starting");
+        const secondTurnItem = after.turnItems.find(
+          (item) => item.type === "user_message" && item.messageId === followUpMessageId,
+        );
+        assert.equal(
+          secondTurnItem?.type === "user_message" ? secondTurnItem.inputIntent : undefined,
+          "turn_start",
+        );
+        const updatedProviderThread = after.providerThreads.find(
+          (candidate) => candidate.id === providerThread.id,
+        );
+        assert.deepEqual(updatedProviderThread?.pendingBackgroundTasks, [pendingTask]);
+      }),
+  );
+
+  it.effect(
+    "serializes automatic messages behind a run awaiting checkpoint capture until capture settles",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threadId = ThreadId.make("runtime-capture-auto-serializes");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make("runtime-capture-auto-serializes-project"),
+          title: "Capture serializes auto send",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:first`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:first`),
+          text: "First turn.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const initial = yield* orchestrator.getThreadProjection(threadId);
+        const firstRun = initial.runs[0]!;
+        const scopeId = initial.checkpointScopes[0]!.id;
+        yield* outbox.cancelUnsettled({
+          threadId,
+          effectTypes: ["provider-turn.start"],
+          reason: "provider start not under test",
+        });
+        const captureEffectId = `effect:checkpoint.capture:${firstRun.id}`;
+        const captureSeenInFlight = yield* Deferred.make<void>();
+        const readEffect = outbox.get;
+        const getSpy = vi
+          .spyOn(outbox, "get")
+          .mockImplementation((effectId) =>
+            readEffect(effectId).pipe(
+              Effect.tap((effect) =>
+                effectId === captureEffectId &&
+                Option.exists(effect, ({ status }) => status === "pending" || status === "running")
+                  ? Deferred.succeed(captureSeenInFlight, undefined)
+                  : Effect.void,
+              ),
+            ),
+          );
+        yield* Effect.addFinalizer(() => Effect.sync(() => getSpy.mockRestore()));
+        const now = yield* DateTime.now;
+        yield* eventSink.writeWithEffects({
+          commandId: CommandId.make(`${threadId}:complete`),
+          events: [
+            {
+              id: EventId.make(`${threadId}:run-completed`),
+              type: "run.updated",
+              threadId,
+              runId: firstRun.id,
+              occurredAt: now,
+              payload: { ...firstRun, status: "completed", startedAt: now, completedAt: now },
+            },
+          ],
+          effects: [
+            {
+              id: captureEffectId,
+              commandId: CommandId.make(`${threadId}:capture`),
+              threadId,
+              request: {
+                type: "checkpoint.capture",
+                runId: firstRun.id,
+                scopeId,
+              },
+              availableAt: DateTime.makeUnsafe(0),
+            },
+          ],
+        });
+        yield* Deferred.await(captureSeenInFlight);
+
+        const followUpMessageId = MessageId.make(`${threadId}:second`);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:second`),
+          threadId,
+          messageId: followUpMessageId,
+          text: "Wait for capture before starting.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          deliveryIntent: "auto",
+        });
+        const duringCapture = yield* orchestrator.getThreadProjection(threadId);
+        const queuedRun = duringCapture.runs.find((run) => run.userMessageId === followUpMessageId);
+        assert.equal(queuedRun?.status, "queued");
+
+        const queuedRunStarted = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === queuedRun!.id &&
+              event.payload.status !== "queued",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        const workerId = "runtime-capture-auto-serializes-worker";
+        const claimed = yield* outbox.claimNext({ workerId });
+        assert.equal(Option.getOrThrow(claimed).id, captureEffectId);
+        assert.isTrue(
+          yield* outbox.fail({ effectId: captureEffectId, workerId, error: "capture done" }),
+        );
+        yield* Fiber.join(queuedRunStarted);
+      }),
+  );
+
+  it.effect(
+    "starts a new turn immediately when a running run's provider turn already completed",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threadId = ThreadId.make("runtime-running-completed-turn-starts");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId: ProjectId.make("runtime-running-completed-turn-starts-project"),
+          title: "Running with completed turn",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:first`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:first`),
+          text: "First turn.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const initial = yield* orchestrator.getThreadProjection(threadId);
+        const firstRun = initial.runs[0]!;
+        yield* outbox.cancelUnsettled({
+          threadId,
+          effectTypes: ["provider-turn.start"],
+          reason: "provider turn supplied by fixture",
+        });
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:run-running`),
+              type: "run.updated",
+              threadId,
+              runId: firstRun.id,
+              occurredAt: now,
+              payload: { ...firstRun, status: "running", startedAt: now },
+            },
+            {
+              id: EventId.make(`${threadId}:turn-completed`),
+              type: "provider-turn.updated",
+              threadId,
+              runId: firstRun.id,
+              occurredAt: now,
+              payload: {
+                id: ProviderTurnId.make(`${threadId}:turn-1`),
+                providerThreadId: firstRun.providerThreadId!,
+                nodeId: firstRun.rootNodeId!,
+                runAttemptId: firstRun.activeAttemptId,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+          ],
+        });
+
+        const followUpMessageId = MessageId.make(`${threadId}:second`);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:second`),
+          threadId,
+          messageId: followUpMessageId,
+          text: "Start immediately now that provider turn finished.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          deliveryIntent: "auto",
+        });
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const secondRun = after.runs.find((run) => run.userMessageId === followUpMessageId);
+        assert.isDefined(secondRun);
+        assert.equal(secondRun!.status, "starting");
+      }),
+  );
+
   // regression: one coordinator's busy lock held up every other coordinator's question wake
   it.effect("wakes an idle coordinator for its task's question while another's lock is busy", () =>
     Effect.gen(function* () {

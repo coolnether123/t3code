@@ -9322,9 +9322,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
               WHERE thread_id = ${threadId} AND status = 'queued'
                 AND json_extract(payload_json, '$.queueHeld') IS NOT 1)
-            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
-              WHERE thread_id = ${threadId}
-                AND status IN ('preparing', 'starting', 'running', 'waiting'))`;
+            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs AS run
+              WHERE run.thread_id = ${threadId}
+                AND (
+                  run.status IN ('preparing', 'starting')
+                  OR (
+                    run.status = 'running'
+                    AND NOT EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_provider_turns AS turn
+                      WHERE turn.thread_id = run.thread_id
+                        AND turn.run_attempt_id = json_extract(run.payload_json, '$.activeAttemptId')
+                        AND turn.status NOT IN ('pending', 'running')
+                        AND NOT EXISTS (
+                          SELECT 1 FROM orchestration_v2_projection_provider_turns AS live_turn
+                          WHERE live_turn.thread_id = run.thread_id
+                            AND live_turn.run_attempt_id = turn.run_attempt_id
+                            AND live_turn.status IN ('pending', 'running')
+                        )
+                    )
+                  )
+                ))`;
             return rows.length > 0;
           }),
         )

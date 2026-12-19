@@ -1,4 +1,5 @@
-import { deriveRevertTurnCountByUserMessageId } from "../session-logic";
+import { derivePhase, deriveRevertTurnCountByUserMessageId } from "../session-logic";
+import { resolveComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { rewindFileRestore } from "@t3tools/client-runtime/state/thread-repositories";
 import { rewindToMessage } from "./chat/chatViewSend";
@@ -14,6 +15,7 @@ import {
   threadContextRecord,
 } from "@t3tools/shared/composerContextReferences";
 import {
+  deriveComposerFollowUpBehavior,
   planComposerTurn,
   deriveAvailableRevertTurnCounts,
   hasThreadStartCheckpoint,
@@ -755,6 +757,73 @@ describe("planComposerTurn", () => {
       turnDispatchMode: "queue",
       shouldQueueBehindActiveRun: true,
     });
+  });
+
+  it("does not queue composer sends when a thread is parked in waiting", () => {
+    const waitingPhase = derivePhase({
+      status: "waiting",
+      activeRunId: RunId.make("run-waiting"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: null,
+      lastError: null,
+    });
+    expect(waitingPhase).toBe("ready");
+
+    const dispatchMode = resolveComposerDispatchMode({
+      running: waitingPhase === "running" || waitingPhase === "connecting",
+      alternateModifier: false,
+      activeTurnDefault: "queue",
+      canSteer: false,
+    });
+    expect(dispatchMode).toBe("auto");
+
+    expect(
+      planComposerTurn({
+        ...base,
+        isServerThread: true,
+        activeMessageCount: 2,
+        phase: waitingPhase,
+        dispatchMode,
+      }),
+    ).toMatchObject({
+      turnDispatchMode: "auto",
+      shouldQueueBehindActiveRun: false,
+    });
+  });
+
+  it("steers by default when blockedOnThreadWait is true and steering is supported", () => {
+    const followUp = deriveComposerFollowUpBehavior({
+      hasVisiblePendingApprovals: false,
+      blockedOnThreadWait: true,
+      canSteer: true,
+      configuredFollowUpBehavior: "queue",
+    });
+    expect(followUp).toBe("steer");
+    expect(
+      resolveComposerDispatchMode({
+        running: true,
+        alternateModifier: false,
+        activeTurnDefault: followUp,
+        canSteer: true,
+      }),
+    ).toBe("steer");
+
+    // When active steering is unsupported, fall back to queueing.
+    const unsteerableFollowUp = deriveComposerFollowUpBehavior({
+      hasVisiblePendingApprovals: false,
+      blockedOnThreadWait: true,
+      canSteer: false,
+      configuredFollowUpBehavior: "queue",
+    });
+    expect(unsteerableFollowUp).toBe("queue");
+    expect(
+      resolveComposerDispatchMode({
+        running: true,
+        alternateModifier: false,
+        activeTurnDefault: unsteerableFollowUp,
+        canSteer: false,
+      }),
+    ).toBe("queue");
   });
 });
 

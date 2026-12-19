@@ -116,7 +116,7 @@ describe("V2 session presentation", () => {
     expect(deriveCanInterruptRunningThread(true, runtimeWithStatus("queued"))).toBe(false);
     expect(deriveCanInterruptRunningThread(true, runtimeWithStatus("queued", runId))).toBe(true);
 
-    expect(derivePhase(runtimeWithStatus("waiting"))).toBe("running");
+    expect(derivePhase(runtimeWithStatus("waiting"))).toBe("ready");
     expect(deriveCanInterruptRunningThread(true, runtimeWithStatus("waiting"))).toBe(true);
 
     expect(deriveCanInterruptRunningThread(true, null)).toBe(false);

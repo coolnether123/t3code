@@ -1275,7 +1275,7 @@ export function derivePhase(runtime: ThreadStructureRuntime | null): SessionPhas
     runtime.status === "queued"
   )
     return "connecting";
-  if (runtime.status === "running" || runtime.status === "waiting") return "running";
+  if (runtime.status === "running") return "running";
   return "ready";
 }
 
@@ -1286,7 +1286,9 @@ export function deriveCanInterruptRunningThread(
 ): boolean {
   return (
     hasActiveThread &&
-    (derivePhase(runtime) === "running" || threadRuntimeHasInterruptibleRun(runtime))
+    (derivePhase(runtime) === "running" ||
+      runtime?.status === "waiting" ||
+      threadRuntimeHasInterruptibleRun(runtime))
   );
 }
 

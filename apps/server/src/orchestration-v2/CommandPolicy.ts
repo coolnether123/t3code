@@ -1,6 +1,7 @@
 import {
   type ChatAttachment,
   CommandId,
+  latestProviderTurnForAttempt,
   type OrchestrationV2Command,
   OrchestrationV2ProviderCapabilities,
   type OrchestrationV2GoalCommand,
@@ -110,17 +111,41 @@ export function goalCommandStopsActiveRun(
   }
 }
 
+export interface ResolveMessageDispatchOptions {
+  /** Runs whose turn-end checkpoint capture is still unsettled and must serialize new turns. */
+  readonly awaitingCheckpointCaptureRunIds?: ReadonlySet<RunId>;
+}
+
+/** True once the run's active attempt has a provider turn that already ended. */
+export function hasCompletedProviderTurn(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
+  run: Pick<OrchestrationV2Run, "activeAttemptId">,
+): boolean {
+  if (run.activeAttemptId === null) return false;
+  if (
+    projection.providerTurns.some(
+      (turn) => turn.runAttemptId === run.activeAttemptId && turn.status === "running",
+    )
+  ) {
+    return false;
+  }
+  const latest = latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId);
+  return latest !== undefined && latest.status !== "pending" && latest.status !== "running";
+}
+
 export function resolveMessageDispatch(
   projection: OrchestrationV2ThreadProjection,
   message: Pick<
     Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     "dispatchMode" | "deliveryIntent" | "text" | "attachments"
   >,
+  options?: ResolveMessageDispatchOptions,
 ): MessageDispatchMode {
   const mode = resolveMessageDispatchIntent(
     projection,
     message.dispatchMode,
     message.deliveryIntent,
+    options,
   );
   // A provider runs a steered command in place of the turn's task, so commands wait.
   return mode.type === "steer_active" && isSlashCommand(message)
@@ -133,8 +158,9 @@ export function resolveMessageDispatchIntent(
   projection: OrchestrationV2ThreadProjection,
   requestedMode: MessageDispatchMode,
   deliveryIntent?: "auto" | "steer" | "restart",
+  options?: ResolveMessageDispatchOptions,
 ): MessageDispatchMode {
-  const mode = resolveDeliveryIntent(projection, requestedMode, deliveryIntent);
+  const mode = resolveDeliveryIntent(projection, requestedMode, deliveryIntent, options);
   if (mode.type !== "steer_active") return mode;
   // Compaction and sign-out cannot accept steers; queue follow-ups.
   const target = projection.runs.find((run) => run.id === mode.targetRunId);
@@ -254,6 +280,7 @@ function resolveDeliveryIntent(
   projection: OrchestrationV2ThreadProjection,
   requestedMode: MessageDispatchMode,
   deliveryIntent?: "auto" | "steer" | "restart",
+  options?: ResolveMessageDispatchOptions,
 ): MessageDispatchMode {
   if (deliveryIntent === undefined) return requestedMode;
 
@@ -265,16 +292,28 @@ function resolveDeliveryIntent(
   if (deliveryIntent === "restart") {
     return { type: "restart_active", targetRunId: activeRun.id };
   }
-  // A run can be active before its provider turn starts or after it finishes.
-  // Queue automatic input in those gaps so steering cannot reject the message.
+  // A run awaiting its turn-end checkpoint capture must serialize before new turns start.
+  if (options?.awaitingCheckpointCaptureRunIds?.has(activeRun.id) === true) {
+    return { type: "queue_after_active" };
+  }
+  // A persisted waiting run (parked on background work) has finished its provider turn and
+  // can start a new turn immediately without queueing behind background work.
+  if (activeRun.status === "waiting") {
+    return { type: "start_immediately" };
+  }
+  // A run can be active before its provider turn starts. Queue automatic input in that gap
+  // so steering cannot reject the message; once the provider turn has ended, start immediately.
+  if (activeRun.status === "preparing" || activeRun.status === "starting") {
+    return { type: "queue_after_active" };
+  }
   if (
-    activeRun.status === "preparing" ||
-    activeRun.status === "starting" ||
     !projection.providerTurns.some(
       (turn) => turn.runAttemptId === activeRun.activeAttemptId && turn.status === "running",
     )
   ) {
-    return { type: "queue_after_active" };
+    return hasCompletedProviderTurn(projection, activeRun)
+      ? { type: "start_immediately" }
+      : { type: "queue_after_active" };
   }
 
   const capabilities = providerTurnCapabilities(projection, activeRun);

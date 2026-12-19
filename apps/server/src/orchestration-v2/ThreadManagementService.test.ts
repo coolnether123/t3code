@@ -1,5 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { expect, it } from "@effect/vitest";
+import { expect, it, vi } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
@@ -10,6 +10,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   ThreadId,
@@ -37,6 +38,7 @@ import * as EventSink from "./EventSink.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
@@ -630,3 +632,275 @@ it.effect("item, timeline and transcript reads carry a running command's live ou
     }),
   );
 });
+
+it.effect(
+  "sendToThread(mode: auto) delivers started instead of queued when the target thread is parked waiting on background work",
+  () => {
+    const projectId = ProjectId.make("project:thread-management:waiting-auto");
+    const threadId = ThreadId.make("thread:thread-management:waiting-auto");
+    const layer = makeLayer();
+
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const now = yield* DateTime.now;
+
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId,
+        title: "Parked waiting thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${threadId}:first`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:first`),
+        text: "Start background subagent.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      const firstRun = before.runs[0]!;
+      const providerThread = before.providerThreads.find(
+        (candidate) => candidate.id === firstRun.providerThreadId,
+      )!;
+      const pendingTask = {
+        taskId: "subagent-parked-1",
+        kind: "subagent" as const,
+        description: "Worker subagent",
+        runId: firstRun.id,
+      };
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:run-waiting`),
+            type: "run.updated",
+            threadId,
+            runId: firstRun.id,
+            occurredAt: now,
+            payload: { ...firstRun, status: "waiting", startedAt: now },
+          },
+          {
+            id: EventId.make(`${threadId}:pt-bg`),
+            type: "provider-thread.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...providerThread, pendingBackgroundTasks: [pendingTask] },
+          },
+          {
+            id: EventId.make(`${threadId}:turn-completed`),
+            type: "provider-turn.updated",
+            threadId,
+            runId: firstRun.id,
+            occurredAt: now,
+            payload: {
+              id: ProviderTurnId.make(`${threadId}:turn-1`),
+              providerThreadId: providerThread.id,
+              nodeId: firstRun.rootNodeId!,
+              runAttemptId: firstRun.activeAttemptId,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+            },
+          },
+        ],
+      });
+
+      const sent = yield* threads.sendToThread({
+        projectId,
+        threadId,
+        commandId: CommandId.make(`${threadId}:auto-send`),
+        messageId: MessageId.make(`${threadId}:auto-send`),
+        text: "Follow-up while waiting.",
+        attachments: [],
+        mode: "auto",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+
+      expect(sent.delivery).toBe("started");
+      expect(sent.run.status).toBe("starting");
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      expect(
+        after.providerThreads.find((candidate) => candidate.id === providerThread.id)
+          ?.pendingBackgroundTasks,
+      ).toEqual([pendingTask]);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect(
+  "sendToThread(mode: auto) steers a running turn blocked on t3_thread_wait when active steering is supported",
+  () => {
+    const projectId = ProjectId.make("project:thread-management:blocked-wait-steer");
+    const threadId = ThreadId.make("thread:thread-management:blocked-wait-steer");
+    const layer = makeLayer();
+
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const now = yield* DateTime.now;
+
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId,
+        title: "Blocked on thread wait",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${threadId}:first`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:first`),
+        text: "Wait for child thread.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      const firstRun = before.runs[0]!;
+      const providerThread = before.providerThreads.find(
+        (candidate) => candidate.id === firstRun.providerThreadId,
+      )!;
+      const sessionId =
+        providerThread.providerSessionId ?? ProviderSessionId.make(`${threadId}:session`);
+      const providerSession = {
+        id: sessionId,
+        driver,
+        providerInstanceId: codexInstanceId,
+        status: "ready" as const,
+        cwd: process.cwd(),
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilities,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      };
+      const sessionSpy = vi.spyOn(sessions, "get").mockReturnValue(
+        Effect.succeedSome({
+          providerSession,
+          reportsSteerAcceptance: false,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => sessionSpy.mockRestore()));
+
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:session`),
+            type: "provider-session.attached",
+            threadId,
+            driver,
+            occurredAt: now,
+            payload: providerSession,
+          },
+          {
+            id: EventId.make(`${threadId}:pt`),
+            type: "provider-thread.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...providerThread, providerSessionId: sessionId },
+          },
+          {
+            id: EventId.make(`${threadId}:run-running`),
+            type: "run.updated",
+            threadId,
+            runId: firstRun.id,
+            occurredAt: now,
+            payload: { ...firstRun, status: "running", startedAt: now },
+          },
+          {
+            id: EventId.make(`${threadId}:turn-running`),
+            type: "provider-turn.updated",
+            threadId,
+            runId: firstRun.id,
+            occurredAt: now,
+            payload: {
+              id: ProviderTurnId.make(`${threadId}:turn-1`),
+              providerThreadId: providerThread.id,
+              nodeId: firstRun.rootNodeId!,
+              runAttemptId: firstRun.activeAttemptId,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "running",
+              startedAt: now,
+              completedAt: null,
+            },
+          },
+          {
+            id: EventId.make(`${threadId}:wait-tool`),
+            type: "turn-item.updated",
+            threadId,
+            runId: firstRun.id,
+            nodeId: firstRun.rootNodeId!,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`${threadId}:wait-tool`),
+              threadId,
+              runId: firstRun.id,
+              nodeId: firstRun.rootNodeId!,
+              providerThreadId: providerThread.id,
+              providerTurnId: ProviderTurnId.make(`${threadId}:turn-1`),
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "running",
+              title: "Waiting for thread",
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              type: "dynamic_tool",
+              toolName: "t3_thread_wait",
+              input: { threadId: "child-thread" },
+            },
+          },
+        ],
+      });
+
+      const shell = yield* orchestrator.getThreadShell(threadId);
+      expect(shell?.blockedOnThreadWait).toBe(true);
+
+      const sent = yield* threads.sendToThread({
+        projectId,
+        threadId,
+        commandId: CommandId.make(`${threadId}:steer-send`),
+        messageId: MessageId.make(`${threadId}:steer-send`),
+        text: "Change of plans while you wait.",
+        attachments: [],
+        mode: "auto",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+
+      expect(sent.delivery).toBe("steered");
+      expect(sent.run.id).toBe(firstRun.id);
+    }).pipe(Effect.provide(layer));
+  },
+);

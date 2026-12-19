@@ -161,6 +161,7 @@ import {
   CommandPolicyV2,
   followUpOwnerRun,
   goalCommandStopsActiveRun,
+  hasCompletedProviderTurn,
   isActiveRun,
   isNativeMaintenanceCommand,
   providerSwitchWaitsForTurn,
@@ -2901,7 +2902,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.deletedAt !== null ||
         // A thread waiting to move, moving or moved starts nothing more here.
         (projection.thread.handoff !== undefined && projection.thread.handoff.state !== "failed") ||
-        projection.runs.some(isActiveRun)
+        (yield* findBlockingTurnStartRun(projection)) !== undefined
       ) {
         return;
       }
@@ -4052,7 +4053,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // A run completes before its turn-end checkpoint capture. Steers and queued turns advance when
   // the capture commits and repeats the update, after the deliveries ahead of it on the lane.
   const awaitsCheckpointCapture = (run: OrchestrationV2Run) =>
-    run.status !== "completed" || run.checkpointId !== null
+    (run.status !== "completed" && run.status !== "waiting") || run.checkpointId !== null
       ? Effect.succeed(false)
       : effectOutbox.get(`effect:checkpoint.capture:${run.id}`).pipe(
           Effect.map(
@@ -4060,6 +4061,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
           Effect.orElseSucceed(() => false),
         );
+
+  // Live turns and capture-held waiting runs serialize new turns; parked waiting runs and
+  // running runs whose provider turn already completed do not block starting a new turn.
+  const findBlockingTurnStartRun = Effect.fn("Orchestrator.findBlockingTurnStartRun")(function* (
+    projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns">,
+  ) {
+    for (const run of projection.runs) {
+      if (run.status === "preparing" || run.status === "starting") return run;
+      if (run.status === "running") {
+        if (!hasCompletedProviderTurn(projection, run)) return run;
+        continue;
+      }
+      if (run.status === "waiting" && (yield* awaitsCheckpointCapture(run))) {
+        return run;
+      }
+    }
+    return undefined;
+  });
 
   const hasUnsettledCheckpointCapture = Effect.fn("Orchestrator.hasUnsettledCheckpointCapture")(
     (threadId: ThreadId) =>
@@ -8775,10 +8794,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? null
         : parsedGoalCommand;
     // A goal command keeps the run it was sent at; the goal handling below queues it.
+    const awaitingCaptureRunIds = new Set(
+      (yield* Effect.filter(
+        projection.runs.filter((run) => run.status === "waiting"),
+        awaitsCheckpointCapture,
+      )).map((run) => run.id),
+    );
     let dispatchMode =
       goalCommand === null
-        ? resolveMessageDispatch(projection, command)
-        : resolveMessageDispatchIntent(projection, command.dispatchMode, command.deliveryIntent);
+        ? resolveMessageDispatch(projection, command, {
+            awaitingCheckpointCaptureRunIds: awaitingCaptureRunIds,
+          })
+        : resolveMessageDispatchIntent(projection, command.dispatchMode, command.deliveryIntent, {
+            awaitingCheckpointCaptureRunIds: awaitingCaptureRunIds,
+          });
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
@@ -8791,6 +8820,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         target !== undefined &&
         (target.status === "completed" ||
+          (target.status === "waiting" && !awaitingCaptureRunIds.has(target.id)) ||
+          (target.status === "running" && hasCompletedProviderTurn(projection, target)) ||
           (dispatchMode.type === "restart_active" && !isActiveRun(target)) ||
           ((target.status === "running" || target.status === "waiting") &&
             turn !== undefined &&
@@ -9254,7 +9285,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       { ...command, delegatedCompletion },
       freshContext,
     );
-    const activeRun = projection.runs.find(isActiveRun);
+    const activeRun = yield* findBlockingTurnStartRun(projection);
     // Messages after failed or stopped worktree setup must wait for a worktree,
     // rather than start in the project checkout.
     const latestRun = latestExecutedRun(projection.runs);
@@ -18857,10 +18888,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "queued-run.start":
       case "queue.resume": {
-        const { thread, runs } = yield* loadProjectionForCommand(command, ["runs"], {
-          runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
-          includeLatestExecutedRun: true,
-        });
+        const { thread, runs, providerTurns } = yield* loadProjectionForCommand(
+          command,
+          ["runs", "providerTurns"],
+          {
+            runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
+            includeLatestExecutedRun: true,
+          },
+        );
         if (thread.archivedAt !== null || thread.deletedAt !== null) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
@@ -18873,7 +18908,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageIds: queued.map((run) => run.userMessageId),
           messageRoles: ["user"],
         });
-        const projection = { thread, runs, messages };
+        const projection = { thread, runs, messages, providerTurns };
         const selectedRunId = command.type === "queued-run.start" ? command.runId : undefined;
         const selectedRun = queued.find((run) => run.id === selectedRunId);
         if (selectedRunId !== undefined) {
@@ -18885,7 +18920,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             selectedMessage === undefined ||
             selectedMessage.delegatedCompletion !== undefined ||
             selectedMessage.notification !== undefined ||
-            projection.runs.some(isActiveRun)
+            (yield* findBlockingTurnStartRun(projection)) !== undefined
           ) {
             return yield* new OrchestratorDispatchError({
               commandId: command.commandId,

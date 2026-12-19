@@ -130,10 +130,12 @@ it.effect.each(["sqlite"] as const)(
       assert.isFalse(yield* store.canStartQueuedRun(threadId));
       yield* putRun(run);
       const blocker = { ...run, id: RunId.make("blocker"), ordinal: 2 };
-      for (const status of ["preparing", "starting", "running", "waiting"] as const) {
+      for (const status of ["preparing", "starting", "running"] as const) {
         yield* putRun({ ...blocker, status });
         assert.isFalse(yield* store.canStartQueuedRun(threadId));
       }
+      yield* putRun({ ...blocker, status: "waiting" });
+      assert.isTrue(yield* store.canStartQueuedRun(threadId));
       yield* putRun({ ...blocker, status: "completed" });
       assert.isTrue(yield* store.canStartQueuedRun(threadId));
       for (const barrier of ["archivedAt", "deletedAt"] as const) {

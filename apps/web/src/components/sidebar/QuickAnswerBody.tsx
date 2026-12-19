@@ -301,7 +301,12 @@ export function QuickAnswerBody({
             runtimeMode: thread.runtimeMode,
             interactionMode: thread.interactionMode,
             modelSelection: thread.modelSelection,
-            dispatchMode: threadRuntimeIsActive(thread.runtime) ? "queue" : "auto",
+            dispatchMode:
+              threadRuntimeIsActive(thread.runtime) &&
+              thread.runtime?.status !== "waiting" &&
+              thread.blockedOnThreadWait !== true
+                ? "queue"
+                : "auto",
             createdAt: new Date().toISOString(),
           },
         }),
