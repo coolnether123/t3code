@@ -65,6 +65,7 @@ import * as ThreadBrowser from "./preview/ThreadBrowser.ts";
 import * as SpeechCleanupTagger from "./speech/cleanup/CleanupTagger.ts";
 import * as SpeechModelStore from "./speech/SpeechModelStore.ts";
 import * as LocalSpeechSynthesis from "./speech/LocalSpeechSynthesis.ts";
+import * as OtisSpeechSynthesis from "./speech/OtisSpeechSynthesis.ts";
 import * as MathSpeech from "./speech/MathSpeech.ts";
 import * as SpeechAligner from "./speech/SpeechAligner.ts";
 import * as SpeechService from "./speech/SpeechService.ts";
@@ -1096,6 +1097,7 @@ const layerMakeRoutes = layerApplicationRoutes.pipe(
             Layer.provide(SpeechCleanupTagger.layer),
           ),
           SpeechAligner.layer.pipe(Layer.provideMerge(LocalSpeechSynthesis.layer)),
+          OtisSpeechSynthesis.layer,
           MathSpeech.layer,
         ).pipe(Layer.provide(SpeechModelStore.layer)),
       ),

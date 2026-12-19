@@ -1,4 +1,5 @@
 import { readAloudShownText } from "@t3tools/shared/read-aloud";
+import { resolveEffectiveReadAloudSettings } from "@t3tools/client-runtime/read-aloud";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react-native";
 import { View, type ViewInstance } from "react-native";
@@ -12,6 +13,7 @@ import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import type { SelectableMarkdownTextProps } from "../../native/SelectableMarkdownText.types";
 import { alertReadAloudError, useReadAloudHighlight } from "./ReadAloudButton";
 import { useReadAloudSettings } from "./useReadAloudSettings";
+import { useEnvironments } from "../../state/environments";
 import { followReadAloud } from "./readAloudFollow";
 import { readAloudSelectionSource, readAloudTapSource } from "./readAloudTap";
 import { readAloudController } from "./playback";
@@ -55,7 +57,12 @@ export function ReadAloudMarkdownText(
   },
 ) {
   const { readAloud, ...markdownProps } = props;
-  const settings = useReadAloudSettings();
+  const savedSettings = useReadAloudSettings();
+  const { environments } = useEnvironments();
+  const settings = resolveEffectiveReadAloudSettings(
+    savedSettings,
+    environments[0]?.environmentId ?? null,
+  );
   const highlight = useReadAloudHighlight(readAloud.id);
   const reading = useSyncExternalStore(readAloudController.subscribe, () =>
     readAloudController.isReading(readAloud.id),

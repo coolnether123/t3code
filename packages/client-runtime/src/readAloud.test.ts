@@ -6,6 +6,8 @@ import {
   createReadAloudWarmup,
   createTimedWords,
   readAloudButtonAction,
+  resolveEffectiveReadAloudSettings,
+  type ReadAloudProgress,
   type SpeechPlayback,
   type SpokenWord,
 } from "./readAloud.ts";
@@ -683,4 +685,163 @@ it("toggles a reply's reading: read, cancel while speech is made, stop, and resu
   expect(controller.getSnapshot().status).toBe("playing");
   await controller.toggle("1", "reply", settings);
   expect(controller.getSnapshot().status).toBe("idle");
+});
+
+it("resolves zero-config Otis settings when provider is off and an environment is connected", () => {
+  const envId = EnvironmentId.make("local-host");
+  expect(resolveEffectiveReadAloudSettings(DEFAULT_READ_ALOUD_SETTINGS, envId)).toMatchObject({
+    provider: "otis",
+    environmentId: envId,
+    model: "breeze-tts-2",
+    voice: "otis",
+  });
+  expect(resolveEffectiveReadAloudSettings(DEFAULT_READ_ALOUD_SETTINGS, null)).toEqual(
+    DEFAULT_READ_ALOUD_SETTINGS,
+  );
+  const explicitSystem = { ...DEFAULT_READ_ALOUD_SETTINGS, provider: "system" as const };
+  expect(resolveEffectiveReadAloudSettings(explicitSystem, envId)).toEqual(explicitSystem);
+});
+
+it("supports notify-when-ready pre-rendering, live toggle mid-generation, skipping, and isolated progress store", async () => {
+  const ready = deferred<void>();
+  const finished = deferred<void>();
+  const play = vi.fn(async () => {});
+  const seekSeconds = vi.fn(() => true);
+  const seeks: number[] = [];
+  let emitProgress: ((progress: ReadAloudProgress) => void) | undefined;
+  let emitWord: ((word: SpokenWord | null) => void) | undefined;
+  const onReady = vi.fn();
+
+  const controller = createReadAloudController(
+    async (_text, _settings, _signal, _from, options) => {
+      expect(options?.hold).toBe(true);
+      return {
+        play,
+        pause: () => {},
+        stop: () => finished.resolve(),
+        finished: finished.promise,
+        readyToPlay: ready.promise,
+        seek: (at) => {
+          seeks.push(at);
+          return true;
+        },
+        seekSeconds,
+        words: (listener) => {
+          emitWord = listener;
+          return () => {
+            emitWord = undefined;
+          };
+        },
+        subscribeProgress: (listener) => {
+          emitProgress = listener;
+          listener({
+            currentSeconds: 10,
+            bufferedSeconds: 20,
+            durationSeconds: 30,
+            readyToPlay: false,
+            canSeek: true,
+          });
+          return () => {
+            emitProgress = undefined;
+          };
+        },
+      };
+    },
+    undefined,
+    undefined,
+    { onReady },
+  );
+
+  const stateChanges = vi.fn();
+  const progressChanges = vi.fn();
+  const unsubState = controller.subscribe(stateChanges);
+  const unsubProgress = controller.subscribeProgress(progressChanges);
+
+  const markdown = "# First\n\nAlpha beta.\n\n## Second\n\nGamma delta.";
+  const run = controller.start("notify-1", markdown, {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "otis",
+    readyBehavior: "notify",
+  });
+
+  await vi.waitFor(() => expect(emitProgress).toBeDefined());
+  expect(controller.getSnapshot().status).toBe("loading");
+  expect(play).not.toHaveBeenCalled();
+
+  // High-frequency progress ticks notify progress listeners without re-rendering state subscribers.
+  stateChanges.mockClear();
+  progressChanges.mockClear();
+  emitProgress?.({
+    currentSeconds: 12,
+    bufferedSeconds: 25,
+    durationSeconds: 30,
+    readyToPlay: false,
+    canSeek: true,
+  });
+  expect(progressChanges).toHaveBeenCalledTimes(1);
+  expect(stateChanges).not.toHaveBeenCalled();
+
+  // Ready transitions to `"ready"` and fires `onReady` without calling `play()`.
+  ready.resolve();
+  await vi.waitFor(() => expect(controller.getSnapshot().status).toBe("ready"));
+  expect(onReady).toHaveBeenCalledWith({ id: "notify-1", durationSeconds: 30 });
+  expect(readAloudButtonAction(controller.getSnapshot(), "notify-1")).toBe("play");
+  expect(play).not.toHaveBeenCalled();
+
+  // Resuming plays immediately; skipBy clamps safely to [0, durationSeconds].
+  await controller.resume();
+  await vi.waitFor(() => expect(controller.getSnapshot().status).toBe("playing"));
+  expect(play).toHaveBeenCalledTimes(1);
+
+  controller.skipBy(-5);
+  expect(seekSeconds).toHaveBeenLastCalledWith(7);
+  controller.skipBy(-50);
+  expect(seekSeconds).toHaveBeenLastCalledWith(0);
+  controller.skipBy(100);
+  expect(seekSeconds).toHaveBeenLastCalledWith(30);
+
+  // Section skip jumps to next heading via seek().
+  emitWord?.({ start: 0, end: 5 });
+  await controller.skipSection(1);
+  expect(seeks.at(-1)).toBeGreaterThan(0);
+
+  controller.stop();
+  await run;
+  unsubState();
+  unsubProgress();
+});
+
+it("immediately begins playing when toggling Notify -> Play mid-generation", async () => {
+  const neverReady = deferred<void>();
+  const finished = deferred<void>();
+  const play = vi.fn(async () => {});
+  const onReady = vi.fn();
+
+  const controller = createReadAloudController(
+    async () => ({
+      play,
+      pause: () => {},
+      stop: () => finished.resolve(),
+      finished: finished.promise,
+      readyToPlay: neverReady.promise,
+    }),
+    undefined,
+    undefined,
+    { onReady },
+  );
+
+  const run = controller.start("live-toggle", "Hello world.", {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "otis",
+    readyBehavior: "notify",
+  });
+
+  await vi.waitFor(() => expect(controller.getSnapshot().status).toBe("loading"));
+  controller.setReadyBehavior("play");
+  await vi.waitFor(() => expect(controller.getSnapshot().status).toBe("playing"));
+  expect(play).toHaveBeenCalledTimes(1);
+  expect(onReady).not.toHaveBeenCalled();
+
+  controller.stop();
+  await run;
 });

@@ -34,6 +34,7 @@ import * as CloudSpeech from "./CloudSpeech.ts";
 import * as OpenRouterSignIn from "./OpenRouterSignIn.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
+import * as OtisSpeechSynthesis from "./OtisSpeechSynthesis.ts";
 import * as SpeechService from "./SpeechService.ts";
 import * as MathSpeech from "./MathSpeech.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
@@ -141,6 +142,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
     const openRouter = yield* OpenRouterSignIn.OpenRouterSignIn;
     const environment = yield* ServerEnvironment.ServerEnvironment;
     const local = yield* LocalSpeechSynthesis.LocalSpeechSynthesis;
+    const otis = yield* OtisSpeechSynthesis.OtisSpeechSynthesis;
     // Estimated words can be timed on this environment once its word timing model is installed.
     const withWordTiming = Effect.fnUntraced(function* (catalog: SpeechSynthesisCatalog) {
       if (catalog.wordTimings === "provider") return catalog;
@@ -176,21 +178,23 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.voice.synthesisModels")(function* (args) {
           yield* guard(args.endpoint.identifier);
           const catalog =
-            args.params.provider === "local"
-              ? yield* local.catalog.pipe(Effect.flatMap(withoutCatalogHostPaths))
-              : yield* cloud.synthesisModels(args.params.provider).pipe(
-                  Effect.catchTags({
-                    SpeechSynthesisError: (error) =>
-                      Effect.fail(
-                        new SpeechSynthesisError({
-                          provider: error.provider,
-                          reason: error.reason,
-                        }),
-                      ),
-                    ServerSettingsError: (error) =>
-                      failEnvironmentInternal("internal_error", error),
-                  }),
-                );
+            args.params.provider === "otis"
+              ? yield* otis.catalog
+              : args.params.provider === "local"
+                ? yield* local.catalog.pipe(Effect.flatMap(withoutCatalogHostPaths))
+                : yield* cloud.synthesisModels(args.params.provider).pipe(
+                    Effect.catchTags({
+                      SpeechSynthesisError: (error) =>
+                        Effect.fail(
+                          new SpeechSynthesisError({
+                            provider: error.provider,
+                            reason: error.reason,
+                          }),
+                        ),
+                      ServerSettingsError: (error) =>
+                        failEnvironmentInternal("internal_error", error),
+                    }),
+                  );
           return yield* withWordTiming(catalog);
         }),
       )
@@ -219,6 +223,13 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
             args.payload.after,
             args.payload.levelsAfter,
           );
+        }),
+      )
+      .handle(
+        "cancelSynthesis",
+        Effect.fn("environment.voice.cancelSynthesis")(function* (args) {
+          yield* guard(args.endpoint.identifier);
+          yield* synthesisStreams.cancel(args.payload.token);
         }),
       )
       .handle(

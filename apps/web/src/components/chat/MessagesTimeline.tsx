@@ -1,4 +1,5 @@
 import { useMessageLinkHighlight, type MessageLink } from "./useThreadMessageLink";
+import { resolveEffectiveReadAloudSettings } from "@t3tools/client-runtime/read-aloud";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
@@ -818,6 +819,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
   const insetSettling = insetShrink.rows === rows;
   const readAloudSettings = useClientSettings((settings) => settings.readAloud);
+  const effectiveReadAloudSettings = resolveEffectiveReadAloudSettings(
+    readAloudSettings,
+    citationThreadRef?.environmentId,
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends the read-aloud player a way back to a reply that virtualization unmounted.
   useEffect(
     () =>
@@ -848,7 +853,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       : null;
   };
   const readFromHere =
-    readAloudSettings.provider === "off"
+    effectiveReadAloudSettings.provider === "off"
       ? undefined
       : {
           canRead: (messageId: string) => readableText(messageId) !== null,
@@ -859,8 +864,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
             const from = readAloudSourceAt(id, markdown, node, offset);
             void (
               from === null
-                ? readAloudController.start(id, markdown, readAloudSettings)
-                : readAloudController.start(id, markdown, readAloudSettings, from, true)
+                ? readAloudController.start(id, markdown, effectiveReadAloudSettings)
+                : readAloudController.start(id, markdown, effectiveReadAloudSettings, from, true)
             ).then(() => toastReadAloudError(id, gt`Could not read aloud`));
           },
         };

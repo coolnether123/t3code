@@ -197,12 +197,19 @@ type SynthesisBackend = {
 };
 
 /**
- * MP3 audio, the words of the request text that the audio so far speaks, or the mono PCM that
- * MP3 was encoded from, starting `startSeconds` into the stream, for timing words it lacks.
+ * MP3 audio, the words of the request text that the audio so far speaks, progress updates for
+ * chunked synthesis, or the mono PCM that MP3 was encoded from, starting `startSeconds` into the
+ * stream, for timing words it lacks.
  */
 export type SpeechSynthesisPart =
   | Uint8Array
   | { readonly words: ReadonlyArray<SpeechSynthesisWord> }
+  | {
+      readonly progress: {
+        readonly totalChunks: number;
+        readonly completedChunks: number;
+      };
+    }
   | {
       readonly pcm: Int16Array;
       readonly rate: number;
@@ -759,6 +766,7 @@ export const layer = Layer.effect(
                         end: part.span.end + span.start,
                       },
                     };
+                  if ("progress" in part) return part;
                   return {
                     words: part.words.map((word) => ({
                       start: word.start + span.start,

@@ -39,6 +39,7 @@ import * as ServerConfig from "../config.ts";
 import * as SpeechService from "./SpeechService.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
+import * as OtisSpeechSynthesis from "./OtisSpeechSynthesis.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -107,6 +108,18 @@ const makeLocalSpeechSynthesis = (
     }),
   );
 
+const makeOtisSpeechSynthesis = (
+  overrides: Partial<OtisSpeechSynthesis.OtisSpeechSynthesis["Service"]> = {},
+) =>
+  Layer.succeed(
+    OtisSpeechSynthesis.OtisSpeechSynthesis,
+    OtisSpeechSynthesis.OtisSpeechSynthesis.of({
+      catalog: Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
+      stream: () => Stream.empty,
+      ...overrides,
+    }),
+  );
+
 const makeSpeechSynthesisStreams = (
   overrides: Partial<SpeechSynthesisStreams.SpeechSynthesisStreams["Service"]> = {},
 ) =>
@@ -116,6 +129,7 @@ const makeSpeechSynthesisStreams = (
       start: () => Effect.succeed("stream-token"),
       read: () => Effect.undefined,
       timings: () => Effect.succeed({ words: [], done: true }),
+      cancel: () => Effect.void,
       ...overrides,
     }),
   );
@@ -178,6 +192,7 @@ const makeVoiceRoutes = (options: {
   readonly auth: Layer.Layer<EnvironmentAuthenticatedAuth>;
   readonly cloud?: Partial<CloudSpeech.CloudSpeech["Service"]>;
   readonly local?: Partial<LocalSpeechSynthesis.LocalSpeechSynthesis["Service"]>;
+  readonly otis?: Partial<OtisSpeechSynthesis.OtisSpeechSynthesis["Service"]>;
   readonly streams?: Partial<SpeechSynthesisStreams.SpeechSynthesisStreams["Service"]>;
   readonly speech?: Partial<SpeechService.SpeechService["Service"]>;
 }) => {
@@ -193,6 +208,7 @@ const makeVoiceRoutes = (options: {
     ),
     Layer.provide(cloudLayer),
     Layer.provide(makeLocalSpeechSynthesis(options.local)),
+    Layer.provide(makeOtisSpeechSynthesis(options.otis)),
     Layer.provide(makeSpeechSynthesisStreams(options.streams)),
     Layer.provide(makeSpeechService(options.speech)),
     Layer.provide(options.auth),
@@ -601,4 +617,53 @@ effectIt.effect.each([
       reason,
     });
   }),
+);
+
+effectIt.effect(
+  "routes otis speech catalog with wordTiming and handles synthesis cancellation",
+  () =>
+    Effect.gen(function* () {
+      const cancel = vi.fn(() => Effect.void);
+      const { handler, dispose } = HttpRouter.toWebHandler(
+        makeVoiceRoutes({
+          auth: principal(AuthOrchestrationOperateScope),
+          local: {
+            wordTiming: Effect.succeed({ state: "installed" as const, size: 123 }),
+          },
+          otis: {
+            catalog: Effect.succeed({
+              ...EMPTY_SPEECH_SYNTHESIS_CATALOG,
+              defaultModel: "breeze-tts-2",
+              supportsVoiceSelection: true,
+              models: [{ id: "breeze-tts-2", name: "Otis", voices: ["otis"] }],
+            }),
+          },
+          streams: { cancel },
+        }).pipe(Layer.provide(HttpServer.layerServices), Layer.provide(NodeServices.layer)),
+        { disableLogger: true },
+      );
+      yield* Effect.addFinalizer(() => Effect.promise(dispose));
+      const context = yield* Layer.build(NodeServices.layer);
+
+      const modelsRes = yield* Effect.promise(() =>
+        handler(new Request("http://localhost/api/voice/synthesis/otis/models"), context),
+      );
+      expect(modelsRes.status).toBe(200);
+      const catalog = (yield* Effect.promise(() => modelsRes.json())) as SpeechSynthesisCatalog;
+      expect(catalog.defaultModel).toBe("breeze-tts-2");
+      expect(catalog.wordTimingModel).toEqual({ state: "installed", size: 123 });
+
+      const cancelRes = yield* Effect.promise(() =>
+        handler(
+          new Request("http://localhost/api/voice/synthesis/cancel", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ token: "active-token" }),
+          }),
+          context,
+        ),
+      );
+      expect(cancelRes.status).toBe(204);
+      expect(cancel).toHaveBeenCalledWith("active-token");
+    }),
 );

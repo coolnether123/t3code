@@ -2,6 +2,7 @@ import {
   SPEECH_SYNTHESIS_MAX_TEXT,
   speechSpeedAppliedByProvider,
   type EnvironmentId,
+  type ReadAloudReadyBehavior,
   type ReadAloudSettings,
   type SpeechSynthesisCatalog,
   type SpeechSynthesisLevel,
@@ -12,6 +13,7 @@ import type * as Effect from "effect/Effect";
 import type { HttpClient } from "effect/http";
 import type { PreparedConnection } from "./connection/model.ts";
 import {
+  cancelSpeechSynthesis,
   getSpeechSynthesisModels,
   getSpeechSynthesisTimings,
   prepareSpeechSynthesis,
@@ -21,6 +23,7 @@ import {
   READ_ALOUD_LEVEL_INTERVAL_MS,
   readAloudBlockFrom,
   readAloudPosition,
+  readAloudSectionOffset,
   readAloudSentenceStart,
   readAloudSpeech,
   smoothReadAloudLevel,
@@ -35,6 +38,36 @@ import { prepareReadAloudEmoji } from "./readAloudEmoji.ts";
 import { mSource, msg, type M } from "gt-i18n";
 
 const WARM_INTERVAL_MS = 4 * 60_000;
+const OTIS_DEFAULT_MODEL = "breeze-tts-2";
+const OTIS_DEFAULT_VOICE = "otis";
+
+/**
+ * Resolves effective read-aloud settings for one-click Speak: when the saved provider is `"off"`
+ * and an environment is connected, defaults seamlessly to Otis voice on that environment.
+ */
+export function resolveEffectiveReadAloudSettings(
+  settings: ReadAloudSettings,
+  fallbackEnvironmentId: EnvironmentId | null | undefined,
+): ReadAloudSettings {
+  if (settings.provider === "off" && fallbackEnvironmentId) {
+    return {
+      ...settings,
+      provider: "otis",
+      environmentId: fallbackEnvironmentId,
+      model: OTIS_DEFAULT_MODEL,
+      voice: OTIS_DEFAULT_VOICE,
+    };
+  }
+  if (settings.provider === "otis" && !settings.environmentId && fallbackEnvironmentId) {
+    return {
+      ...settings,
+      environmentId: fallbackEnvironmentId,
+      model: settings.model || OTIS_DEFAULT_MODEL,
+      voice: settings.voice || OTIS_DEFAULT_VOICE,
+    };
+  }
+  return settings;
+}
 
 /**
  * Asks an environment to load its local model before playback, at most once per interval for each
@@ -58,6 +91,34 @@ export function createReadAloudWarmup(
 /** A word as UTF-16 offsets in the text a playback speaks. */
 export type SpokenWord = { readonly start: number; readonly end: number };
 
+export type ReadAloudProcessingPhase = "connecting" | "generating" | "buffering" | "ready";
+
+export type ReadAloudProgress = {
+  readonly currentSeconds: number;
+  readonly bufferedSeconds: number;
+  readonly durationSeconds: number | null;
+  readonly readyToPlay: boolean;
+  readonly canSeek: boolean;
+};
+
+export const EMPTY_READ_ALOUD_PROGRESS: ReadAloudProgress = {
+  currentSeconds: 0,
+  bufferedSeconds: 0,
+  durationSeconds: null,
+  readyToPlay: false,
+  canSeek: false,
+};
+
+export type ReadAloudGenerationUpdate = {
+  readonly phase?: ReadAloudProcessingPhase;
+  readonly totalChunks?: number;
+  readonly completedChunks?: number;
+  readonly bufferedSeconds?: number;
+  readonly durationSeconds?: number | null;
+  readonly audioDone?: boolean;
+  readonly failed?: boolean;
+};
+
 export type SpeechPlayback = {
   play: () => Promise<void>;
   pause: () => void;
@@ -67,10 +128,18 @@ export type SpeechPlayback = {
   words?: (listener: (word: SpokenWord | null) => void) => () => void;
   /** Moves to the word at offset `at` of the text it speaks; false while its time is unknown. */
   seek?: (at: number) => boolean;
+  /** Moves directly to `seconds` into the current audio; false if unsupported. */
+  seekSeconds?: (seconds: number) => boolean;
   /** Plays at `speed` from now on, for players that can change rate mid-speech. */
   setSpeed?: (speed: number) => void;
   /** Reports how loud what plays is, from 0 to 1, while it plays; returns the unsubscribe. */
   levels?: (listener: (level: number) => void) => () => void;
+  /** Reports high-frequency playback/buffer progress for scrubbers without re-rendering state. */
+  subscribeProgress?: (listener: (progress: ReadAloudProgress) => void) => () => void;
+  /** Reports synthesis chunk / completion progress while generating. */
+  subscribeGeneration?: (listener: (update: ReadAloudGenerationUpdate) => void) => () => void;
+  /** Resolves when pre-rendered audio is ready for immediate playback (Notify-when-ready mode). */
+  readyToPlay?: Promise<void>;
 };
 
 /** What a read-aloud message is reading now, for clients to highlight. */
@@ -140,6 +209,15 @@ function levelAt(levels: ReadonlyArray<SpeechSynthesisLevel>, seconds: number) {
   return !before || after.seconds - seconds < seconds - before.seconds ? after.level : before.level;
 }
 
+export type TimedWordsMeta = {
+  readonly bufferedSeconds: number;
+  readonly durationSeconds: number | null;
+  readonly audioDone: boolean;
+  readonly failed: boolean;
+  readonly totalChunks: number | undefined;
+  readonly completedChunks: number | undefined;
+};
+
 /**
  * Follows a synthesis' word timings on its audio clock; players call `refresh` when the clock
  * moves. Words missing from the environment are estimated once it reports the audio length.
@@ -154,14 +232,29 @@ export function createTimedWords(input: {
   ) => Promise<SpeechSynthesisTimings>;
   readonly clock: () => PlaybackClock;
   readonly levels?: boolean;
+  readonly onMeta?: (meta: TimedWordsMeta) => void;
 }) {
   const loading = new AbortController();
   const listeners = new Set<(word: SpokenWord | null) => void>();
+  const metaListeners = new Set<(meta: TimedWordsMeta) => void>();
+  if (input.onMeta) metaListeners.add(input.onMeta);
   let words: ReadonlyArray<SpeechSynthesisWord> = [];
   const levels: SpeechSynthesisLevel[] = [];
   let estimated = false;
   let current = -1;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let meta: TimedWordsMeta = {
+    bufferedSeconds: 0,
+    durationSeconds: null,
+    audioDone: false,
+    failed: false,
+    totalChunks: undefined,
+    completedChunks: undefined,
+  };
+  const emitMeta = (next: TimedWordsMeta) => {
+    meta = next;
+    for (const listener of metaListeners) listener(next);
+  };
   const refresh = () => {
     clearTimeout(timer);
     timer = undefined;
@@ -198,15 +291,35 @@ export function createTimedWords(input: {
       received.push(...timings.words);
       levels.push(...(timings.levels ?? []));
       words = received;
-      if (timings.done && words.length === 0 && timings.durationSeconds) {
-        words = estimateWordTimings(input.text, timings.durationSeconds);
+      const audioDone = meta.audioDone || timings.audioDone === true || timings.done;
+      const failed = meta.failed || timings.failed === true;
+      const bufferedSeconds = Math.max(
+        meta.bufferedSeconds,
+        timings.bufferedSeconds ?? 0,
+        timings.durationSeconds ?? 0,
+      );
+      const durationSeconds =
+        timings.durationSeconds ??
+        (audioDone && bufferedSeconds > 0 ? bufferedSeconds : meta.durationSeconds);
+      const totalChunks = timings.totalChunks ?? meta.totalChunks;
+      const completedChunks = timings.completedChunks ?? meta.completedChunks;
+      emitMeta({
+        bufferedSeconds,
+        durationSeconds,
+        audioDone,
+        failed,
+        totalChunks,
+        completedChunks,
+      });
+      if (timings.done && words.length === 0 && durationSeconds) {
+        words = estimateWordTimings(input.text, durationSeconds);
         estimated = true;
       }
       refresh();
       if (timings.done) return;
     }
   };
-  // Highlighting is best effort; the audio plays on without it.
+  // Highlighting and progress polling are best effort; audio plays on without it.
   void load().catch(() => {});
   return {
     subscribe: (listener: (word: SpokenWord | null) => void) => {
@@ -215,6 +328,14 @@ export function createTimedWords(input: {
         listeners.delete(listener);
       };
     },
+    subscribeMeta: (listener: (value: TimedWordsMeta) => void) => {
+      metaListeners.add(listener);
+      listener(meta);
+      return () => {
+        metaListeners.delete(listener);
+      };
+    },
+    getMeta: () => meta,
     refresh,
     /**
      * Reports the measured loudness at the playing position each meter interval, smoothed as a
@@ -223,7 +344,7 @@ export function createTimedWords(input: {
     followLevels: (listener: (level: number) => void) => {
       let level = 0;
       // oxlint-disable-next-line effecttsgo/global-timers -- Players call this outside an Effect runtime.
-      const timer = setInterval(() => {
+      const interval = setInterval(() => {
         const clock = input.clock();
         const next = smoothReadAloudLevel(
           level,
@@ -232,7 +353,7 @@ export function createTimedWords(input: {
         if (next !== level) listener((level = next));
       }, READ_ALOUD_LEVEL_INTERVAL_MS);
       return () => {
-        clearInterval(timer);
+        clearInterval(interval);
         listener(0);
       };
     },
@@ -247,10 +368,16 @@ export function createTimedWords(input: {
         ? word.startSeconds
         : undefined;
     },
+    /** When `at` starts, falling back to estimated timings when exact timings are absent. */
+    estimatedSecondsAt: (at: number) => {
+      const word = words.find((entry) => entry.end > at);
+      return word ? word.startSeconds : undefined;
+    },
     stop: () => {
       loading.abort();
       clearTimeout(timer);
       listeners.clear();
+      metaListeners.clear();
     },
   };
 }
@@ -289,6 +416,7 @@ export function createEnvironmentReadAloud(options: {
       settings: ReadAloudSettings,
       signal: AbortSignal,
       from: number | undefined,
+      startOptions?: { readonly hold?: boolean },
     ) => {
       const { provider } = settings;
       if (provider === "off") throw new Error("Enable read aloud in Settings → Voice.");
@@ -311,14 +439,26 @@ export function createEnvironmentReadAloud(options: {
           speed: settings.speed,
           language: settings.language,
           ...(from === undefined ? {} : { from }),
+          ...(startOptions?.hold ? { hold: true } : {}),
         }),
         signal,
       );
-      signal.throwIfAborted();
+      let cancelled = false;
+      const cancel = () => {
+        if (cancelled) return;
+        cancelled = true;
+        void options.run(cancelSpeechSynthesis(prepared, token)).catch(() => {});
+      };
+      if (signal.aborted) {
+        cancel();
+        signal.throwIfAborted();
+      }
       // Audio a provider already sped up plays at 1×; later speed changes are relative to it.
       const synthesizedSpeed = speechSpeedAppliedByProvider(catalog, model) ? settings.speed : 1;
       return {
         url,
+        token,
+        cancel,
         rate: (speed: number) => speed / synthesizedSpeed,
         /** The audio from `seconds` on, for players that cannot seek a stream of unknown length. */
         urlAt: (seconds: number) => {
@@ -327,13 +467,18 @@ export function createEnvironmentReadAloud(options: {
           return at.toString();
         },
         /** Follows the speech's word timings, and with `levels` its loudness, on `clock`. */
-        timedWords: (clock: () => PlaybackClock, levels: boolean) =>
+        timedWords: (
+          clock: () => PlaybackClock,
+          levels: boolean,
+          onMeta?: (meta: TimedWordsMeta) => void,
+        ) =>
           createTimedWords({
             text,
             load: (after, levelsAfter, loading) =>
               options.run(getSpeechSynthesisTimings(prepared, token, after, levelsAfter), loading),
             clock,
             levels,
+            ...(onMeta ? { onMeta } : {}),
           }),
       };
     },
@@ -346,22 +491,35 @@ function spokenWordStart(speech: ReadAloudSpeech, from: number) {
   return at === -1 ? undefined : spokenWordAt(speech.text, at).start;
 }
 
-/** Whether a reading is idle, making speech, playing, paused, or failed, and for which message. */
+/** Whether a reading is idle, making speech, ready to play, playing, paused, or failed, and for which message. */
 export type ReadAloudState = {
   readonly id: string | null;
-  readonly status: "idle" | "loading" | "playing" | "paused" | "error";
+  readonly status: "idle" | "loading" | "ready" | "playing" | "paused" | "error";
   readonly error?: string;
+  readonly provider?: ReadAloudSettings["provider"];
+  readonly phase?: ReadAloudProcessingPhase;
+  readonly totalChunks?: number;
+  readonly completedChunks?: number;
+  readonly readyBehavior?: ReadAloudReadyBehavior;
 };
 
 /**
- * What message `id`'s read-aloud button does now: read it, resume it, stop it, or cancel the
- * speech still being made for it.
+ * What message `id`'s read-aloud button does now: read it, play ready audio, resume it, stop it, or
+ * cancel the speech still being made for it.
  */
 export function readAloudButtonAction(state: ReadAloudState, id: string) {
   if (state.id !== id) return "read" as const;
   if (state.status === "loading") return "cancel" as const;
   if (state.status === "playing") return "stop" as const;
+  if (state.status === "ready") return "play" as const;
   return state.status === "paused" ? ("resume" as const) : ("read" as const);
+}
+
+export interface ReadAloudControllerHooks {
+  readonly onReady?: (info: {
+    readonly id: string;
+    readonly durationSeconds: number | null;
+  }) => void;
 }
 
 export function createReadAloudController(
@@ -371,13 +529,16 @@ export function createReadAloudController(
     settings: ReadAloudSettings,
     signal: AbortSignal,
     from?: number,
+    options?: { readonly hold?: boolean },
   ) => Promise<SpeechPlayback>,
   getMessages: () => Promise<M> = async () => mSource,
   /** Words for the reply's formulas when replies render them, so they are not read as TeX. */
   prepareMath: (markdown: string) => SpeakMath | undefined | Promise<SpeakMath | undefined> = () =>
     undefined,
+  hooks?: ReadAloudControllerHooks,
 ) {
   let state: ReadAloudState = { id: null, status: "idle" };
+  let progress: ReadAloudProgress = EMPTY_READ_ALOUD_PROGRESS;
   let active: AbortController | null = null;
   let playback: SpeechPlayback | null = null;
   let disposing = false;
@@ -399,7 +560,10 @@ export function createReadAloudController(
   let spokenAt = 0;
   const levelListeners = new Set<(level: number) => void>();
   let unlevel: (() => void) | null = null;
+  let unprogress: (() => void) | null = null;
+  let ungeneration: (() => void) | null = null;
   let resumePending: (() => void) | null = null;
+  let switchToPlayPending: (() => void) | null = null;
   const waitForResume = async () => {
     if (paused)
       await new Promise<void>((resolve) => {
@@ -410,6 +574,20 @@ export function createReadAloudController(
   const publish = (next: ReadAloudState) => {
     state = next;
     for (const listener of listeners) listener();
+  };
+  const progressListeners = new Set<() => void>();
+  const publishProgress = (next: ReadAloudProgress) => {
+    if (
+      next.currentSeconds === progress.currentSeconds &&
+      next.bufferedSeconds === progress.bufferedSeconds &&
+      next.durationSeconds === progress.durationSeconds &&
+      next.readyToPlay === progress.readyToPlay &&
+      next.canSeek === progress.canSeek
+    ) {
+      return;
+    }
+    progress = next;
+    for (const listener of progressListeners) listener();
   };
   // Separate from `state` so a new word re-renders only the message being read.
   let highlight: ReadAloudHighlight | null = null;
@@ -437,7 +615,12 @@ export function createReadAloudController(
     stopLevels();
     unfollow?.();
     unfollow = null;
+    unprogress?.();
+    unprogress = null;
+    ungeneration?.();
+    ungeneration = null;
     publishHighlight(null);
+    publishProgress(EMPTY_READ_ALOUD_PROGRESS);
   };
   // What `start` reads, so a jump within the same reply reads it again with the same settings.
   let reading: {
@@ -457,6 +640,8 @@ export function createReadAloudController(
     starting = false;
     resumePending?.();
     resumePending = null;
+    switchToPlayPending?.();
+    switchToPlayPending = null;
     if (playback) dispose(playback);
     playback = null;
     publish({ id: null, status: "idle" });
@@ -501,7 +686,13 @@ export function createReadAloudController(
     const startPaused = keepPaused && paused;
     release();
     if (settings.provider === "off") return;
-    reading = { id, markdown, settings, words };
+    const initialReadyBehavior: ReadAloudReadyBehavior = settings.readyBehavior ?? "play";
+    reading = {
+      id,
+      markdown,
+      settings: { ...settings, readyBehavior: initialReadyBehavior },
+      words,
+    };
     // Environments make speech picked up mid-sentence from the sentence's start, for context.
     // Platform engines cannot start partway into their audio, so they start at the word.
     const leadIn =
@@ -519,15 +710,27 @@ export function createReadAloudController(
     active = owner;
     try {
       for (const chunk of chunks) {
-        publish({ id, status: paused ? "paused" : "loading" });
-        const from = Math.max(0, Math.min(offset, chunk.start + chunk.text.length) - chunk.start);
-        spokenAt = chunk.start + from;
+        const currentSettings = reading?.settings ?? settings;
+        const currentBehavior = currentSettings.readyBehavior ?? "play";
+        publish({
+          id,
+          status: paused ? "paused" : "loading",
+          provider: currentSettings.provider,
+          phase: "connecting",
+          readyBehavior: currentBehavior,
+        });
+        const fromOffset = Math.max(
+          0,
+          Math.min(offset, chunk.start + chunk.text.length) - chunk.start,
+        );
+        spokenAt = chunk.start + fromOffset;
         // A speed picked during the reading applies to the chunks after it too.
         const next = await prepare(
           chunk.text,
-          reading?.settings ?? settings,
+          currentSettings,
           owner.signal,
-          from > 0 ? from : undefined,
+          fromOffset > 0 ? fromOffset : undefined,
+          { hold: currentBehavior === "notify" },
         );
         if (active !== owner) {
           dispose(next);
@@ -535,7 +738,7 @@ export function createReadAloudController(
         }
         playback = next;
         chunkStart = chunk.start;
-        chunkFrom = chunk.start + from;
+        chunkFrom = chunk.start + fromOffset;
         chunkEnd = chunk.start + chunk.text.length;
         if (next.words)
           unfollow = next.words((word) => {
@@ -544,9 +747,90 @@ export function createReadAloudController(
               word && readAloudPosition(speech, chunk.start + word.start, chunk.start + word.end);
             publishHighlight(position ? { id, ...position } : null);
           });
+        if (next.subscribeProgress) {
+          unprogress = next.subscribeProgress((nextProgress) => {
+            if (active === owner) publishProgress(nextProgress);
+          });
+        }
+        if (next.subscribeGeneration) {
+          ungeneration = next.subscribeGeneration((update) => {
+            if (active !== owner) return;
+            const nextPhase = update.phase ?? state.phase;
+            const nextTotal = update.totalChunks ?? state.totalChunks;
+            const nextCompleted = update.completedChunks ?? state.completedChunks;
+            if (
+              nextPhase !== state.phase ||
+              nextTotal !== state.totalChunks ||
+              nextCompleted !== state.completedChunks
+            ) {
+              publish({
+                ...state,
+                ...(nextPhase !== undefined ? { phase: nextPhase } : {}),
+                ...(nextTotal !== undefined ? { totalChunks: nextTotal } : {}),
+                ...(nextCompleted !== undefined ? { completedChunks: nextCompleted } : {}),
+              });
+            }
+          });
+        }
         if (levelListeners.size) followLevels();
         // Playback can fail while the platform is still activating its audio session.
         void next.finished.catch(() => {});
+
+        // Notify-when-ready: finish buffering in the background, then wait in `"ready"` until Play
+        // (or immediately begin playing if the user toggles back to `"play"` mid-generation).
+        if (!paused && (reading?.settings.readyBehavior ?? "play") === "notify") {
+          if (next.readyToPlay) {
+            const readyOutcome = await new Promise<"ready" | "switch-to-play">(
+              (resolve, reject) => {
+                let settled = false;
+                switchToPlayPending = () => {
+                  if (settled) return;
+                  settled = true;
+                  switchToPlayPending = null;
+                  resolve("switch-to-play");
+                };
+                next.readyToPlay!.then(
+                  () => {
+                    if (settled) return;
+                    settled = true;
+                    switchToPlayPending = null;
+                    resolve("ready");
+                  },
+                  (err) => {
+                    if (settled) return;
+                    settled = true;
+                    switchToPlayPending = null;
+                    reject(err);
+                  },
+                );
+              },
+            );
+            if (active !== owner) return;
+            if (readyOutcome === "switch-to-play") {
+              void next.readyToPlay.catch(() => {});
+            }
+          }
+          if (
+            active === owner &&
+            !paused &&
+            (reading?.settings.readyBehavior ?? "play") === "notify"
+          ) {
+            publishProgress({ ...progress, readyToPlay: true });
+            publish({
+              ...state,
+              id,
+              status: "ready",
+              phase: "ready",
+              readyBehavior: "notify",
+            });
+            hooks?.onReady?.({ id, durationSeconds: progress.durationSeconds });
+            await new Promise<void>((resolve) => {
+              resumePending = resolve;
+            });
+            if (active !== owner) return;
+          }
+        }
+
         await waitForResume();
         if (active !== owner) return;
         do {
@@ -560,7 +844,12 @@ export function createReadAloudController(
             if (active !== owner) return;
           } else break;
         } while (active === owner);
-        publish({ id, status: "playing" });
+        publish({
+          ...state,
+          id,
+          status: "playing",
+          readyBehavior: reading?.settings.readyBehavior ?? "play",
+        });
         await next.finished;
         if (active !== owner) return;
         stopFollowing();
@@ -589,6 +878,13 @@ export function createReadAloudController(
         listeners.delete(listener);
       };
     },
+    getProgress: () => progress,
+    subscribeProgress: (listener: () => void) => {
+      progressListeners.add(listener);
+      return () => {
+        progressListeners.delete(listener);
+      };
+    },
     getHighlight: () => highlight,
     getReadingMarkdown: (id: string) => (reading?.id === id ? reading.markdown : undefined),
     subscribeHighlight: (listener: () => void) => {
@@ -606,7 +902,7 @@ export function createReadAloudController(
       if (!starting) playback?.pause();
     },
     async resume() {
-      if (state.status !== "paused" || !active) return;
+      if ((state.status !== "paused" && state.status !== "ready") || !active) return;
       paused = false;
       if (resumePending) {
         const resume = resumePending;
@@ -644,10 +940,28 @@ export function createReadAloudController(
     async toggle(id: string, markdown: string, settings: ReadAloudSettings) {
       const action = readAloudButtonAction(state, id);
       if (action === "stop" || action === "cancel") stop();
-      else if (action === "resume") await controller.resume();
+      else if (action === "resume" || action === "play") await controller.resume();
       else await start(id, markdown, settings);
     },
-    /** Whether message `id` is being read, paused, or made into speech. */
+    /** Live-toggles Play when ready vs Notify when ready, even mid-generation. */
+    setReadyBehavior(behavior: ReadAloudReadyBehavior) {
+      if (reading) {
+        reading = { ...reading, settings: { ...reading.settings, readyBehavior: behavior } };
+      }
+      if (state.status !== "idle" && state.status !== "error") {
+        publish({ ...state, readyBehavior: behavior });
+      }
+      if (behavior === "play") {
+        if (switchToPlayPending) {
+          const trigger = switchToPlayPending;
+          switchToPlayPending = null;
+          trigger();
+        } else if (state.status === "ready") {
+          void controller.resume();
+        }
+      }
+    },
+    /** Whether message `id` is being read, paused, ready, or made into speech. */
     isReading,
     /**
      * While message `id` is being read, reads it again from markdown offset `from` with the same
@@ -673,6 +987,46 @@ export function createReadAloudController(
       if (at >= chunkFrom && at < chunkEnd && playback?.seek?.(at - chunkStart))
         return Promise.resolve();
       return start(id, reading.markdown, reading.settings, from, true);
+    },
+    /** Seeks directly to an absolute time in seconds, clamped to available audio. */
+    seekSeconds(targetSeconds: number) {
+      if (!playback?.seekSeconds || !Number.isFinite(targetSeconds)) return false;
+      const max = progress.durationSeconds ?? progress.bufferedSeconds;
+      const clamped = Math.max(0, max > 0 ? Math.min(targetSeconds, max) : targetSeconds);
+      return playback.seekSeconds(clamped);
+    },
+    /** Skips forward or backward by `deltaSeconds` (e.g. -5 / +5), clamped safely. */
+    skipBy(deltaSeconds: number) {
+      return controller.seekSeconds(progress.currentSeconds + deltaSeconds);
+    },
+    /** Skips to the previous (-1) or next (+1) heading or block section in the current reply. */
+    skipSection(direction: -1 | 1) {
+      if (!reading || !isReading(reading.id)) return null;
+      const speech = readAloudSpeech(
+        reading.markdown,
+        reading.settings.skipCodeBlocks,
+        reading.words,
+      );
+      const targetOffset = readAloudSectionOffset(speech, spokenAt, direction);
+      if (targetOffset === null) return null;
+      if (
+        targetOffset >= chunkFrom &&
+        targetOffset < chunkEnd &&
+        playback?.seek?.(targetOffset - chunkStart)
+      ) {
+        spokenAt = targetOffset;
+        return Promise.resolve();
+      }
+      const sourceOffset = speech.sources.slice(targetOffset).find((source) => source >= 0);
+      if (sourceOffset === undefined) return null;
+      return start(
+        reading.id,
+        reading.markdown,
+        reading.settings,
+        sourceOffset,
+        true,
+        state.status === "paused" || state.status === "ready",
+      );
     },
     /** Reads on at `speed`; players that cannot change rate read again from the current word. */
     setSpeed(speed: number) {

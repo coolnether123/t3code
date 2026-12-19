@@ -51,6 +51,7 @@ export {
 } from "./transcription.ts";
 
 export {
+  cancelSpeechSynthesis,
   cancelSpeechSynthesisModelDownload,
   downloadSpeechSynthesisModel,
   getSpeechSynthesisModels,

@@ -1,9 +1,16 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useEffect, useSyncExternalStore } from "react";
 import { useGT } from "gt-react-native";
 import { Pressable } from "react-native";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
-import { readAloudButtonAction, type ReadAloudHighlight } from "@t3tools/client-runtime/read-aloud";
+import {
+  readAloudButtonAction,
+  resolveEffectiveReadAloudSettings,
+  type ReadAloudHighlight,
+} from "@t3tools/client-runtime/read-aloud";
+import { useEnvironments } from "../../state/environments";
 import { readAloudController, warmReadAloud } from "./playback";
 import { useReadAloudSettings } from "./useReadAloudSettings";
 
@@ -27,51 +34,65 @@ export function alertReadAloudError(id: string, title: string) {
 export function ReadAloudButton({
   id,
   text,
+  environmentId,
   buttonSize,
   iconSize,
 }: {
   id: string;
   text: string;
+  environmentId?: EnvironmentId | null | undefined;
   buttonSize: number;
   iconSize: number;
 }) {
   const settings = useReadAloudSettings();
+  const { environments } = useEnvironments();
+  const fallbackEnvironmentId = environmentId ?? environments[0]?.environmentId ?? null;
+  const effectiveSettings = resolveEffectiveReadAloudSettings(settings, fallbackEnvironmentId);
   const state = useSyncExternalStore(
     readAloudController.subscribe,
     readAloudController.getSnapshot,
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loading the environment's local model while replies are on screen hides its startup from the first click.
-  useEffect(() => warmReadAloud(settings), [settings]);
+  useEffect(() => warmReadAloud(effectiveSettings), [effectiveSettings]);
   const gt = useGT();
-  if (settings.provider === "off") return null;
+  if (effectiveSettings.provider === "off") return null;
   const action = readAloudButtonAction(state, id);
-  const reading = action !== "read";
+  const active = action !== "read";
+  const isLoading = state.id === id && state.status === "loading";
+  const isReady = state.id === id && state.status === "ready";
   const label =
     action === "cancel"
       ? gt`Cancel speech generation`
       : action === "stop"
         ? gt`Stop reading`
-        : action === "resume"
-          ? gt`Resume reading`
-          : gt`Read aloud`;
+        : action === "play"
+          ? gt`Play ready audio`
+          : action === "resume"
+            ? gt`Resume reading`
+            : gt`Read aloud`;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ selected: reading }}
+      accessibilityState={{ selected: active, busy: isLoading }}
       className="items-center justify-center"
       style={{ width: buttonSize, height: buttonSize }}
       onPress={async () => {
-        await readAloudController.toggle(id, text, settings);
+        await readAloudController.toggle(id, text, effectiveSettings);
         alertReadAloudError(id, gt`Could not read aloud`);
       }}
     >
-      {/* The same speaker as web; the player above the composer shows what is being read. */}
-      <SymbolView
-        name="speaker.wave.2"
-        size={iconSize}
-        tintColorClassName={reading ? "accent-foreground" : "accent-foreground-secondary"}
-      />
+      {isLoading ? (
+        <AppActivityIndicator size="small" colorClassName="accent-foreground" />
+      ) : isReady ? (
+        <SymbolView name="play.fill" size={iconSize} tintColorClassName="accent-foreground" />
+      ) : (
+        <SymbolView
+          name="speaker.wave.2"
+          size={iconSize}
+          tintColorClassName={active ? "accent-foreground" : "accent-foreground-secondary"}
+        />
+      )}
     </Pressable>
   );
 }

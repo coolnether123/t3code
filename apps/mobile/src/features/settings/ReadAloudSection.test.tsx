@@ -222,3 +222,27 @@ it.each(["save", "remove"])(
     expect(screen.host.querySelector('[role="alert"]')).toBeNull();
   },
 );
+
+it("allows selecting Otis voice and toggling When ready to Notify when ready", async () => {
+  mocks.settings = { ...DEFAULT_READ_ALOUD_SETTINGS };
+  mocks.failures = 0;
+  mocks.pendingKey = null;
+  mocks.catalogError = "";
+  await using screen = await mount();
+  await click(screen.host, "Speech provider");
+  await click(screen.host, "Otis (Voice host)");
+  expect(mocks.settings).toMatchObject({
+    provider: "otis",
+    environmentId: EnvironmentId.make("voice-host"),
+    model: "breeze-tts-2",
+    voice: "otis",
+  });
+  // Re-render with updated settings and toggle When ready
+  await using updated = await mount();
+  await click(updated.host, "When ready");
+  await click(updated.host, "Notify when ready");
+  expect(mocks.settings).toMatchObject({
+    provider: "otis",
+    readyBehavior: "notify",
+  });
+});

@@ -1,6 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import {
   readAloudPosition,
+  readAloudSectionOffset,
   readAloudShownText,
   readAloudSourceAtShown,
   readAloudTapAtShown,
@@ -475,4 +476,45 @@ it("picks speech up from the start of a word's sentence, unless that runs too lo
     expect(readAloudSentenceStart(spoken, spoken.indexOf(word))).toBe(spoken.indexOf(sentence));
   const long = `${"word ".repeat(100)}end`;
   expect(readAloudSentenceStart(long, long.indexOf("end"))).toBe(long.indexOf("end"));
+});
+
+it("skips sections by heading when multiple headings exist, else by top-level block", () => {
+  const withHeadings = [
+    "Intro note.",
+    "# Overview",
+    "First detail paragraph.",
+    "## Details",
+    "Second detail paragraph.",
+  ].join("\n\n");
+  const speech = readAloudSpeech(withHeadings, true);
+  const overview = speech.text.indexOf("Overview.");
+  const details = speech.text.indexOf("Details.");
+  const firstDetail = speech.text.indexOf("First detail");
+  const secondDetail = speech.text.indexOf("Second detail");
+
+  // Forward steps: intro -> Overview -> Details -> null
+  expect(readAloudSectionOffset(speech, 0, 1)).toBe(overview);
+  expect(readAloudSectionOffset(speech, overview, 1)).toBe(details);
+  expect(readAloudSectionOffset(speech, secondDetail, 1)).toBeNull();
+
+  // Backward mid-section jumps to current section start first, then previous section.
+  expect(readAloudSectionOffset(speech, secondDetail, -1)).toBe(details);
+  expect(readAloudSectionOffset(speech, details, -1)).toBe(overview);
+  expect(readAloudSectionOffset(speech, firstDetail, -1)).toBe(overview);
+  expect(readAloudSectionOffset(speech, overview, -1)).toBe(0);
+  expect(readAloudSectionOffset(speech, 0, -1)).toBeNull();
+
+  // Without multiple headings, steps across top-level blocks and groups consecutive table rows.
+  const noHeadings = [
+    "Paragraph one.",
+    "| A | B |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |",
+    "Paragraph two.",
+  ].join("\n\n");
+  const blockSpeech = readAloudSpeech(noHeadings, true);
+  const tableStart = blockSpeech.text.indexOf("A, B.");
+  const paraTwo = blockSpeech.text.indexOf("Paragraph two.");
+  expect(readAloudSectionOffset(blockSpeech, 0, 1)).toBe(tableStart);
+  expect(readAloudSectionOffset(blockSpeech, tableStart, 1)).toBe(paraTwo);
+  expect(readAloudSectionOffset(blockSpeech, paraTwo + 5, -1)).toBe(paraTwo);
+  expect(readAloudSectionOffset(blockSpeech, paraTwo, -1)).toBe(tableStart);
 });
