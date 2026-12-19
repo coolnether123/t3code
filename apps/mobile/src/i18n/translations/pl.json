@@ -13074,6 +13074,9 @@
   "f8b4193df470d2e8": "Nie udało się zaktualizować obejrzanych plików.",
   "67f3bf55b1e3c2b9": "Nie udało się przywrócić szkiców przeglądu. Otwórz ponownie ten ekran, aby spróbować ponownie.",
   "c0b63ef11f7acaf9": ["Zapytaj o #", ["number"]],
+  "7f4b4b2987666d76": "{duration} ready to listen.",
+  "fe2e44152be8de2a": "Audio is ready to play.",
+  "a67eb9903f0d04a8": "Read aloud is ready",
   "875071cd22e01c61": "Nie udało się wkleić obrazu",
   "3b7c21201052446a": "Dodaj komentarz",
   "360ead52d7163dcc": "Dodaj obraz",
@@ -14938,17 +14941,31 @@
   "a64fc1719e73c34e": "Czytaj od tego miejsca",
   "96596a9c1cf43dcc": "Nie udało się przeczytać na głos",
   "728880184d08afe6": [["speed"], "×"],
+  "add77905f3f782ad": ["Otis · ", ["completed"], "/", ["total"]],
+  "e3fcd52094326b19": ["Generating · ", ["completed"], "/", ["total"]],
+  "9854ab9f6bbbf728": "Otis is generating",
   "e8390228d598643b": "Czytaj na głos",
   "968670dbddfefcad": "Przygotowywanie mowy",
   "945aec5c9eb93728": "Wstrzymaj czytanie",
+  "e924326bcc049b68": "Play ready audio",
   "a5f0bcfda41e0b8c": "Wznów czytanie",
   "ee5965c6551e270b": "Przejdź do bieżącego miejsca",
+  "3b3040c05acdf576": "Notify when ready",
+  "e376022e065b38af": "Play when ready",
+  "f9486b6e65bc81f8": "Notify",
   "da71f3e542e592d1": "Przygotowywanie do czytania",
+  "b013cc7809605ca5": "Ready to play",
   "93efe2d31392f93f": "Wstrzymano",
+  "bf59db2036146980": ["Reading · ", ["completed"], "/", ["total"]],
   "1651b2b4470b3502": "Czytanie na głos",
   "49c5e715b09877f2": ["Szybkość odtwarzania: ", ["speed"], "×"],
   "60170ec8d73e9796": "Szybkość odtwarzania",
   "88e63f144acff25e": "Zatrzymaj czytanie",
+  "919a80eb2d902ae0": "Previous section",
+  "8b7329acbecba891": "Back 5 seconds",
+  "3adb308b8255bf41": "Forward 5 seconds",
+  "5cb9526c4ec65de3": "Next section",
+  "5568ba36fcbce01b": "Seek audio",
   "912fdb97fe4427d7": "Anuluj generowanie mowy",
   "09b131a81b2a523b": "Nie udało się rozpocząć logowania przez OpenRouter. Spróbuj ponownie.",
   "02157f2744ed96c4": "OpenRouter nie zaakceptował tego logowania. Zaloguj się ponownie.",
@@ -14997,6 +15014,8 @@
   "0bd010593ad7eac7": "Wybierz model",
   "19e2a9ff13a49122": "Głos",
   "3a00471c7a24c9ca": "Domyślny",
+  "d1fb06b4246b453b": "When ready",
+  "c9c16bde19bea52d": "Play automatically",
   "b971c34c2a6001c1": "Szybkość",
   "ba2f91d150210d07": "Odtwarzanie w tle",
   "06159fe223ae0433": "Pomijaj bloki kodu",
@@ -15025,6 +15044,8 @@
     ["environment"],
     ", stracą dostęp."
   ],
+  "138d5ad5f1fa922f": "Otis voice",
+  "515eb5ff17dacbcb": [["provider"], " (", ["environment"], ")"],
   "3676d2dcea905d5c": "W środowisku",
   "b41f90384de12038": ["Chmura przez ", ["environment"]],
   "5022f68899d7f68b": "Szukaj modeli mowy",
@@ -15631,6 +15652,86 @@
         "many": ["Próbowano usunąć widżety ekranu początkowego ", ["count"], " razy"],
         "one": ["Próbowano usunąć widżet ekranu początkowego ", ["count"], " raz"],
         "other": ["Próbowano usunąć widżety ekranu początkowego ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "e8f3ccd588d134c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read Today items ", ["count"], " time"],
+        "other": ["Read Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0c4c642269165342": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read Today items ", ["count"], " time"],
+        "other": ["Tried to read Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7cb8bfe744b2c706": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Updated Today items ", ["count"], " time"],
+        "other": ["Updated Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7ee4e11ec549c5ac": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to update Today items ", ["count"], " time"],
+        "other": ["Tried to update Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0f9723ffecdcf108": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read Body log ", ["count"], " time"],
+        "other": ["Read Body log ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a503dbe708d190db": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read Body log ", ["count"], " time"],
+        "other": ["Tried to read Body log ", ["count"], " times"]
+      }
+    ]
+  ],
+  "12afc8074c5fea93": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Logged a Body check-in ", ["count"], " time"],
+        "other": ["Logged Body check-ins ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a6cb8901b3d99b1f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to log a Body check-in ", ["count"], " time"],
+        "other": ["Tried to log Body check-ins ", ["count"], " times"]
       }
     ]
   ],

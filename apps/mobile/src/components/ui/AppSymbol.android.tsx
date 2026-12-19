@@ -118,7 +118,11 @@ import IconPlayerPause from "@tabler/icons-react-native/IconPlayerPause";
 import IconPlayerPauseFilled from "@tabler/icons-react-native/IconPlayerPauseFilled";
 import IconPlayerPlay from "@tabler/icons-react-native/IconPlayerPlay";
 import IconPlayerPlayFilled from "@tabler/icons-react-native/IconPlayerPlayFilled";
+import IconPlayerSkipBack from "@tabler/icons-react-native/IconPlayerSkipBack";
+import IconPlayerSkipForward from "@tabler/icons-react-native/IconPlayerSkipForward";
 import IconPlayerStopFilled from "@tabler/icons-react-native/IconPlayerStopFilled";
+import IconRewindBackward5 from "@tabler/icons-react-native/IconRewindBackward5";
+import IconRewindForward5 from "@tabler/icons-react-native/IconRewindForward5";
 import IconWaveSine from "@tabler/icons-react-native/IconWaveSine";
 import IconVolume from "@tabler/icons-react-native/IconVolume";
 import IconPlus from "@tabler/icons-react-native/IconPlus";
@@ -282,6 +286,10 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "play.fill": IconPlayerPlayFilled,
   pause: IconPlayerPause,
   "pause.fill": IconPlayerPauseFilled,
+  "backward.end.fill": IconPlayerSkipBack,
+  "forward.end.fill": IconPlayerSkipForward,
+  "gobackward.5": IconRewindBackward5,
+  "goforward.5": IconRewindForward5,
   plus: IconPlus,
   minus: IconMinus,
   "slash.circle": IconBan,

@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
+import * as OtisSpeechSynthesis from "./OtisSpeechSynthesis.ts";
 import * as SpeechAligner from "./SpeechAligner.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
 
@@ -46,6 +47,13 @@ const withSource = (
       align: () => Effect.succeed([]),
     }),
   );
+  const otisLayer = Layer.succeed(
+    OtisSpeechSynthesis.OtisSpeechSynthesis,
+    OtisSpeechSynthesis.OtisSpeechSynthesis.of({
+      catalog: Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
+      stream: () => source,
+    }),
+  );
   return SpeechSynthesisStreams.layer.pipe(
     Layer.provide(
       Layer.succeed(
@@ -72,6 +80,7 @@ const withSource = (
         : SpeechAligner.layer,
     ),
     Layer.provide(localLayer),
+    Layer.provide(otisLayer),
     Layer.provide(NodeCrypto.layerSecureRandom),
   );
 };
@@ -138,17 +147,30 @@ it.effect("answers word timings as they arrive and the audio length once synthes
       const streams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
       yield* Queue.offerAll(source, [{ words: [word(0)] }, frame]);
       const token = yield* streams.start("elevenlabs", request);
-      expect(yield* streams.timings(token, 0)).toEqual({ words: [word(0)], done: false });
+      expect(yield* streams.timings(token, 0)).toMatchObject({
+        words: [word(0)],
+        done: false,
+        audioDone: false,
+      });
       const waiting = yield* Effect.forkChild(streams.timings(token, 1));
       yield* Queue.offer(source, { words: [word(5)] });
-      expect(yield* Fiber.join(waiting)).toEqual({ words: [word(5)], done: false });
+      expect(yield* Fiber.join(waiting)).toMatchObject({
+        words: [word(5)],
+        done: false,
+        audioDone: false,
+      });
       yield* Queue.end(source);
-      expect(yield* streams.timings(token, 2)).toEqual({
+      expect(yield* streams.timings(token, 2)).toMatchObject({
         words: [],
         done: true,
+        audioDone: true,
         durationSeconds: 1152 / 44100,
       });
-      expect(yield* streams.timings("unknown", 0)).toEqual({ words: [], done: true });
+      expect(yield* streams.timings("unknown", 0)).toMatchObject({
+        words: [],
+        done: true,
+        audioDone: true,
+      });
     }).pipe(Effect.provide(withSource(Stream.fromQueue(source))));
   }),
 );
@@ -185,17 +207,18 @@ it.effect("times PCM-only audio with the aligner and ends timings once it has fi
       };
       yield* Queue.offerAll(source, [part, frame]);
       const token = yield* streams.start("xai", request);
-      expect(yield* streams.timings(token, 0)).toEqual({ words: [word(0)], done: false });
+      expect(yield* streams.timings(token, 0)).toMatchObject({ words: [word(0)], done: false });
       expect(session).toHaveBeenCalledWith(request.text, "en");
       expect(pushed).toEqual([part]);
       yield* Queue.end(source);
       // Synthesis has ended, but the last words are still being timed.
       const waiting = yield* Effect.forkChild(streams.timings(token, 1));
       yield* Deferred.succeed(finishing, undefined);
-      expect(yield* Fiber.join(waiting)).toEqual({ words: [word(5)], done: false });
-      expect(yield* streams.timings(token, 2)).toEqual({
+      expect(yield* Fiber.join(waiting)).toMatchObject({ words: [word(5)], done: false });
+      expect(yield* streams.timings(token, 2)).toMatchObject({
         words: [],
         done: true,
+        audioDone: true,
         durationSeconds: 1152 / 44100,
       });
       expect(yield* audio(yield* streams.read(token))).toEqual([...frame]);
@@ -237,12 +260,13 @@ it.effect("starts audio picked up mid-sentence at its word, keeping the lead-in 
       );
       const cut = frameSeconds;
       const round = (seconds: number) => Math.round(seconds * 1000) / 1000;
-      expect(yield* streams.timings(token, 0)).toEqual({
+      expect(yield* streams.timings(token, 0)).toMatchObject({
         words: [
           { start: 5, end: 9, startSeconds: round(0.04 - cut), endSeconds: round(0.12 - cut) },
           { start: 10, end: 16, startSeconds: round(0.12 - cut), endSeconds: round(0.2 - cut) },
         ],
         done: true,
+        audioDone: true,
         durationSeconds: 3 * frameSeconds,
       });
     }).pipe(Effect.provide(withSource(Stream.fromQueue(source))));
@@ -383,4 +407,108 @@ it.effect.each([
       ),
     );
   }),
+);
+
+it.effect(
+  "reports live chunk progress, honors hold retention, and interrupts upstream on cancel",
+  () =>
+    Effect.gen(function* () {
+      const source = yield* Queue.unbounded<
+        CloudSpeech.SpeechSynthesisPart,
+        SpeechSynthesisError | Cause.Done
+      >();
+      const stopped = yield* Deferred.make<void>();
+      const frame = Uint8Array.from({ length: 208 }, (_, index) =>
+        index === 0 ? 0xff : index === 1 ? 0xfb : index === 2 ? 0x50 : 0,
+      );
+      yield* Effect.gen(function* () {
+        const streams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
+        // Hold mode returns a token immediately without waiting for first audio chunk.
+        const token = yield* streams.start("otis", { ...request, hold: true });
+        const waitingChunk1 = yield* Effect.forkChild(streams.timings(token, 0));
+        yield* Effect.yieldNow;
+        yield* Queue.offer(source, { progress: { totalChunks: 3, completedChunks: 1 } });
+        yield* Queue.offer(source, frame);
+        expect(yield* Fiber.join(waitingChunk1)).toMatchObject({
+          totalChunks: 3,
+          completedChunks: 1,
+          audioDone: false,
+        });
+        // Still retained past the normal 30s unread grace because hold uses 10 minutes.
+        yield* TestClock.adjust("2 minutes");
+        expect(yield* streams.read(token)).toBeDefined();
+        // Explicit cancel deletes the job and interrupts the upstream stream immediately.
+        yield* streams.cancel(token);
+        yield* Deferred.await(stopped);
+        expect(yield* streams.read(token)).toBeUndefined();
+      }).pipe(
+        Effect.provide(
+          withSource(
+            Stream.fromQueue(source).pipe(Stream.ensuring(Deferred.succeed(stopped, undefined))),
+          ),
+        ),
+      );
+    }),
+);
+
+it.effect("clamps near-boundary seeks and serves complete buffered audio via readAudio", () =>
+  Effect.gen(function* () {
+    const source = yield* Queue.unbounded<Uint8Array, SpeechSynthesisError | Cause.Done>();
+    const frameSeconds = 1152 / 44100;
+    const frame = (marker: number) =>
+      Uint8Array.from({ length: 208 }, (_, index) =>
+        index === 0 ? 0xff : index === 1 ? 0xfb : index === 2 ? 0x50 : index === 3 ? marker : 0,
+      );
+    yield* Effect.gen(function* () {
+      const streams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
+      yield* Queue.offerAll(source, [frame(0), frame(1), frame(2)]);
+      yield* Queue.end(source);
+      const token = yield* streams.start("otis", request);
+      yield* audio(yield* streams.read(token));
+      const totalDuration = 3 * frameSeconds;
+      // Near-boundary seek right past the final frame clamps safely instead of returning 404.
+      const clamped = yield* streams.readAudio!(token, totalDuration + 0.02);
+      expect(clamped?.kind).toBe("complete");
+      if (clamped?.kind === "complete") {
+        expect(clamped.bytes.byteLength).toBeGreaterThan(0);
+      }
+      // Seeking far past buffered duration still returns undefined.
+      expect(yield* streams.readAudio!(token, totalDuration + 5)).toBeUndefined();
+    }).pipe(Effect.provide(withSource(Stream.fromQueue(source))));
+  }),
+);
+
+it.effect(
+  "waits for a 500ms audio pre-buffer on Otis instead of resolving on 0-byte progress",
+  () =>
+    Effect.gen(function* () {
+      const source = yield* Queue.unbounded<
+        CloudSpeech.SpeechSynthesisPart,
+        SpeechSynthesisError | Cause.Done
+      >();
+      // One MPEG-1 Layer III frame at 64 kbps and 44.1 kHz (~26.1 ms each; 20 frames ~= 522 ms).
+      const frame = Uint8Array.from({ length: 208 }, (_, index) =>
+        index === 0 ? 0xff : index === 1 ? 0xfb : index === 2 ? 0x50 : 0,
+      );
+      yield* Effect.gen(function* () {
+        const streams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
+        const starting = yield* Effect.forkChild(streams.start("otis", request));
+        // Initial progress event before any PCM/MP3 must NOT resolve start().
+        yield* Queue.offer(source, { progress: { totalChunks: 3, completedChunks: 0 } });
+        yield* Effect.yieldNow;
+        expect(starting.pollUnsafe()).toBeUndefined();
+        // A single 26 ms frame is still below the 500 ms pre-buffer.
+        yield* Queue.offer(source, frame);
+        yield* Effect.yieldNow;
+        expect(starting.pollUnsafe()).toBeUndefined();
+        // Reaching >= 500 ms of buffered MP3 releases playback cleanly.
+        yield* Queue.offerAll(
+          source,
+          Array.from({ length: 21 }, () => frame),
+        );
+        const token = yield* Fiber.join(starting);
+        expect(typeof token).toBe("string");
+        yield* Queue.end(source);
+      }).pipe(Effect.provide(withSource(Stream.fromQueue(source))));
+    }),
 );

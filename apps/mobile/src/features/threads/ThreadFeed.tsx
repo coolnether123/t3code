@@ -2224,6 +2224,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
           <ReadAloudButton
             id={readAloudId}
             text={renderedText}
+            environmentId={props.environmentId}
             buttonSize={props.replyActionSize.button}
             iconSize={props.replyActionSize.icon}
           />

@@ -22,6 +22,7 @@ import {
   READ_ALOUD_SPEEDS,
   type EnvironmentId,
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
+  type ReadAloudReadyBehavior,
   type ReadAloudSettings,
   type SpeechSynthesisCatalog,
   type SpeechSynthesisModelInstall,
@@ -253,7 +254,7 @@ function LocalSpeechModel({
               </Button>
             </SettingsInertControl>
           )}
-          {install.state === "installed" && model.id !== "breeze-tts-2" && (
+          {install.state === "installed" && (
             <SharedTooltipTrigger
               render={
                 <Button
@@ -669,7 +670,7 @@ export function ReadAloudSettingsSection() {
         }));
   const source = remote ? `${settings.provider}:${settings.environmentId}` : settings.provider;
   const cloudProvider =
-    remote && settings.provider !== "local"
+    remote && settings.provider !== "local" && settings.provider !== "otis"
       ? (settings.provider as CloudSpeechSynthesisProvider)
       : null;
   const [keys, refreshKeys] = useCloudRead(cloudProvider ? prepared : null, getCloudSpeechKeys);
@@ -723,6 +724,13 @@ export function ReadAloudSettingsSection() {
                           environmentId: environment.environmentId,
                           model: "",
                           voice: "",
+                        });
+                      else if (provider === "otis")
+                        change({
+                          provider: "otis",
+                          environmentId: environment.environmentId,
+                          model: "breeze-tts-2",
+                          voice: "otis",
                         });
                       else
                         setPendingCloud({
@@ -785,6 +793,28 @@ export function ReadAloudSettingsSection() {
                         </span>
                       </SelectItem>
                     </SelectGroup>
+                    {environments.length > 0 && (
+                      <SelectGroup>
+                        <SelectGroupLabel>
+                          <T>Otis voice</T>
+                        </SelectGroupLabel>
+                        {environments.map((environment) => (
+                          <SelectItem
+                            key={`otis:${environment.environmentId}`}
+                            value={`otis:${environment.environmentId}`}
+                            aria-label={gt`${{ provider: READ_ALOUD_LABELS.otis }} via ${{ environment: environment.label }}`}
+                          >
+                            <span className="flex items-center gap-2">
+                              <SpeechProviderIcon provider="otis" />
+                              <span>
+                                {READ_ALOUD_LABELS.otis}{" "}
+                                <span className="text-muted-foreground">({environment.label})</span>
+                              </span>
+                            </span>
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    )}
                     {environments.length > 0 && (
                       <SelectGroup>
                         <SelectGroupLabel>
@@ -951,6 +981,32 @@ export function ReadAloudSettingsSection() {
               }
             />
           )}
+          <SettingsRow
+            title={gt`When ready`}
+            description={gt`Start streaming immediately as audio generates, or buffer in the background and notify you when it is ready to play.`}
+            control={
+              <Select
+                value={settings.readyBehavior}
+                onValueChange={(value) => {
+                  if (value === "play" || value === "notify") {
+                    change({ readyBehavior: value as ReadAloudReadyBehavior });
+                  }
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`When speech is ready`}>
+                  <SelectValue>
+                    {settings.readyBehavior === "notify"
+                      ? gt`Notify when ready`
+                      : gt`Play automatically`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="play">{gt`Play automatically`}</SelectItem>
+                  <SelectItem value="notify">{gt`Notify when ready`}</SelectItem>
+                </SelectPopup>
+              </Select>
+            }
+          />
           <SettingsRow
             title={gt`Speed`}
             devicePreference

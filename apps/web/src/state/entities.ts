@@ -530,10 +530,16 @@ export function selectThreadRelationshipShells(
   projection: Pick<ThreadStructure, "thread" | "subagents" | "contextTransfers"> | null,
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
 ): ReadonlyArray<OrchestrationV2ThreadShell> {
+  const byId = new Map<string, OrchestrationV2ThreadShell>(
+    threads.map((thread) => [thread.id, thread]),
+  );
   const named = new Set<string>([threadId]);
   if (projection !== null) {
     const parentThreadId = shellParentThreadId(projection.thread);
     if (parentThreadId !== null) named.add(parentThreadId);
+    if (projection.thread.lineage.rootThreadId) {
+      named.add(projection.thread.lineage.rootThreadId);
+    }
     for (const subagent of projection.subagents) {
       if (subagent.childThreadId !== null) named.add(subagent.childThreadId);
       for (const agent of subagent.workflow?.agents ?? []) {
@@ -545,12 +551,29 @@ export function selectThreadRelationshipShells(
       named.add(transfer.targetThreadId);
     }
   }
-  const current = threads.find((thread) => thread.id === threadId);
-  const currentParentId = current === undefined ? null : shellParentThreadId(current);
-  if (currentParentId !== null) named.add(currentParentId);
-  return threads.filter(
-    (thread) => named.has(thread.id) || shellParentThreadId(thread) === threadId,
-  );
+  const current = projection?.thread ?? byId.get(threadId);
+  const immediateParentId = current === undefined ? null : shellParentThreadId(current);
+  if (immediateParentId !== null) named.add(immediateParentId);
+  if (current?.lineage.rootThreadId) named.add(current.lineage.rootThreadId);
+
+  // Walk upward along parent links (parent -> grandparent -> ... -> root) with zero new RPCs.
+  let ancestorId: ThreadId | null = immediateParentId;
+  for (let hop = 0; hop < 8 && ancestorId !== null; hop++) {
+    named.add(ancestorId);
+    const ancestor = byId.get(ancestorId);
+    if (!ancestor) break;
+    if (ancestor.lineage.rootThreadId) named.add(ancestor.lineage.rootThreadId);
+    const nextParentId = shellParentThreadId(ancestor);
+    if (nextParentId === null || named.has(nextParentId)) break;
+    ancestorId = nextParentId;
+  }
+
+  return threads.filter((thread) => {
+    if (named.has(thread.id)) return true;
+    const parentId = shellParentThreadId(thread);
+    // Direct children of this thread OR siblings sharing the same immediate parent.
+    return parentId === threadId || (immediateParentId !== null && parentId === immediateParentId);
+  });
 }
 
 const relationshipShellsAtomFamily = Atom.family((key: string) => {

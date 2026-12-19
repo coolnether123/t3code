@@ -12,6 +12,7 @@ import {
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
   type CloudSpeechKeys,
   type EnvironmentId,
+  type ReadAloudReadyBehavior,
   type ReadAloudSettings,
   type SpeechSynthesisCatalog,
   WORD_TIMING_MODEL_ID,
@@ -54,7 +55,9 @@ export function ReadAloudSection() {
   const canManage = useEnvironmentScope(settings.environmentId, AuthSettingsWriteScope);
   const { environments } = useEnvironments();
 
-  const [sheet, setSheet] = useState<"source" | "model" | "voice" | "speed" | null>(null);
+  const [sheet, setSheet] = useState<
+    "source" | "model" | "voice" | "speed" | "readyBehavior" | null
+  >(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The preview belongs to this screen, so leaving it stops the sample.
   useEffect(
     () => () => {
@@ -129,7 +132,7 @@ export function ReadAloudSection() {
     if (!prepared || settings.provider === "system" || settings.provider === "off") return;
     const abort = new AbortController();
     const keys =
-      settings.provider === "local"
+      settings.provider === "local" || settings.provider === "otis"
         ? null
         : runSpeech(getCloudSpeechKeys(prepared), abort.signal).catch(() => null);
     void Promise.all([
@@ -311,6 +314,13 @@ export function ReadAloudSection() {
                 onPress={() => setSheet("voice")}
               />
             )}
+            <ListActionRow
+              label={gt`When ready`}
+              detail={
+                settings.readyBehavior === "notify" ? gt`Notify when ready` : gt`Play automatically`
+              }
+              onPress={() => setSheet("readyBehavior")}
+            />
             <ListActionRow
               label={gt`Speed`}
               detail={gt`${{ speed: speedFormat.format(settings.speed) }}×`}
@@ -508,7 +518,9 @@ export function ReadAloudSection() {
                 ? gt({ context: "text-to-speech model setting" })`Model`
                 : sheet === "speed"
                   ? gt`Speed`
-                  : gt({ context: "the speaker voice used to read text aloud" })`Voice`
+                  : sheet === "readyBehavior"
+                    ? gt`When ready`
+                    : gt({ context: "the speaker voice used to read text aloud" })`Voice`
           }
           onClose={() => setSheet(null)}
         >
@@ -537,6 +549,29 @@ export function ReadAloudSection() {
                     />
                   ))}
                 </ListSection>
+                {environments.length > 0 && (
+                  <ListSection title={gt`Otis voice`}>
+                    {environments.map((environment) => (
+                      <ListChoiceRow
+                        key={`otis:${environment.environmentId}`}
+                        label={gt`${{ provider: READ_ALOUD_LABELS.otis }} (${{ environment: environment.label }})`}
+                        selected={
+                          settings.provider === "otis" &&
+                          settings.environmentId === environment.environmentId
+                        }
+                        onPress={() => {
+                          change({
+                            provider: "otis",
+                            environmentId: environment.environmentId,
+                            model: "breeze-tts-2",
+                            voice: "otis",
+                          });
+                          setSheet(null);
+                        }}
+                      />
+                    ))}
+                  </ListSection>
+                )}
                 {environments.length > 0 && (
                   <ListSection title={gt`On an environment`}>
                     {environments.map((environment) => (
@@ -579,6 +614,25 @@ export function ReadAloudSection() {
                   </ListSection>
                 ))}
               </>
+            ) : sheet === "readyBehavior" ? (
+              <ListSection>
+                {(
+                  [
+                    ["play", gt`Play automatically`],
+                    ["notify", gt`Notify when ready`],
+                  ] as const
+                ).map(([behavior, label]) => (
+                  <ListChoiceRow
+                    key={behavior}
+                    label={label}
+                    selected={settings.readyBehavior === behavior}
+                    onPress={() => {
+                      change({ readyBehavior: behavior as ReadAloudReadyBehavior });
+                      setSheet(null);
+                    }}
+                  />
+                ))}
+              </ListSection>
             ) : sheet === "speed" ? (
               <ListSection>
                 {READ_ALOUD_SPEEDS.map((speed) => (

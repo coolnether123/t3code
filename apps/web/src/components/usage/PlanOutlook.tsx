@@ -40,14 +40,20 @@ export function usePlanReadings(
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
   const presentation = environmentId ? presentations.get(environmentId) : undefined;
   const providers = presentation?.serverConfig?.providers;
+  const hasProviders = Array.isArray(providers) && providers.length > 0;
   const plans = PLANS.map((plan) => {
+    const tracked =
+      !hasProviders ||
+      providers.some(
+        (provider) => provider.enabled && planForProvider(provider.driver)?.id === plan.id,
+      );
     const live = providers?.find(
       (provider) => provider.enabled && planForProvider(provider.driver)?.id === plan.id,
     )?.usageLimits;
     const saved = presentation?.serverConfig?.weeklyPlanReadings?.find(
       (reading) => reading.plan === plan.id,
     );
-    return { plan, live, saved, outlook: weeklyPlanOutlook(summary, plan, live, now) };
+    return { plan, tracked, live, saved, outlook: weeklyPlanOutlook(summary, plan, live, now) };
   });
   const nextReset = Math.min(
     ...plans.flatMap(({ outlook, saved }) =>
@@ -167,7 +173,7 @@ function Possibility({
 
 function UsageSinceYesterday({
   plan,
-  outlook,
+  outlook: _outlook,
   environmentId,
   now,
 }: {
@@ -380,11 +386,13 @@ export function PlanOutlook({
     return () => observer.disconnect();
   }, []);
   const { active, now, plans } = usePlanReadings(environmentId, summary, onScreen);
+  const visiblePlans = plans.filter(({ tracked }) => tracked);
+  if (visiblePlans.length === 0) return null;
   const lastReading = Math.max(
     0,
-    ...plans.map(({ outlook }) => ("observed" in outlook ? outlook.observed : 0)),
+    ...visiblePlans.map(({ outlook }) => ("observed" in outlook ? outlook.observed : 0)),
   );
-  const callout = moveWorkCallout(plans);
+  const callout = moveWorkCallout(visiblePlans);
   return (
     <section
       id="plans"
@@ -411,7 +419,7 @@ export function PlanOutlook({
         </p>
       )}
       <div className="grid gap-3 @min-[620px]/plans:[grid-template-columns:repeat(auto-fit,minmax(18rem,1fr))]">
-        {plans.map(({ plan, outlook, live }) => (
+        {visiblePlans.map(({ plan, outlook, live }) => (
           <PlanCard
             key={plan.id}
             plan={plan}

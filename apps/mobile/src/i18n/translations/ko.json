@@ -13701,5 +13701,106 @@
   "1200e62a6d540c14": [["hop"], " · 확인 안 됨"],
   "35191466396e93e0": ["지금 +", ["percent"], "%"],
   "eb1790e015a8b351": ["+", ["percent"], "% 곧 초기화됨"],
-  "8e371011c030c973": [["duration"], " 후 +", ["percent"], "%"]
+  "8e371011c030c973": [["duration"], " 후 +", ["percent"], "%"],
+  "7f4b4b2987666d76": "{duration} ready to listen.",
+  "fe2e44152be8de2a": "Audio is ready to play.",
+  "a67eb9903f0d04a8": "Read aloud is ready",
+  "add77905f3f782ad": ["Otis · ", ["completed"], "/", ["total"]],
+  "e3fcd52094326b19": ["Generating · ", ["completed"], "/", ["total"]],
+  "9854ab9f6bbbf728": "Otis is generating",
+  "e924326bcc049b68": "Play ready audio",
+  "3b3040c05acdf576": "Notify when ready",
+  "e376022e065b38af": "Play when ready",
+  "f9486b6e65bc81f8": "Notify",
+  "b013cc7809605ca5": "Ready to play",
+  "bf59db2036146980": ["Reading · ", ["completed"], "/", ["total"]],
+  "919a80eb2d902ae0": "Previous section",
+  "8b7329acbecba891": "Back 5 seconds",
+  "3adb308b8255bf41": "Forward 5 seconds",
+  "5cb9526c4ec65de3": "Next section",
+  "5568ba36fcbce01b": "Seek audio",
+  "d1fb06b4246b453b": "When ready",
+  "c9c16bde19bea52d": "Play automatically",
+  "138d5ad5f1fa922f": "Otis voice",
+  "515eb5ff17dacbcb": [["provider"], " (", ["environment"], ")"],
+  "e8f3ccd588d134c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read Today items ", ["count"], " time"],
+        "other": ["Read Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0c4c642269165342": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read Today items ", ["count"], " time"],
+        "other": ["Tried to read Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7cb8bfe744b2c706": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Updated Today items ", ["count"], " time"],
+        "other": ["Updated Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7ee4e11ec549c5ac": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to update Today items ", ["count"], " time"],
+        "other": ["Tried to update Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0f9723ffecdcf108": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read Body log ", ["count"], " time"],
+        "other": ["Read Body log ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a503dbe708d190db": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read Body log ", ["count"], " time"],
+        "other": ["Tried to read Body log ", ["count"], " times"]
+      }
+    ]
+  ],
+  "12afc8074c5fea93": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Logged a Body check-in ", ["count"], " time"],
+        "other": ["Logged Body check-ins ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a6cb8901b3d99b1f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to log a Body check-in ", ["count"], " time"],
+        "other": ["Tried to log Body check-ins ", ["count"], " times"]
+      }
+    ]
+  ]
 }

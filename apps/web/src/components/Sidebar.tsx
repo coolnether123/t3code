@@ -273,7 +273,7 @@ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { OtisChat } from "./sidebar/OtisChat";
-import { Today } from "./otis/Today";
+import { TodayNavButton } from "./sidebar/TodayNavButton";
 import { WeeklyLimits } from "./usage/WeeklyLimits";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
@@ -1243,7 +1243,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? allThreads
       : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
-  const listedThreads =
+  const [otisThreadId, setOtisThreadId] = useState<ThreadId | null>(null);
+  const rawListedThreads =
     promotingDraftThreadKeys.length === 0
       ? threads
       : threads.map((thread) =>
@@ -1251,8 +1252,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
+  const otisThread =
+    otisThreadId === null || primaryEnvironmentId === null
+      ? null
+      : (rawListedThreads.find(
+          (thread) => thread.environmentId === primaryEnvironmentId && thread.id === otisThreadId,
+        ) ?? null);
+  const listedThreads =
+    otisThreadId === null || primaryEnvironmentId === null
+      ? rawListedThreads
+      : rawListedThreads.filter(
+          (thread) =>
+            !(thread.environmentId === primaryEnvironmentId && thread.id === otisThreadId),
+        );
+  const isTodayRoute = routeUtilityPathname === "/today" || routeUtilityPathname === "/today/";
+  const isOtisRoute =
+    otisThreadId !== null &&
+    primaryEnvironmentId !== null &&
+    routeThreadRef?.environmentId === primaryEnvironmentId &&
+    routeThreadRef.threadId === otisThreadId;
   const routeRowThreadKey =
-    routeThreadRef === null
+    routeThreadRef === null || isOtisRoute
       ? null
       : scopedThreadKey(resolveListedAncestorThreadRef(routeThreadRef, threads));
   // The open draft's first send names its thread in place; a finalized draft reached by
@@ -1283,7 +1303,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // An unsent draft's key names no thread, so it never scans the list.
     findThread: (key) =>
       key === routeRowThreadKey
-        ? threads.find((candidate) => threadShellKey(candidate) === key)
+        ? listedThreads.find((candidate) => threadShellKey(candidate) === key)
         : undefined,
   });
   const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
@@ -3769,14 +3789,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           >
             {primaryEnvironmentId && (
               <>
-                <Today
-                  key={primaryEnvironmentId}
+                <TodayNavButton
                   environmentId={primaryEnvironmentId}
-                  onOpen={navigateToThread}
+                  isActive={isTodayRoute}
+                  onOpen={() => {
+                    if (isMobile) setOpenMobile(false);
+                    void router.navigate({ to: "/today" });
+                  }}
                 />
                 <OtisChat
                   environmentId={primaryEnvironmentId}
-                  onOpen={(id) => void navigateToThread(scopeThreadRef(primaryEnvironmentId, id))}
+                  isActive={isOtisRoute}
+                  thread={otisThread}
+                  onResolvedThreadId={setOtisThreadId}
+                  onOpen={(id) => {
+                    if (isMobile) setOpenMobile(false);
+                    void navigateToThread(scopeThreadRef(primaryEnvironmentId, id));
+                  }}
                 />
                 <WeeklyLimits
                   environmentId={primaryEnvironmentId}

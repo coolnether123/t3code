@@ -71,6 +71,7 @@ export * from "./usage.ts";
 export * from "./scheduledTask.ts";
 export * from "./homeWidget.ts";
 export * from "./milestones.ts";
+export * from "./notifications.ts";
 export * from "./workflow.ts";
 export * from "./worktreeMcp.ts";
 export * from "./resourceTelemetry.ts";
@@ -84,5 +85,6 @@ export * from "./clientRpcPermissions.ts";
 export * from "./otisUsage.ts";
 export * from "./resetCheck.ts";
 export * from "./communityCheck.ts";
+export * from "./today.ts";
 
 export * from "./readAloud.ts";

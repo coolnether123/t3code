@@ -1,6 +1,8 @@
-import { startSpeechSynthesis } from "@t3tools/client-runtime/voice-input";
+import { cancelSpeechSynthesis, startSpeechSynthesis } from "@t3tools/client-runtime/voice-input";
 import { DEFAULT_READ_ALOUD_SETTINGS, EnvironmentId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
+import * as Haptics from "expo-haptics";
+import * as Notifications from "expo-notifications";
 import * as Speech from "expo-speech";
 import { AppState, Platform } from "react-native";
 import { createAudioPlayer, setAudioModeAsync, type AudioStatus } from "expo-audio";
@@ -45,6 +47,14 @@ vi.mock("expo-file-system", () => ({
   }),
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "uuid" }));
+vi.mock("expo-haptics", () => ({
+  NotificationFeedbackType: { Success: "success" },
+  notificationAsync: vi.fn(async () => {}),
+}));
+vi.mock("expo-notifications", () => ({
+  getPermissionsAsync: vi.fn(async () => ({ granted: true })),
+  scheduleNotificationAsync: vi.fn(async () => "notif-1"),
+}));
 vi.mock("../../state/atom-registry", async () => {
   const Option = await import("effect/Option");
   return { appAtomRegistry: { get: () => Option.some({ environmentId: "host" }) } };
@@ -54,6 +64,7 @@ vi.mock("../../state/session", () => ({
   environmentSession: { preparedConnectionValueAtom: () => null },
 }));
 vi.mock("@t3tools/client-runtime/voice-input", () => ({
+  cancelSpeechSynthesis: vi.fn(() => ({ kind: "cancel" })),
   startSpeechSynthesis: vi.fn(() => ({ kind: "audio" })),
   getSpeechSynthesisTimings: vi.fn(() => ({ kind: "timings" })),
   getSpeechSynthesisModels: vi.fn((_prepared: unknown, provider: string) => ({
@@ -73,7 +84,9 @@ vi.mock("../voice-input/voiceDestination", async () => {
           }
         : operation.kind === "timings"
           ? { words: [], done: true }
-          : { url: "https://host.test/api/voice/synthesis/audio?token=stream", token: "stream" },
+          : operation.kind === "cancel"
+            ? undefined
+            : { url: "https://host.test/api/voice/synthesis/audio?token=stream", token: "stream" },
   };
 });
 
@@ -353,6 +366,78 @@ it("reads an iOS stream again from the current word at a new speed", async () =>
     expect(player.setPlaybackRate).not.toHaveBeenCalled();
     readAloudController.stop();
     await run;
+  } finally {
+    unsubscribe();
+    readAloudController.stop();
+  }
+});
+
+it("pre-renders Notify-when-ready audio to a local temp file, keeps lock screen inactive until play, and cleans up on stop", async () => {
+  vi.mocked(File.downloadFileAsync).mockClear();
+  vi.mocked(Haptics.notificationAsync).mockClear();
+  vi.mocked(Notifications.scheduleNotificationAsync).mockClear();
+  vi.mocked(cancelSpeechSynthesis).mockClear();
+  const deleteFile = vi.fn();
+  vi.mocked(File.downloadFileAsync).mockResolvedValueOnce({
+    uri: "file:///cache/ready-otis.mp3",
+    exists: true,
+    delete: deleteFile,
+  } as unknown as File);
+
+  const player = {
+    play: vi.fn(),
+    pause: vi.fn(),
+    release: vi.fn(),
+    seekTo: vi.fn(async () => {}),
+    setPlaybackRate: vi.fn(),
+    setActiveForLockScreen: vi.fn(),
+    addListener: vi.fn(),
+  };
+  vi.mocked(createAudioPlayer).mockReturnValue(
+    player as unknown as ReturnType<typeof createAudioPlayer>,
+  );
+
+  const ready = Promise.withResolvers<void>();
+  const playing = Promise.withResolvers<void>();
+  const unsubscribe = readAloudController.subscribe(() => {
+    const status = readAloudController.getSnapshot().status;
+    if (status === "ready") ready.resolve();
+    if (status === "playing") playing.resolve();
+  });
+
+  try {
+    const run = readAloudController.start("otis-notify", "Hello from Otis.", {
+      ...DEFAULT_READ_ALOUD_SETTINGS,
+      provider: "otis",
+      environmentId: EnvironmentId.make("host"),
+      readyBehavior: "notify",
+      backgroundPlayback: true,
+    });
+    await ready.promise;
+
+    expect(startSpeechSynthesis).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "otis",
+      expect.objectContaining({ hold: true }),
+    );
+    expect(File.downloadFileAsync).toHaveBeenCalledTimes(1);
+    expect(player.setActiveForLockScreen).not.toHaveBeenCalled();
+    expect(player.play).not.toHaveBeenCalled();
+    expect(Haptics.notificationAsync).toHaveBeenCalledTimes(1);
+
+    await readAloudController.resume();
+    await playing.promise;
+    expect(createAudioPlayer).toHaveBeenLastCalledWith(
+      "file:///cache/ready-otis.mp3",
+      expect.objectContaining({ updateInterval: 150 }),
+    );
+    expect(player.setActiveForLockScreen).toHaveBeenCalledWith(true, expect.anything());
+    expect(player.play).toHaveBeenCalledTimes(1);
+
+    readAloudController.stop();
+    await run;
+    expect(deleteFile).toHaveBeenCalledTimes(1);
+    expect(cancelSpeechSynthesis).toHaveBeenCalledWith(expect.anything(), "stream");
   } finally {
     unsubscribe();
     readAloudController.stop();

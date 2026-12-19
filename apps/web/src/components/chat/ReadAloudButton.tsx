@@ -1,9 +1,15 @@
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useEffect, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
-import { Volume2Icon } from "lucide-react";
+import { Loader2Icon, PlayIcon, Volume2Icon } from "lucide-react";
+import {
+  readAloudButtonAction,
+  resolveEffectiveReadAloudSettings,
+} from "@t3tools/client-runtime/read-aloud";
 import { useClientSettings } from "../../hooks/useSettings";
-import { readAloudButtonAction } from "@t3tools/client-runtime/read-aloud";
-import { readAloudController, warmReadAloud } from "../../speech/readAloud";
+import { useEnvironments } from "../../state/environments";
+import { readAloudController, setReadAloudOrigin, warmReadAloud } from "../../speech/readAloud";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
@@ -15,24 +21,49 @@ export function toastReadAloudError(id: string, title: string) {
     toastManager.add({ type: "error", title, description: result.error });
 }
 
-export function ReadAloudButton({ id, text }: { id: string; text: string }) {
+export function ReadAloudButton({
+  id,
+  text,
+  environmentId,
+  threadRef,
+}: {
+  id: string;
+  text: string;
+  environmentId?: EnvironmentId | null | undefined;
+  threadRef?: ScopedThreadRef | null | undefined;
+}) {
   const settings = useClientSettings((value) => value.readAloud);
+  const { environments } = useEnvironments();
+  const fallbackEnvironmentId = environmentId ?? environments[0]?.environmentId ?? null;
+  const effectiveSettings = resolveEffectiveReadAloudSettings(settings, fallbackEnvironmentId);
   const state = useSyncExternalStore(
     readAloudController.subscribe,
     readAloudController.getSnapshot,
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loading the environment's local model while replies are on screen hides its startup from the first click.
-  useEffect(() => warmReadAloud(settings), [settings]);
+  useEffect(() => warmReadAloud(effectiveSettings), [effectiveSettings]);
   const gt = useGT();
-  if (settings.provider === "off") return null;
+  if (effectiveSettings.provider === "off") return null;
   const action = readAloudButtonAction(state, id);
-  const reading = action !== "read";
+  const active = action !== "read";
+  const isLoading = state.id === id && state.status === "loading";
+  const isReady = state.id === id && state.status === "ready";
   const label =
     action === "stop" || action === "cancel"
       ? gt`Stop reading`
-      : action === "resume"
-        ? gt`Resume reading`
-        : gt`Read aloud`;
+      : action === "play"
+        ? gt`Play ready audio`
+        : action === "resume"
+          ? gt`Resume reading`
+          : gt`Read aloud`;
+  const tooltip =
+    action === "cancel"
+      ? state.totalChunks
+        ? gt`Generating (${{ completed: state.completedChunks ?? 0 }}/${{ total: state.totalChunks }}), click to cancel`
+        : gt`Cancel speech generation`
+      : state.id === id && state.error
+        ? state.error
+        : label;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -40,26 +71,32 @@ export function ReadAloudButton({ id, text }: { id: string; text: string }) {
           <Button
             type="button"
             size="xs"
-            // The player above the composer shows what is being read; this only marks which reply.
-            variant={reading ? "ghost" : "ghost-muted"}
+            // The player above the composer shows what is being read; this marks which reply.
+            variant={isReady ? "secondary" : active ? "ghost" : "ghost-muted"}
             aria-label={label}
-            aria-pressed={reading}
+            aria-pressed={active}
             onClick={async () => {
-              await readAloudController.toggle(id, text, settings);
+              if (threadRef) {
+                setReadAloudOrigin(id, {
+                  threadRef,
+                  routeThreadKey: scopedThreadKey(threadRef),
+                });
+              }
+              await readAloudController.toggle(id, text, effectiveSettings);
               toastReadAloudError(id, gt`Could not read aloud`);
             }}
           >
-            <Volume2Icon className="size-3" />
+            {isLoading ? (
+              <Loader2Icon className="size-3 animate-spin text-primary" />
+            ) : isReady ? (
+              <PlayIcon className="size-3 fill-current text-success" />
+            ) : (
+              <Volume2Icon className="size-3" />
+            )}
           </Button>
         }
       />
-      <TooltipPopup>
-        {action === "cancel"
-          ? gt`Cancel speech generation`
-          : state.id === id && state.error
-            ? state.error
-            : label}
-      </TooltipPopup>
+      <TooltipPopup>{tooltip}</TooltipPopup>
     </Tooltip>
   );
 }

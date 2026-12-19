@@ -1,6 +1,7 @@
 import { useMessageLinkHighlight, type MessageLink } from "./useThreadMessageLink";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
-import { readAloudController } from "../../speech/readAloud";
+import { resolveEffectiveReadAloudSettings } from "@t3tools/client-runtime/read-aloud";
+import { readAloudController, setReadAloudOrigin } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
 import { toastReadAloudError } from "./ReadAloudButton";
@@ -394,14 +395,6 @@ export interface TimelineTurnNavigation {
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Speech follows the displayed thread rather than the lifetime of virtualized message rows.
-  useEffect(
-    () => () => {
-      if (readAloudController.getSnapshot().id?.startsWith(`${props.routeThreadKey}:`))
-        readAloudController.stop();
-    },
-    [props.routeThreadKey],
-  );
   const find = useContext(ThreadFindTimelineContext);
   const findOpen = find?.findOpen ?? props.findOpen;
   return (
@@ -818,6 +811,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
   const insetSettling = insetShrink.rows === rows;
   const readAloudSettings = useClientSettings((settings) => settings.readAloud);
+  const effectiveReadAloudSettings = resolveEffectiveReadAloudSettings(
+    readAloudSettings,
+    citationThreadRef?.environmentId,
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends the read-aloud player a way back to a reply that virtualization unmounted.
   useEffect(
     () =>
@@ -848,7 +845,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       : null;
   };
   const readFromHere =
-    readAloudSettings.provider === "off"
+    effectiveReadAloudSettings.provider === "off"
       ? undefined
       : {
           canRead: (messageId: string) => readableText(messageId) !== null,
@@ -856,11 +853,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
             const markdown = readableText(messageId);
             if (markdown === null) return;
             const id = `${routeThreadKey}:${messageId}`;
+            if (citationThreadRef) {
+              setReadAloudOrigin(id, { threadRef: citationThreadRef, routeThreadKey });
+            }
             const from = readAloudSourceAt(id, markdown, node, offset);
             void (
               from === null
-                ? readAloudController.start(id, markdown, readAloudSettings)
-                : readAloudController.start(id, markdown, readAloudSettings, from, true)
+                ? readAloudController.start(id, markdown, effectiveReadAloudSettings)
+                : readAloudController.start(id, markdown, effectiveReadAloudSettings, from, true)
             ).then(() => toastReadAloudError(id, gt`Could not read aloud`));
           },
         };

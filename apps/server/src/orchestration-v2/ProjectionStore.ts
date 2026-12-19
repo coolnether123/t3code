@@ -259,6 +259,7 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "latestRunCompletedAt"
   | "updatedAt"
   | "limitRecovery"
+  | "autoResumeOnLimit"
   | "snoozedUntil"
 > & {
   /** Set when the latest run is a continuation the provider refused with no later reset. */
@@ -2565,6 +2566,9 @@ export function threadShellFromProjection(
     titleRegeneration: projection.thread.titleRegeneration ?? null,
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
     limitRecovery: projection.thread.limitRecovery ?? null,
+    ...(projection.thread.autoResumeOnLimit === undefined
+      ? {}
+      : { autoResumeOnLimit: projection.thread.autoResumeOnLimit }),
     deletedAt: projection.thread.deletedAt,
   };
 }
@@ -2850,6 +2854,9 @@ function shellFromState(input: {
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
     limitRecovery: input.state.thread.limitRecovery ?? null,
+    ...(input.state.thread.autoResumeOnLimit === undefined
+      ? {}
+      : { autoResumeOnLimit: input.state.thread.autoResumeOnLimit }),
     deletedAt: input.state.thread.deletedAt,
   };
 }
@@ -6968,7 +6975,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND julianday(r.completed_at) > julianday(${DateTime.formatIso(options.now)}, '-7 days')))`
                 : sql`(${laterReset} OR (${refusedContinuation} AND c3.run_id IS NULL))
             AND t.archived_at IS NULL
-            AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+            AND (
+              json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+              OR json_extract(t.payload_json, '$.autoResumeOnLimit') = 1
+            )
             AND (
               (
                 json_extract(t.payload_json, '$.limitRecovery.runId') IS r.run_id
@@ -6998,6 +7008,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
                 AND (
                   ${booleanInt(options.autoResume)}
+                  OR json_extract(t.payload_json, '$.autoResumeOnLimit') = 1
                   OR (${booleanInt(options.snooze)} AND julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)}))
                   -- A per-thread resume of the run a refused continuation retries carries over.
                   OR (
@@ -7064,6 +7075,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             settledOverride: thread.settledOverride,
             pendingRuntimeRequest: null,
             limitRecovery: thread.limitRecovery ?? null,
+            ...(thread.autoResumeOnLimit === undefined
+              ? {}
+              : { autoResumeOnLimit: thread.autoResumeOnLimit }),
             snoozedUntil: thread.snoozedUntil ?? null,
           });
         }

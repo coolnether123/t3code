@@ -60,6 +60,10 @@ export type T3McpToolSummaryAction =
   | "widget-set"
   | "widget-list"
   | "widget-delete"
+  | "today-read"
+  | "today-act"
+  | "today-body-read"
+  | "today-body-log"
   | "mcp-server-list"
   | "mcp-server-update"
   | "mcp-server-remove"
@@ -458,6 +462,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Delete", "Deleting", "Deleted", "a Home Screen widget"],
     "widget-delete",
   ),
+  t3_today_read: tool(["Read", "Reading", "Read", "Today items"], "today-read"),
+  t3_today_act: tool(["Update", "Updating", "Updated", "Today items"], "today-act"),
+  t3_today_body_read: tool(["Read", "Reading", "Read", "Body log"], "today-body-read"),
+  t3_today_body_log: tool(["Log", "Logging", "Logged", "a Body check-in"], "today-body-log"),
   t3_mcp_servers_read: tool(["List", "Listing", "Listed", "MCP servers"], "mcp-server-list"),
   t3_mcp_server_update: tool(
     ["Set up", "Setting up", "Set up", "an MCP server"],

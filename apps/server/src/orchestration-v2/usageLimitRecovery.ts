@@ -10,13 +10,15 @@ export function limitRecoveryCommand(
   nowMs: number,
   snooze = false,
 ): OrchestrationV2Command | null {
+  const stickyAutoResume = thread.autoResumeOnLimit === true;
+  const effectiveAutoResume = autoResume || stickyAutoResume;
   if (
     thread.status !== "failed" ||
     thread.lastErrorClass !== "usage_limit" ||
     !thread.latestRunId ||
     !thread.usageLimitResetAt ||
     thread.archivedAt !== null ||
-    thread.settledOverride === "settled" ||
+    (thread.settledOverride === "settled" && !stickyAutoResume) ||
     thread.pendingRuntimeRequest !== null
   )
     return null;
@@ -36,7 +38,7 @@ export function limitRecoveryCommand(
     if (nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
     // A per-thread resume of the run a refused continuation retries still applies.
     const resumes =
-      autoResume ||
+      effectiveAutoResume ||
       (recovery?.autoResume === true && recovery.runId === thread.refusedContinuationOfRunId);
     if (!resumes && (!snooze || resetMs <= nowMs)) return null;
     return {

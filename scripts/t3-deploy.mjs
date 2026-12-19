@@ -348,10 +348,8 @@ export function productionAdapter(config, io = {}) {
           const instances = providers.filter(
             (provider) => provider.driver === driver && provider.enabled,
           );
-          if (
-            instances.length > 0 &&
-            instances.every((provider) => provider.auth.status === "unauthenticated")
-          ) {
+          if (instances.length === 0) continue;
+          if (instances.every((provider) => provider.auth.status === "unauthenticated")) {
             return { providerModels, signInDriver: driver };
           }
           providerModels[driver] = instances.reduce(
@@ -359,7 +357,9 @@ export function productionAdapter(config, io = {}) {
             0,
           );
         }
-        const missing = Object.keys(providerModels).filter((driver) => !providerModels[driver]);
+        const checked = Object.keys(providerModels);
+        if (checked.length === 0) throw new Error("No enabled providers were available");
+        const missing = checked.filter((driver) => !providerModels[driver]);
         if (missing.length > 0) throw new Error(`${missing.join(", ")} did not list models`);
         return { providerModels };
       }, 120);
@@ -446,14 +446,29 @@ async function main() {
   const pushNow = options.includes("--push-now") || pushThroughRequested();
   const waitIdle = options.includes("--wait-idle");
   const config = readJson(configFile);
-  config.modelSelection = {
-    ...config.modelSelection,
-    model: operation === "nightly" ? "gpt-6.2-sol" : (proofModel ?? "gpt-6.2-sol"),
-    options: [{ id: "effort", value: "low" }],
-  };
+  const selectedProofModel =
+    operation === "nightly" ? "gemini-helium" : (proofModel ?? "gemini-helium");
+  config.modelSelection =
+    selectedProofModel === "gemini-helium"
+      ? {
+          instanceId: "antigravity",
+          model: "gemini-helium",
+          options: [{ id: "thought_level", value: "low" }],
+        }
+      : {
+          ...config.modelSelection,
+          instanceId: "codex",
+          model: selectedProofModel,
+          options: [{ id: "effort", value: "low" }],
+        };
   const nightly = operation === "nightly";
-  if ((!nightly && config.modelSelection.model !== "gpt-6.2-sol") || config.healthUrls.length !== 3)
-    throw new Error("Require all three health surfaces and Sol proof for manual deployment");
+  if (
+    (!nightly && !["gemini-helium", "gpt-6.2-sol"].includes(config.modelSelection.model)) ||
+    config.healthUrls.length !== 3
+  )
+    throw new Error(
+      "Require all three health surfaces and a supported proof model for manual deployment",
+    );
   if (
     config.fixtureLaunch ||
     !["3774", "6803", "9445"].every((port) =>

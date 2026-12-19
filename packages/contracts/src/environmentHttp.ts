@@ -1,4 +1,5 @@
 import {
+  SpeechSynthesisCancelRequest,
   SpeechSynthesisProvider,
   SpeechSynthesisRequest,
   SpeechSynthesisCatalog,
@@ -1099,6 +1100,14 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
       headers: OptionalBearerHeaders,
       payload: SpeechSynthesisTimingsRequest,
       success: SpeechSynthesisTimings,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("cancelSynthesis", "/api/voice/synthesis/cancel", {
+      headers: OptionalBearerHeaders,
+      payload: SpeechSynthesisCancelRequest,
+      success: HttpApiSchema.NoContent,
       error: EnvironmentScopedOperationErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )

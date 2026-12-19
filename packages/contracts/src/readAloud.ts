@@ -6,26 +6,31 @@ import { CloudSpeechProvider } from "./speech.ts";
 /** Hosted read-aloud APIs. OpenAI is left out: its speech models shut down on 6 January 2027. */
 export const CloudSpeechSynthesisProvider = Schema.Literals(["xai", "openrouter", "elevenlabs"]);
 export type CloudSpeechSynthesisProvider = typeof CloudSpeechSynthesisProvider.Type;
-/** `local` runs a downloaded model on the selected environment; the rest are hosted APIs. */
+/** `local` runs a downloaded model on the selected environment; `otis` uses the local Otis speech service; the rest are hosted APIs. */
 export const SpeechSynthesisProvider = Schema.Union([
   CloudSpeechSynthesisProvider,
-  Schema.Literal("local"),
+  Schema.Literals(["local", "otis"]),
 ]);
 export type SpeechSynthesisProvider = typeof SpeechSynthesisProvider.Type;
 export const READ_ALOUD_LABELS = {
   off: "Off",
   system: "System voices",
   local: "Local model",
+  otis: "Otis",
   xai: "Grok TTS",
   openrouter: "OpenRouter",
   elevenlabs: "ElevenLabs",
 } as const;
+
+export const ReadAloudReadyBehavior = Schema.Literals(["play", "notify"]);
+export type ReadAloudReadyBehavior = typeof ReadAloudReadyBehavior.Type;
 
 export const ReadAloudSettings = Schema.Struct({
   provider: Schema.Literals([
     "off",
     "system",
     "local",
+    "otis",
     "openai",
     "chatgpt",
     "xai",
@@ -33,7 +38,7 @@ export const ReadAloudSettings = Schema.Struct({
     "elevenlabs",
   ]).pipe(
     Schema.decodeTo(
-      Schema.Literals(["off", "system", "local", "xai", "openrouter", "elevenlabs"]),
+      Schema.Literals(["off", "system", "local", "otis", "xai", "openrouter", "elevenlabs"]),
       SchemaTransformation.transform({
         decode: (value) => (value === "chatgpt" || value === "openai" ? ("off" as const) : value),
         encode: (value) => value,
@@ -47,6 +52,9 @@ export const ReadAloudSettings = Schema.Struct({
   language: Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(16)),
   skipCodeBlocks: Schema.Boolean,
   backgroundPlayback: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  readyBehavior: ReadAloudReadyBehavior.pipe(
+    Schema.withDecodingDefault(Effect.succeed("play" as const)),
+  ),
 });
 export type ReadAloudSettings = typeof ReadAloudSettings.Type;
 /** The speeds clients offer, within the settings' range. */
@@ -60,6 +68,7 @@ export const DEFAULT_READ_ALOUD_SETTINGS: ReadAloudSettings = {
   language: "auto",
   skipCodeBlocks: true,
   backgroundPlayback: true,
+  readyBehavior: "play",
 };
 export const ReadAloudPreference = ReadAloudSettings.pipe(
   Schema.withDecodingDefault(Effect.succeed(DEFAULT_READ_ALOUD_SETTINGS)),
@@ -79,10 +88,14 @@ export const SpeechSynthesisRequest = Schema.Struct({
    * voice picking up mid-sentence reads in context; its audio and timings are dropped.
    */
   from: Schema.optionalKey(NonNegativeInt),
+  /** Pre-render and retain audio longer so clients in Notify-when-ready mode can play later. */
+  hold: Schema.optionalKey(Schema.Boolean),
 });
 export type SpeechSynthesisRequest = typeof SpeechSynthesisRequest.Type;
 /** Single-purpose credential for `SPEECH_SYNTHESIS_AUDIO_PATH`, so media elements need no headers. */
 export const SpeechSynthesisStream = Schema.Struct({ token: Schema.String });
+export const SpeechSynthesisCancelRequest = Schema.Struct({ token: Schema.String });
+export type SpeechSynthesisCancelRequest = typeof SpeechSynthesisCancelRequest.Type;
 /**
  * Where a provider's word timings come from: `provider` timestamps from its API, `boundary`
  * events from a platform voice, or an `estimated` spread of the text over the audio.
@@ -121,6 +134,11 @@ export const SpeechSynthesisTimings = Schema.Struct({
   levels: Schema.optionalKey(Schema.Array(SpeechSynthesisLevel)),
   done: Schema.Boolean,
   durationSeconds: Schema.optionalKey(Schema.Finite),
+  bufferedSeconds: Schema.optionalKey(Schema.Finite),
+  audioDone: Schema.optionalKey(Schema.Boolean),
+  failed: Schema.optionalKey(Schema.Boolean),
+  totalChunks: Schema.optionalKey(NonNegativeInt),
+  completedChunks: Schema.optionalKey(NonNegativeInt),
 });
 export type SpeechSynthesisTimings = typeof SpeechSynthesisTimings.Type;
 /** A reply's formulas as TeX, each set as a block (`display`) or inline, to be read as words. */

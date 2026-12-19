@@ -11,7 +11,11 @@ import {
   deriveWorkflowGroups,
   projectedSubagentsToRuntime,
 } from "@t3tools/client-runtime/state/subagentRuntime";
-import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
+import {
+  formatSubagentDisplayTitle,
+  resolveSubagentMetadata,
+  subagentDetailPreview,
+} from "@t3tools/client-runtime/state/subagent-display";
 import { deriveProviderSubagentStatus } from "@t3tools/client-runtime/state/thread-execution";
 import {
   deriveThreadRelationshipGraph,
@@ -91,6 +95,12 @@ import { orchestrationEnvironment, threadTitlesRead } from "../../state/orchestr
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
 import { AgentElapsed } from "./AgentElapsed";
+import { RelativeTime } from "../RelativeTime";
+import {
+  extractModelEffortLabel,
+  formatCompactPreview,
+  latestThreadMessagePreview,
+} from "./subagentRowHelpers";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
 import { reconcileProjectedSubagent } from "./threadSubagentsPanel.logic";
@@ -122,7 +132,7 @@ import {
   THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
 } from "./threadDetailsPanelStyles";
 
-const THREAD_LINEAGE_INITIAL_COUNT = 6;
+const THREAD_LINEAGE_INITIAL_COUNT = 10;
 const THREAD_LINEAGE_PAGE_COUNT = 12;
 
 function resolveThreadLineageWindow<Row>(
@@ -153,7 +163,7 @@ function ThreadLineageRowList(props: {
         ref={listRef}
         tabIndex={-1}
         aria-label={gt`Related threads`}
-        className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 has-data-workflow-expanded:max-h-[min(28rem,55dvh)]"
+        className="m-0 max-h-[22rem] list-none overflow-y-auto p-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 has-data-workflow-expanded:max-h-[min(32rem,60dvh)]"
       >
         {props.children}
       </ul>
@@ -178,16 +188,28 @@ type RemoteSubagent = OrchestrationV2Subagent & {
 };
 
 /** A task delegated to a linked environment has no thread here, so it gets its own row kind. */
-type LineageRow = ThreadRelationshipWalkRow | { readonly remote: RemoteSubagent };
+type LineageRow =
+  | ThreadRelationshipWalkRow
+  | { readonly remote: RemoteSubagent }
+  | {
+      readonly shell: OrchestrationV2ThreadShell;
+      readonly role: "ancestor" | "sibling";
+      readonly depth?: number | undefined;
+    };
 
 const lineageRowStatus = (row: LineageRow) =>
-  "remote" in row ? row.remote.status : row.edge.status;
+  "remote" in row
+    ? row.remote.status
+    : "shell" in row
+      ? (row.shell.activityRunStatus ?? row.shell.status)
+      : row.edge.status;
 
 const isFinishedAgentStatus = (status: string | null | undefined) =>
   ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(status ?? "");
 
 function ThreadLineageGroup<Row extends LineageRow>(props: {
   readonly label: string | null;
+  readonly icon?: ReactNode;
   readonly rows: ReadonlyArray<Row>;
   readonly expanded: boolean;
   readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
@@ -213,7 +235,7 @@ function ThreadLineageGroup<Row extends LineageRow>(props: {
             else setUncontrolledExpanded(next);
           }}
         >
-          <BotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+          {props.icon ?? <BotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />}
           <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
             {props.label}
           </span>
@@ -364,14 +386,18 @@ function RemoteSubagentRow(props: {
   });
   const opener = useLinkedThreadOpener(props.parentRef, remoteChild, title);
   const trigger = useSideThreadTrigger();
+  const preview = formatCompactPreview(subagentDetailPreview(props.agent));
+  const modelMeta = props.agent.model?.trim() || null;
+  const effortMeta = extractModelEffortLabel(props.agent.modelSelection);
+  const hasSecondLine = Boolean(modelMeta || effortMeta || preview);
   return (
-    <li className="group relative flex h-8 items-center rounded-lg">
+    <li className="group relative flex min-h-8 items-center rounded-lg">
       <Tooltip>
         <TooltipTrigger
           delay={200}
           render={
             <ThreadDetailsControl
-              size="sm"
+              size={hasSecondLine ? "sm-multiline" : "sm"}
               variant="ghost"
               part="row"
               {...(opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : {})}
@@ -387,29 +413,49 @@ function RemoteSubagentRow(props: {
             status={status}
           />
           <span className="min-w-0 flex-1">
-            <span
-              className="block truncate text-left text-sm font-medium leading-4 text-foreground/85"
-              dir={textDirection(title)}
-            >
-              {title}
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span
+                className="min-w-0 flex-1 truncate text-left text-sm font-medium leading-4 text-foreground/85"
+                dir={textDirection(title)}
+              >
+                {title}
+              </span>
+              <span
+                className={`flex max-w-1/2 shrink-0 gap-1 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"}`}
+              >
+                <span className="truncate">
+                  <T>
+                    on <Var>{remoteChild.label}</Var>
+                  </T>
+                </span>
+                <span className="shrink-0 tabular-nums">
+                  ·{" "}
+                  {showElapsed ? (
+                    <AgentElapsed agent={timing} compact />
+                  ) : (
+                    threadRelationshipStatusLabel(status, m)
+                  )}
+                </span>
+              </span>
             </span>
-          </span>
-          <span
-            className={`flex max-w-1/2 shrink-0 gap-1 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"}`}
-          >
-            <span className="truncate">
-              <T>
-                on <Var>{remoteChild.label}</Var>
-              </T>
-            </span>
-            <span className="shrink-0 tabular-nums">
-              ·{" "}
-              {showElapsed ? (
-                <AgentElapsed agent={timing} compact />
-              ) : (
-                threadRelationshipStatusLabel(status, m)
-              )}
-            </span>
+            {hasSecondLine ? (
+              <span className="mt-0.5 flex min-w-0 items-center gap-1 truncate text-2xs leading-3.5 text-muted-foreground">
+                {modelMeta ? <span className="shrink-0">{modelMeta}</span> : null}
+                {effortMeta ? (
+                  <span className="shrink-0">{modelMeta ? `· ${effortMeta}` : effortMeta}</span>
+                ) : null}
+                {preview ? (
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 truncate",
+                      failed ? "text-destructive/90" : "text-muted-foreground/85",
+                    )}
+                  >
+                    {modelMeta || effortMeta ? `· ${preview}` : preview}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
           </span>
         </TooltipTrigger>
         <TooltipPopup side="left">
@@ -770,18 +816,99 @@ export function ThreadRelationshipsPanel(props: {
     [...remoteByChild.values()].map((remote) => ({ remote })),
     ({ remote }) => (isFinishedAgentStatus(remote.status) ? "remotePrevious" : "remoteActive"),
   );
+  // Derive higher ancestry (grandparent / root) and siblings from shells (zero new RPCs).
+  const shellById = new Map<ThreadId, OrchestrationV2ThreadShell>(
+    shells.map((thread) => [thread.id, thread]),
+  );
+  const relatedIds = new Set<ThreadId>([
+    props.threadId,
+    ...visibleRelationships.map((row) => row.threadId),
+  ]);
+  const upperAncestors: Array<{
+    readonly shell: OrchestrationV2ThreadShell;
+    readonly role: "ancestor";
+    readonly depth: number;
+  }> = [];
+  if (parentThreadId) {
+    const visited = new Set<ThreadId>([props.threadId, parentThreadId]);
+    let cursor = shellById.get(parentThreadId);
+    const chain: OrchestrationV2ThreadShell[] = [];
+    for (let hop = 0; hop < 6 && cursor; hop++) {
+      const nextId =
+        cursor.forkedFrom?.type === "run"
+          ? cursor.forkedFrom.threadId
+          : cursor.lineage.parentThreadId;
+      if (!nextId || visited.has(nextId)) break;
+      visited.add(nextId);
+      const nextShell = shellById.get(nextId);
+      if (!nextShell || isHiddenRelation(nextShell.id)) break;
+      chain.push(nextShell);
+      cursor = nextShell;
+    }
+    // Root-first order: root -> ... -> grandparent (followed by immediate parent in `related`).
+    chain.reverse().forEach((shell, index) => {
+      relatedIds.add(shell.id);
+      upperAncestors.push({ shell, role: "ancestor", depth: index });
+    });
+  }
+
+  const siblingRows: Array<{
+    readonly shell: OrchestrationV2ThreadShell;
+    readonly role: "sibling";
+  }> = [];
+  if (parentThreadId) {
+    for (const thread of shells) {
+      if (relatedIds.has(thread.id) || isHiddenRelation(thread.id)) continue;
+      if (thread.lineage.sideChat === true || thread.deletedAt !== null) continue;
+      const threadParentId =
+        thread.forkedFrom?.type === "run"
+          ? thread.forkedFrom.threadId
+          : thread.lineage.parentThreadId;
+      if (threadParentId === parentThreadId) {
+        relatedIds.add(thread.id);
+        siblingRows.push({ shell: thread, role: "sibling" });
+      }
+    }
+  }
+
+  const ancestryRows: ReadonlyArray<LineageRow> = [...upperAncestors, ...related];
+  const activeRows: ReadonlyArray<LineageRow> = [...active, ...remoteActive];
+  const previousRows: ReadonlyArray<LineageRow> = [...previous, ...remotePrevious];
+
   const groups: ReadonlyArray<{
     id: string;
     label: string | null;
+    icon?: ReactNode;
     rows: ReadonlyArray<LineageRow>;
     expanded: boolean;
   }> = [
-    { id: "related", label: null, rows: related, expanded: true },
-    { id: "active", label: null, rows: [...active, ...remoteActive], expanded: true },
+    {
+      id: "ancestry",
+      label: upperAncestors.length > 0 ? gt`Ancestry` : null,
+      icon: <CornerLeftUpIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />,
+      rows: ancestryRows,
+      expanded: true,
+    },
+    {
+      id: "active",
+      label:
+        activeRows.length > 0 && (ancestryRows.length > 0 || siblingRows.length > 0)
+          ? gt`Active children`
+          : null,
+      rows: activeRows,
+      expanded: true,
+    },
+    {
+      id: "siblings",
+      label: gt`Siblings`,
+      icon: <GitForkIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />,
+      rows: siblingRows,
+      expanded: siblingRows.length <= 3,
+    },
     {
       id: "previous",
       label: gt`Previous agents`,
-      rows: [...previous, ...remotePrevious],
+      rows: previousRows,
       expanded: previousExpanded,
     },
   ];
@@ -794,6 +921,14 @@ export function ThreadRelationshipsPanel(props: {
     ).length ?? 0) +
     active.filter(({ edge }) => edge.status === "running").length +
     remoteActive.filter(({ remote }) => remote.status === "running").length;
+  const failedAgentCount = [...activeRows, ...previousRows].filter((row) => {
+    const status = lineageRowStatus(row);
+    return status === "failed" || status === "error";
+  }).length;
+  const completedAgentCount = previousRows.filter((row) => {
+    const status = lineageRowStatus(row);
+    return status === "completed" || status === "idle";
+  }).length;
 
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = currentThread?.delegatedFrom;
@@ -801,12 +936,11 @@ export function ThreadRelationshipsPanel(props: {
 
   const lineageVisible =
     props.showLineage &&
-    (related.length > 0 ||
-      active.length > 0 ||
-      previous.length > 0 ||
+    (ancestryRows.length > 0 ||
+      activeRows.length > 0 ||
+      siblingRows.length > 0 ||
+      previousRows.length > 0 ||
       runningCount > 0 ||
-      remoteActive.length > 0 ||
-      remotePrevious.length > 0 ||
       hasProjectionSubagents ||
       delegatedFrom !== undefined ||
       // Disconnect lives in this heading, so a thread with only side chats still shows it.
@@ -1025,6 +1159,30 @@ export function ThreadRelationshipsPanel(props: {
     ) : (
       <LineageTooltipContent title={threadTitle} hint={hint} />
     );
+    const metadata = resolveSubagentMetadata(
+      {
+        model: agent?.model ?? null,
+        modelSelection: childSelection ?? agent?.modelSelection ?? childThread?.modelSelection,
+        provider,
+        parentThread: currentThread,
+        childThread,
+        parentProject: currentProject,
+        childProject: project,
+      },
+      m,
+    );
+    const modelLabel = metadata.modelSlug !== null ? metadata.modelLabel : null;
+    const effortLabel = extractModelEffortLabel(
+      childSelection ?? agent?.modelSelection ?? childThread?.modelSelection,
+    );
+    const preview = formatCompactPreview(
+      (agent ? subagentDetailPreview(agent) : null) ?? latestThreadMessagePreview(childThread),
+    );
+    const finishedUpdatedAt =
+      isFinishedAgentStatus(rowStatus) && childThread?.updatedAt
+        ? DateTime.formatIso(childThread.updatedAt)
+        : null;
+    const hasRichMeta = Boolean(modelLabel || effortLabel || preview || finishedUpdatedAt);
     const relationshipContent = (
       <>
         <ThreadRelationshipIcon
@@ -1035,36 +1193,61 @@ export function ThreadRelationshipsPanel(props: {
           status={rowStatus}
         />
         <span className="min-w-0 flex-1">
-          <span
-            className="block truncate text-left text-sm font-medium leading-4 text-foreground/85"
-            dir={textDirection(threadTitle)}
-          >
-            {threadTitle}
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span
+              className="min-w-0 flex-1 truncate text-left text-sm font-medium leading-4 text-foreground/85"
+              dir={textDirection(threadTitle)}
+            >
+              {threadTitle}
+            </span>
+            {agent ? null : (
+              <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+            )}
+            {agent &&
+            !failed &&
+            !parked &&
+            (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
+              <span
+                className={`shrink-0 text-2xs font-normal tabular-nums text-muted-foreground ${canStopWorkflow ? "min-w-6 text-end" : ""} ${trailingVisibilityClass}`}
+              >
+                <AgentElapsed agent={agent} compact />
+              </span>
+            ) : !isMergeTarget ? (
+              <span
+                className={
+                  workflowGroup
+                    ? "sr-only"
+                    : `shrink-0 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"} ${trailingVisibilityClass}`
+                }
+              >
+                {threadRelationshipStatusLabel(parked ? "waiting" : rowStatus, m)}
+              </span>
+            ) : null}
           </span>
+          {hasRichMeta && !isMergeTarget ? (
+            <span className="mt-0.5 flex min-w-0 items-center gap-1 text-2xs leading-3.5 text-muted-foreground">
+              {modelLabel ? <span className="shrink-0">{modelLabel}</span> : null}
+              {effortLabel ? (
+                <span className="shrink-0">{modelLabel ? `· ${effortLabel}` : effortLabel}</span>
+              ) : null}
+              {preview ? (
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 truncate",
+                    failed ? "text-destructive/90" : "text-muted-foreground/85",
+                  )}
+                >
+                  {modelLabel || effortLabel ? `· ${preview}` : preview}
+                </span>
+              ) : null}
+              {finishedUpdatedAt ? (
+                <span className={cn("ml-auto shrink-0 tabular-nums", trailingVisibilityClass)}>
+                  <RelativeTime timestamp={finishedUpdatedAt} />
+                </span>
+              ) : null}
+            </span>
+          ) : null}
         </span>
-        {agent ? null : (
-          <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-        )}
-        {agent &&
-        !failed &&
-        !parked &&
-        (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
-          <span
-            className={`shrink-0 text-2xs font-normal tabular-nums text-muted-foreground ${canStopWorkflow ? "min-w-6 text-end" : ""} ${trailingVisibilityClass}`}
-          >
-            <AgentElapsed agent={agent} compact />
-          </span>
-        ) : !isMergeTarget ? (
-          <span
-            className={
-              workflowGroup
-                ? "sr-only"
-                : `shrink-0 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"} ${trailingVisibilityClass}`
-            }
-          >
-            {threadRelationshipStatusLabel(parked ? "waiting" : rowStatus, m)}
-          </span>
-        ) : null}
       </>
     );
     const relationshipLink = (
@@ -1073,7 +1256,7 @@ export function ThreadRelationshipsPanel(props: {
           delay={200}
           render={
             <ThreadDetailsControl
-              size="sm"
+              size={hasRichMeta && !isMergeTarget ? "sm-multiline" : "sm"}
               variant="ghost"
               part={workflowGroup ? "primary" : "row"}
               {...openProps}
@@ -1106,7 +1289,7 @@ export function ThreadRelationshipsPanel(props: {
       );
     }
     return (
-      <li key={threadId} className="group relative flex h-8 items-center rounded-lg">
+      <li key={threadId} className="group relative flex min-h-8 items-center rounded-lg">
         {isMergeTarget ? (
           <div className={THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS}>
             <Tooltip>
@@ -1197,9 +1380,128 @@ export function ThreadRelationshipsPanel(props: {
     );
   };
 
+  const renderShellLineageRow = (entry: {
+    readonly shell: OrchestrationV2ThreadShell;
+    readonly role: "ancestor" | "sibling";
+    readonly depth?: number | undefined;
+  }) => {
+    const { shell, role } = entry;
+    const isSubagentShell = shell.lineage.relationshipToParent === "subagent";
+    const rowTitle = relationshipThreadTitle({
+      title: shell.title || shell.id,
+      isSubagent: isSubagentShell,
+    });
+    const status = shell.activityRunStatus ?? shell.status;
+    const failed = status === "failed";
+    const provider = providers?.find((p) => p.instanceId === shell.providerInstanceId);
+    const metadata = resolveSubagentMetadata(
+      {
+        model: null,
+        modelSelection: shell.modelSelection,
+        provider,
+        parentThread: currentThread,
+        childThread: shell,
+        parentProject: currentProject,
+        childProject: projects.find((p) => p.id === shell.projectId),
+      },
+      m,
+    );
+    const modelLabel = metadata.modelSlug !== null ? metadata.modelLabel : null;
+    const effortLabel = extractModelEffortLabel(shell.modelSelection);
+    const preview = latestThreadMessagePreview(shell);
+    const updatedAt = shell.updatedAt ? DateTime.formatIso(shell.updatedAt) : null;
+    const hasSecondLine = Boolean(modelLabel || effortLabel || preview || updatedAt);
+    const isRoot =
+      role === "ancestor" &&
+      (shell.lineage.parentThreadId === null || shell.id === currentThread?.lineage.rootThreadId);
+    const hint =
+      role === "ancestor"
+        ? isRoot
+          ? gt`Open root thread`
+          : gt`Open ancestor thread`
+        : gt`Open sibling thread`;
+
+    return (
+      <li
+        key={`${role}:${shell.id}`}
+        className="group relative flex min-h-8 items-center rounded-lg"
+      >
+        <Tooltip>
+          <TooltipTrigger
+            delay={200}
+            render={
+              <ThreadDetailsControl
+                size={hasSecondLine ? "sm-multiline" : "sm"}
+                variant="ghost"
+                part="row"
+                onClick={() => openThread(shell.id)}
+              />
+            }
+          >
+            <ThreadRelationshipIcon
+              driver={isSubagentShell ? provider?.driver : undefined}
+              provider={provider}
+              providerEntries={providerEntries}
+              fallbackIcon={role === "ancestor" ? CornerLeftUpIcon : GitForkIcon}
+              status={status}
+            />
+            <span className="min-w-0 flex-1">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className="min-w-0 flex-1 truncate text-left text-sm font-medium leading-4 text-foreground/85"
+                  dir={textDirection(rowTitle)}
+                >
+                  {rowTitle}
+                </span>
+                <span
+                  className={cn(
+                    "shrink-0 text-2xs",
+                    failed ? "text-destructive" : "text-muted-foreground",
+                  )}
+                >
+                  {isRoot ? gt`Root` : threadRelationshipStatusLabel(status, m)}
+                </span>
+              </span>
+              {hasSecondLine ? (
+                <span className="mt-0.5 flex min-w-0 items-center gap-1 text-2xs leading-3.5 text-muted-foreground">
+                  {modelLabel ? <span className="shrink-0">{modelLabel}</span> : null}
+                  {effortLabel ? (
+                    <span className="shrink-0">
+                      {modelLabel ? `· ${effortLabel}` : effortLabel}
+                    </span>
+                  ) : null}
+                  {preview ? (
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 truncate",
+                        failed ? "text-destructive/90" : "text-muted-foreground/85",
+                      )}
+                    >
+                      {modelLabel || effortLabel ? `· ${preview}` : preview}
+                    </span>
+                  ) : null}
+                  {updatedAt ? (
+                    <span className="ml-auto shrink-0 tabular-nums">
+                      <RelativeTime timestamp={updatedAt} />
+                    </span>
+                  ) : null}
+                </span>
+              ) : null}
+            </span>
+          </TooltipTrigger>
+          <TooltipPopup side="left">
+            <LineageTooltipContent title={rowTitle} hint={hint} />
+          </TooltipPopup>
+        </Tooltip>
+      </li>
+    );
+  };
+
   // Previous rows include archived children, which the Subagents panel leaves out.
   const hasSubagents =
     subagentsOpen || active.length > 0 || remoteActive.length > 0 || threadHasSubagents;
+  const showSummaryStrip =
+    runningCount > 0 || failedAgentCount > 0 || completedAgentCount > 0 || siblingRows.length > 0;
   const panelLabel = subagentsOpen ? gt`Close right panel` : gt`Open subagents in panel`;
 
   return (
@@ -1217,9 +1519,8 @@ export function ThreadRelationshipsPanel(props: {
             hasSubagents ||
             runningCount > 0 ||
             canDetach ||
-            related.length > 0 ||
-            active.length > 0 ||
-            remoteActive.length > 0 ||
+            ancestryRows.length > 0 ||
+            siblingRows.length > 0 ||
             delegatedFrom !== undefined
           }
           data-thread-relationships-panel
@@ -1272,6 +1573,34 @@ export function ThreadRelationshipsPanel(props: {
             ) : null
           }
         >
+          {showSummaryStrip ? (
+            <div
+              data-lineage-summary
+              className="mb-1 flex flex-wrap items-center gap-1.5 px-2 text-2xs tabular-nums text-muted-foreground"
+            >
+              {runningCount > 0 ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-info/12 px-2 py-0.5 font-medium text-info">
+                  <span aria-hidden className="size-1.5 rounded-full bg-info" />
+                  {gt`${{ count: runningCount }} active`}
+                </span>
+              ) : null}
+              {failedAgentCount > 0 ? (
+                <span className="inline-flex items-center rounded-full bg-destructive/12 px-2 py-0.5 font-medium text-destructive">
+                  {gt`${{ count: failedAgentCount }} failed`}
+                </span>
+              ) : null}
+              {completedAgentCount > 0 ? (
+                <span className="inline-flex items-center rounded-full bg-foreground/[0.06] px-2 py-0.5">
+                  {gt`${{ count: completedAgentCount }} done`}
+                </span>
+              ) : null}
+              {siblingRows.length > 0 ? (
+                <span className="inline-flex items-center rounded-full bg-foreground/[0.06] px-2 py-0.5">
+                  {gt`${{ count: siblingRows.length }} siblings`}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           {delegatedFrom === undefined ? null : (
             <ThreadLineageRowList hiddenCount={0} onShowMore={() => {}}>
               <DelegatedFromRow
@@ -1304,6 +1633,8 @@ export function ThreadRelationshipsPanel(props: {
                         ?.find((entry) => entry.instanceId === row.remote.providerInstanceId)}
                       anyInstanceBadge={hasInstanceBadge(providerEntries)}
                     />
+                  ) : "shell" in row ? (
+                    renderShellLineageRow(row)
                   ) : (
                     renderRelationshipRow(row)
                   ),

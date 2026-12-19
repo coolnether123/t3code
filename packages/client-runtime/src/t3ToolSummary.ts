@@ -1666,6 +1666,98 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "today-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Read Today items ${{ count }} time`,
+                other: part`Read Today items ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to read Today items ${{ count }} time`,
+                other: part`Tried to read Today items ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "today-act": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Updated Today items ${{ count }} time`,
+                other: part`Updated Today items ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to update Today items ${{ count }} time`,
+                other: part`Tried to update Today items ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "today-body-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Read Body log ${{ count }} time`,
+                other: part`Read Body log ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to read Body log ${{ count }} time`,
+                other: part`Tried to read Body log ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "today-body-log": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Logged a Body check-in ${{ count }} time`,
+                other: part`Logged Body check-ins ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to log a Body check-in ${{ count }} time`,
+                other: part`Tried to log Body check-ins ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "theme-set": {
       const count = selected.length;
       label = done

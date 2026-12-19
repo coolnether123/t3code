@@ -34,7 +34,6 @@ describe("thread details items", () => {
     expect(visibility.servers).toBe(true);
     expect(visibility.gitActions).toBe(false);
     expect(visibility.branch).toBe(true);
-    expect(visibility.changes).toBe(true);
     expect(visibility.repositories).toBe(row.repositories);
   });
 
@@ -65,9 +64,6 @@ describe("thread details items", () => {
       "context",
       "machineLoad",
       "environment",
-      "workspace",
-      "openIn",
-      "scripts",
       "branch",
       "git",
       "repositories",
@@ -87,8 +83,8 @@ describe("thread details items", () => {
         "tasks",
       ),
     ).toEqual([]);
-    expect(moveThreadDetailsBlock(order, "environment", "workspace").slice(0, 2)).toEqual([
-      "workspace",
+    expect(moveThreadDetailsBlock(order, "environment", "branch").slice(0, 2)).toEqual([
+      "branch",
       "environment",
     ]);
   });

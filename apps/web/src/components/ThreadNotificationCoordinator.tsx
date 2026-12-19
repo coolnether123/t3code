@@ -192,7 +192,20 @@ export function startThreadNotifications(
       return;
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const active = activeThread();
-    const title =
+    const pendingRequest = thread.source.pendingRuntimeRequest;
+    const waitingQuestion = thread.source.waitingQuestion ?? null;
+    const isWaitingQuestion =
+      pendingRequest === null &&
+      waitingQuestion !== null &&
+      waitingQuestion.text.trim().length > 0 &&
+      (kind === "completion" || status === "input");
+    const realText =
+      pendingRequest?.text?.trim() ||
+      (isWaitingQuestion ? waitingQuestion?.text.trim() : "") ||
+      (status === "failed" || status === "limited"
+        ? thread.runtime?.lastError?.trim() || thread.source.lastError?.trim() || ""
+        : "");
+    const baseTitle =
       kind === "completion"
         ? m(msg("Thread completed"))
         : status === "approval"
@@ -204,6 +217,18 @@ export function startThreadNotifications(
               : status === "request"
                 ? m(msg("Guest request"))
                 : m(msg("Input needed"));
+    const body = realText.length > 0 ? realText : thread.title;
+    const title = body !== thread.title ? `${baseTitle} · ${thread.title}` : baseTitle;
+    const category =
+      status === "approval"
+        ? "approval"
+        : status === "input" || status === "action" || isWaitingQuestion
+          ? "input"
+          : status === "request"
+            ? "guest"
+            : status === "failed" || status === "limited"
+              ? "failure"
+              : "completion";
     if (hasNotificationSound(mode)) {
       void playNotificationSound(kind, () =>
         hasNotificationSound(getClientSettings().notificationMode),
@@ -226,7 +251,7 @@ export function startThreadNotifications(
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description: thread.title,
+        description: body,
         data: {
           hideCopyButton: true,
           leadingIcon:
@@ -268,7 +293,18 @@ export function startThreadNotifications(
     const tag = threadNotificationTag(environmentId, thread.id);
     try {
       const notification = new Notification(title, {
-        body: thread.title,
+        body,
+        data: {
+          category,
+          environmentId,
+          threadId: thread.id,
+          threadTitle: thread.title,
+          requestId: state.requestId,
+          requestKind: pendingRequest?.kind ?? null,
+          userOnly: pendingRequest?.userOnly === true,
+          isWaitingQuestion,
+          url: `/${environmentId}/${thread.id}`,
+        },
         // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires;
         // trackNotification closes the thread's previous one instead.
         tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,

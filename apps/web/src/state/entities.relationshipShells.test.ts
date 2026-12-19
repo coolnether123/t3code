@@ -6,29 +6,36 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { selectThreadRelationshipShells } from "./entities";
 
-const shell = (id: string, parentThreadId: string | null = null) =>
+const shell = (id: string, parentThreadId: string | null = null, rootThreadId?: string) =>
   ({
     id,
     forkedFrom: null,
-    lineage: { parentThreadId, relationshipToParent: parentThreadId === null ? null : "fork" },
+    lineage: {
+      rootThreadId: rootThreadId ?? (parentThreadId === null ? id : "root"),
+      parentThreadId,
+      relationshipToParent: parentThreadId === null ? null : "fork",
+    },
   }) as unknown as OrchestrationV2ThreadShell;
 
 const threadId = "current" as OrchestrationV2ThreadShell["id"];
 
 describe("selectThreadRelationshipShells", () => {
-  it("keeps the thread, its parent, its children and the threads its projection names", () => {
+  it("keeps the thread, its ancestry (parent/grandparent/root), siblings, children, and projection-named threads", () => {
     const threads = [
-      shell("current", "parent"),
-      shell("parent"),
-      shell("child", "current"),
-      shell("subagent-child"),
-      shell("workflow-member"),
-      shell("transfer-source"),
-      shell("unrelated"),
-      shell("grandchild", "child"),
+      shell("root", null, "root"),
+      shell("grandparent", "root", "root"),
+      shell("parent", "grandparent", "root"),
+      shell("current", "parent", "root"),
+      shell("sibling", "parent", "root"),
+      shell("child", "current", "root"),
+      shell("subagent-child", null, "subagent-child"),
+      shell("workflow-member", null, "workflow-member"),
+      shell("transfer-source", null, "transfer-source"),
+      shell("unrelated", null, "unrelated"),
+      shell("grandchild", "child", "root"),
     ];
     const projection = {
-      thread: threads[0],
+      thread: threads[3],
       subagents: [
         {
           childThreadId: "subagent-child",
@@ -45,8 +52,11 @@ describe("selectThreadRelationshipShells", () => {
     expect(
       selectThreadRelationshipShells(threadId, projection, threads).map((thread) => thread.id),
     ).toEqual([
-      "current",
+      "root",
+      "grandparent",
       "parent",
+      "current",
+      "sibling",
       "child",
       "subagent-child",
       "workflow-member",

@@ -50,8 +50,7 @@ export function useUsageLimitsPanel(input: {
   if (panel !== null && panelKey !== null && panel.key !== panelKey) {
     setPanel(null);
   }
-  const openPanel =
-    panel !== null && panelKey !== null && panel.key === panelKey ? panel : null;
+  const openPanel = panel !== null && panelKey !== null && panel.key === panelKey ? panel : null;
   // `providers` ignores checkedAt; read the raw timestamps only while the panel is open.
   const liveProvidersAtom =
     providerEnvironmentId === undefined

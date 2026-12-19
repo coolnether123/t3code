@@ -539,6 +539,17 @@ export const getSpeechSynthesisTimings = (
   });
 };
 
+/** Cancels a running or held speech synthesis stream immediately on the environment. */
+export const cancelSpeechSynthesis = (prepared: PreparedConnection, token: string) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    timeoutMs: 5_000,
+    path: (urls) => urls.cancelSynthesis(),
+    run: ({ client, headers }) => client.cancelSynthesis({ headers, payload: { token } }),
+  });
+
 /** Words for formulas, read by the environment for clients that cannot run Speech Rule Engine. */
 export const speakSpeechMath = (
   prepared: PreparedConnection,

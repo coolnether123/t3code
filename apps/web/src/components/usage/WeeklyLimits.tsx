@@ -25,13 +25,15 @@ export function WeeklyLimits({
 }) {
   const gt = useGT();
   const { now, plans } = usePlanReadings(environmentId, null, true);
+  const trackedPlans = plans.filter((entry) => entry.tracked);
+  if (trackedPlans.length === 0) return null;
   return (
     <section
       className="@container/plan-strip mb-1 border-b border-border pb-1"
       aria-label={gt`Weekly limits`}
     >
       <h2 className="px-2.5 text-2xs text-muted-foreground">{gt`Weekly limits`}</h2>
-      {plans.map(({ plan, live, saved, outlook }) => {
+      {trackedPlans.map(({ plan, live, saved, outlook }) => {
         const latest = "observed" in outlook ? outlook : undefined;
         // Older Antigravity histories sometimes labeled a model balance as account-wide.
         const modelOnly =

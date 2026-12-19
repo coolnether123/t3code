@@ -34,8 +34,11 @@ const PAUSE = /[,.;:!?…]/;
 /** Marks a spoken character that the markdown does not contain, such as an added full stop. */
 const ADDED = -1;
 
+export type ReadAloudBlockKind = "heading" | "paragraph" | "list" | "table" | "code" | "math";
+
 /** A spoken block: its range in the spoken text and the markdown range it was read from. */
 export interface ReadAloudBlock {
+  readonly kind: ReadAloudBlockKind;
   readonly spokenStart: number;
   readonly spokenEnd: number;
   readonly sourceStart: number;
@@ -357,7 +360,7 @@ export function readAloudSpeech(
     text += run.text;
     for (const source of run.sources) sources.push(source);
   };
-  const speak = (run: Run, node: Positioned) => {
+  const speak = (run: Run, node: Positioned, kind: ReadAloudBlockKind) => {
     let spokenStart: number | null = null;
     let lineStart = 0;
     while (lineStart <= run.text.length) {
@@ -398,7 +401,7 @@ export function readAloudSpeech(
     const sourceStart = node.position?.start.offset;
     const sourceEnd = node.position?.end.offset;
     if (spokenStart !== null && sourceStart !== undefined && sourceEnd !== undefined)
-      blocks.push({ spokenStart, spokenEnd: text.length, sourceStart, sourceEnd });
+      blocks.push({ kind, spokenStart, spokenEnd: text.length, sourceStart, sourceEnd });
   };
   // A file's name and lines keep their place in its path. The words between them, such as
   // "line", are only said: they sit on the node's opening mark, which cues leave out.
@@ -451,28 +454,33 @@ export function readAloudSpeech(
     }
     return "value" in node ? located(markdown, node.value, node) : added("");
   };
-  const block = (node: Root | RootContent, visible = true) => {
+  const block = (node: Root | RootContent, visible = true, inList = false) => {
     // A nested definition can be referenced even when its parent note is not.
     if (node.type === "footnoteDefinition") {
       const shown = footnotes?.has(node) ?? false;
-      for (const child of node.children) block(child, shown);
+      for (const child of node.children) block(child, shown, false);
     } else if (!visible) {
-      if ("children" in node) for (const child of node.children) block(child, false);
-    } else if (node.type === "paragraph" || node.type === "heading") speak(inline(node), node);
+      if ("children" in node) for (const child of node.children) block(child, false, false);
+    } else if (node.type === "heading") speak(inline(node), node, "heading");
+    else if (node.type === "paragraph") speak(inline(node), node, inList ? "list" : "paragraph");
     else if (node.type === "table")
       for (const row of node.children) {
         const cells = row.children.slice(0, node.align?.length || undefined);
         const runs = cells.map((cell) => trim(inline(cell))).filter((cell) => cell.text);
-        speak(concat(runs.flatMap((cell, index) => (index ? [added(", "), cell] : [cell]))), row);
+        speak(
+          concat(runs.flatMap((cell, index) => (index ? [added(", "), cell] : [cell]))),
+          row,
+          "table",
+        );
       }
     else if (node.type === "math" || (speakMath && node.type === "code" && node.lang === "math"))
-      speak(spread(formula(node.value, node), node), node);
+      speak(spread(formula(node.value, node), node), node, "math");
     else if (node.type === "code") {
       // A diagram's source says nothing a listener can follow.
       if (!skipCodeBlocks && node.lang !== "mermaid")
-        speak(located(markdown, node.value, node), node);
+        speak(located(markdown, node.value, node), node, "code");
     } else if (node.type !== "html" && node.type !== "definition" && "children" in node)
-      for (const child of node.children) block(child);
+      for (const child of node.children) block(child, visible, inList || node.type === "listItem");
   };
   const used = speakMath && mayContainMath(markdown) ? mathParser : parser;
   const tree =
@@ -861,6 +869,46 @@ export function readAloudTapAtShown(
 /** The first spoken block that ends after markdown offset `from`: where reading from it starts. */
 export function readAloudBlockFrom(speech: ReadAloudSpeech, from: number) {
   return speech.blocks.find((block) => block.sourceEnd > from);
+}
+
+/**
+ * Spoken offset of the previous (-1) or next (+1) section from `spokenAt`. Prefers headings when
+ * two or more exist, otherwise top-level blocks (grouping table rows); backward skips hit the
+ * current section start before stepping earlier.
+ */
+export function readAloudSectionOffset(
+  speech: ReadAloudSpeech,
+  spokenAt: number,
+  direction: -1 | 1,
+): number | null {
+  if (speech.blocks.length === 0) return null;
+  const headings = speech.blocks.filter((entry) => entry.kind === "heading");
+  const sections: number[] = [];
+  if (headings.length >= 2) {
+    const first = speech.blocks[0]!;
+    if (first.spokenStart < headings[0]!.spokenStart) sections.push(first.spokenStart);
+    for (const heading of headings) sections.push(heading.spokenStart);
+  } else {
+    let previousKind: ReadAloudBlockKind | undefined;
+    for (const entry of speech.blocks) {
+      if (entry.kind === "table" && previousKind === "table") continue;
+      sections.push(entry.spokenStart);
+      previousKind = entry.kind;
+    }
+  }
+  if (sections.length === 0) return null;
+  if (direction === 1) {
+    const next = sections.find((offset) => offset > spokenAt);
+    return next ?? null;
+  }
+  let current = 0;
+  for (let index = 0; index < sections.length; index++) {
+    if (sections[index]! <= spokenAt) current = index;
+    else break;
+  }
+  const currentStart = sections[current]!;
+  if (spokenAt > currentStart) return currentStart;
+  return current > 0 ? sections[current - 1]! : null;
 }
 
 // As often as dictation's meter and with its smoothing. Speech audio is mastered quieter than a

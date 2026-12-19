@@ -486,7 +486,28 @@ function Invoke-ProjectCommand {
     $oldCodexEnvironment = @{}
     $oldBundlerEnvironment = @{}
     try {
-        $env:Path = "$([System.IO.Path]::GetDirectoryName($nodePath));$oldPath"
+        # Keep the build subprocess PATH compact and deterministic so cmd.exe
+        # lifecycle scripts (such as pnpm/esbuild postinstall) never fail when
+        # the host's inherited Windows PATH exceeds cmd.exe length limits.
+        $compactPathEntries = New-Object 'System.Collections.Generic.List[string]'
+        $seenPathEntries = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $candidatePathEntries = @(
+            [System.IO.Path]::GetDirectoryName($nodePath),
+            $(if ($Executable) { [System.IO.Path]::GetDirectoryName($Executable) } else { $null }),
+            'C:\Program Files\Git\cmd',
+            'C:\Program Files\Git\usr\bin',
+            'C:\Program Files\PowerShell\7',
+            (Join-Path $env:SystemRoot 'System32'),
+            $env:SystemRoot,
+            (Join-Path $env:SystemRoot 'System32\Wbem'),
+            (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0')
+        )
+        foreach ($entry in $candidatePathEntries) {
+            if (-not [string]::IsNullOrWhiteSpace($entry) -and (Test-Path -LiteralPath $entry -PathType Container) -and $seenPathEntries.Add($entry)) {
+                $compactPathEntries.Add($entry)
+            }
+        }
+        $env:Path = ($compactPathEntries -join ';')
         if ($immutableProjection -and $Label -in @('web build', 'server bundle', 'desktop bundle')) {
             # Both native pools must fit the CPU build lane's 4 GiB admission.
             foreach ($name in @('ROLLDOWN_WORKER_THREADS', 'RAYON_NUM_THREADS')) {

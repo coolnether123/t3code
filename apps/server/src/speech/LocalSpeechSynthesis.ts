@@ -39,12 +39,7 @@ import {
   type LocalAlignmentModel,
   type LocalSynthesisModel,
 } from "./localSynthesisWorker.ts";
-import {
-  speechSentenceSpans,
-  supertonicText,
-  streamingMp3Encoder,
-  isEncodableFormat,
-} from "./synthesisAudio.ts";
+import { speechSentenceSpans, supertonicText } from "./synthesisAudio.ts";
 
 /** A preset the model names itself, one it reads from its own file, or a speaker it imitates. */
 type LocalVoice = {
@@ -1460,18 +1455,7 @@ const make = Effect.gen(function* () {
       supportsModelSelection: LOCAL_SYNTHESIS_MODELS.length > 1,
       supportsVoiceSelection: true,
       speedAppliedByProvider: true,
-      models: [
-        ...models,
-        {
-          id: "breeze-tts-2",
-          name: "Otis",
-          description: "Use the Otis speech service on this environment.",
-          voices: ["otis"],
-          languages: ["en"],
-          speedAppliedByProvider: false,
-          install: { state: "installed", size: 0 },
-        },
-      ],
+      models,
       ...(unavailable ? { error: unavailable } : {}),
     } satisfies SpeechSynthesisCatalog;
   });
@@ -1811,73 +1795,6 @@ const make = Effect.gen(function* () {
     request: SpeechSynthesisRequest,
     queue: Queue.Queue<SpeechSynthesisPart, SpeechSynthesisError | Cause.Done>,
   ) {
-    if (request.model === "breeze-tts-2") {
-      yield* Effect.tryPromise({
-        try: async (signal) => {
-          const session = crypto.randomUUID();
-          let seconds = 0;
-          for (const span of speechSentenceSpans(request.text)) {
-            const start = Math.max(span.start, request.from ?? 0);
-            for (let pos = start; pos < span.end; pos += 1600) {
-              const end = Math.min(span.end, pos + 1600);
-              const response = await fetch("http://127.0.0.1:8085/v1/audio/speech", {
-                method: "POST",
-                redirect: "error",
-                signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
-                headers: {
-                  "content-type": "application/json",
-                  "X-Voice-Session-Id": session,
-                  "X-Request-Id": crypto.randomUUID(),
-                },
-                body: JSON.stringify({
-                  model: request.model,
-                  voice: "otis",
-                  input: request.text.slice(pos, end),
-                  response_format: "pcm",
-                  stream: true,
-                }),
-              });
-              const rate = Number(response.headers.get("x-sample-rate"));
-              if (!response.ok || !response.body || !isEncodableFormat(rate, 1)) {
-                await response.body?.cancel();
-                throw new Error("Otis speech service unavailable.");
-              }
-              const encoder = await streamingMp3Encoder(rate, 1);
-              let bytes = 0;
-              const reader = response.body.getReader();
-              try {
-                for (;;) {
-                  const chunk = await reader.read();
-                  if (chunk.done) break;
-                  bytes += chunk.value.length;
-                  if (bytes > 24000000) throw new Error("Speech response too large.");
-                  const { pcm, mp3 } = encoder.push(chunk.value);
-                  if (pcm.length) {
-                    Queue.offerUnsafe(queue, {
-                      pcm,
-                      rate,
-                      startSeconds: seconds,
-                      span: { start: pos, end },
-                    });
-                    seconds += pcm.length / rate;
-                  }
-                  if (mp3.length) Queue.offerUnsafe(queue, mp3);
-                }
-              } finally {
-                await reader.cancel();
-              }
-              if (!bytes || bytes % 2) throw new Error("Incomplete speech response.");
-              const tail = encoder.flush();
-              if (tail.length) Queue.offerUnsafe(queue, tail);
-            }
-          }
-          Queue.endUnsafe(queue);
-        },
-        catch: (cause) =>
-          new SpeechSynthesisError({ provider: "local", reason: "unavailable", cause }),
-      });
-      return;
-    }
     if (!runtime || !libraryPath)
       return yield* new SpeechSynthesisError({ provider: "local", reason: "unavailable" });
     const definition = findDefinition(request.model);

@@ -48,7 +48,11 @@ function fixture({ wrongReply = false, runtimePid = 42 } = {}) {
   const adapter = productionAdapter(
     {
       projectId: "synthetic-project",
-      modelSelection: { instanceId: "codex", model: "gpt-6.2-sol" },
+      modelSelection: {
+        instanceId: "antigravity",
+        model: "gemini-helium",
+        options: [{ id: "thought_level", value: "low" }],
+      },
       healthUrls: ["synthetic:3774", "synthetic:6803", "synthetic:9445"],
     },
     {
