@@ -113,7 +113,7 @@ export interface T3AcpInstructionState {
   readonly toolExposure?: McpToolExposureMode | undefined;
 }
 
-/** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
+/** ACP lacks system/developer fields; inject context on first prompt and delta-only on changes. */
 export function t3AcpPromptWithInstructions(input: {
   readonly prompt: string;
   readonly state: T3AcpInstructionState;
@@ -121,39 +121,63 @@ export function t3AcpPromptWithInstructions(input: {
 }): string {
   // Native slash commands must remain at the start of the prompt.
   if (input.prompt.trimStart().startsWith("/")) return input.prompt;
-  if (
-    input.previousState?.interactionMode === input.state.interactionMode &&
-    input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
-    input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
-    input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
-    input.previousState.toolExposure === input.state.toolExposure
-  ) {
-    return input.prompt;
+  const { previousState, state } = input;
+  const instructions: Array<string> = [];
+  if (previousState === undefined) {
+    instructions.push(
+      state.interactionMode === "plan"
+        ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
+        : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
+    );
+    if (state.hasT3Mcp) {
+      if (state.hasBrowserTools) instructions.push(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim());
+      if (state.hasDeviceTools) instructions.push(T3_CODE_DEVICE_TOOL_INSTRUCTIONS);
+      instructions.push(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
+      if (state.toolExposure === "deferred-proxy") {
+        instructions.push(T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS);
+      }
+      instructions.push(T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS);
+    }
+  } else {
+    if (previousState.interactionMode !== state.interactionMode) {
+      instructions.push(
+        state.interactionMode === "plan"
+          ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
+          : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
+      );
+    }
+    if (!previousState.hasT3Mcp && state.hasT3Mcp) {
+      if (state.hasBrowserTools) instructions.push(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim());
+      if (state.hasDeviceTools) instructions.push(T3_CODE_DEVICE_TOOL_INSTRUCTIONS);
+      instructions.push(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
+      if (state.toolExposure === "deferred-proxy") {
+        instructions.push(T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS);
+      }
+      instructions.push(T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS);
+    } else if (previousState.hasT3Mcp && state.hasT3Mcp) {
+      if (!previousState.hasBrowserTools && state.hasBrowserTools) {
+        instructions.push(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim());
+      }
+      if (!previousState.hasDeviceTools && state.hasDeviceTools) {
+        instructions.push(T3_CODE_DEVICE_TOOL_INSTRUCTIONS);
+      }
+      if (
+        previousState.toolExposure !== state.toolExposure &&
+        state.toolExposure === "deferred-proxy"
+      ) {
+        instructions.push(T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS);
+      }
+    }
   }
-  const instructions = [
-    input.state.interactionMode === "plan"
-      ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
-      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
-    ...(input.state.hasT3Mcp
-      ? [
-          ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
-          ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
-          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
-          ...(input.state.toolExposure === "deferred-proxy"
-            ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
-            : []),
-          T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
-        ]
-      : []),
-  ];
+  if (instructions.length === 0) return input.prompt;
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
 const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
-  /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
-// buildRuntimeInstructions' block always opens with this and is always the prompt's last block.
+  /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*(?:<runtime_info>|<pull_request_linking>|<workspace_folders>))/;
+// Runtime instruction blocks (full or delta-only) open with one of these headers.
 const T3_RUNTIME_INSTRUCTIONS =
-  /^\s*<runtime_info>In case you're asked: you are running in T3 Code/;
+  /^\s*(?:<runtime_info>In case you're asked: you are running in T3 Code|<pull_request_linking>\r?\nLink each PR you create, take over, or push to:|<workspace_folders>\r?\nThis project spans several folders\.)/;
 
 /** Whether text opens like T3's prompt envelope, before its end has been seen. */
 export function startsWithT3PromptInstructions(text: string): boolean {

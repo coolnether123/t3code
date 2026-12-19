@@ -1,7 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  buildRuntimeInstructionParts,
   buildRuntimeInstructions,
+  buildRuntimeInstructionsDelta,
   PULL_REQUEST_LINKING_INSTRUCTIONS,
 } from "./runtimeInstructions.ts";
 
@@ -85,5 +87,91 @@ describe("buildRuntimeInstructions", () => {
     assert.isAbove(shown, 0);
     assert.include(block, `\n- Not listed: ${128 - shown} more\n</workspace_folders>`);
     assert.isBelow(new TextEncoder().encode(block).length, 4000);
+  });
+
+  it("emits delta-only runtime instructions when only dynamic or static parts change", () => {
+    const workspacePolicy = {
+      cwd: "/work/app",
+      workspace: {
+        folders: [{ name: "api", path: "/work/api", isGitRepository: true }],
+        extraRoots: [],
+      },
+    } as const;
+    const initialParts = buildRuntimeInstructionParts({
+      harness: "Antigravity",
+      model: "model-a",
+      reasoningEffort: "medium",
+      agentFeedback: "on-request",
+      pullRequestLinking: true,
+      runtimePolicy: workspacePolicy,
+    });
+
+    const full = buildRuntimeInstructionsDelta(initialParts, undefined);
+    assert.isDefined(full);
+    assert.include(full!, "<runtime_info>");
+    assert.include(full!, "Use `t3_feedback` only when the user asks you to send T3 feedback.");
+    assert.include(full!, PULL_REQUEST_LINKING_INSTRUCTIONS);
+    assert.include(full!, "<workspace_folders>");
+
+    // Identical parts produce no delta.
+    assert.isUndefined(buildRuntimeInstructionsDelta(initialParts, initialParts));
+
+    // Changing only model / reasoning effort emits only <runtime_info>, omitting static PR & workspace blocks.
+    const modelChangedParts = buildRuntimeInstructionParts({
+      harness: "Antigravity",
+      model: "model-b",
+      reasoningEffort: "high",
+      agentFeedback: "on-request",
+      pullRequestLinking: true,
+      runtimePolicy: workspacePolicy,
+    });
+    const modelDelta = buildRuntimeInstructionsDelta(modelChangedParts, initialParts);
+    assert.isDefined(modelDelta);
+    assert.include(modelDelta!, "as model-b with high reasoning effort");
+    assert.notInclude(modelDelta!, "<pull_request_linking>");
+    assert.notInclude(modelDelta!, "<workspace_folders>");
+
+    // Changing only workspace folders emits only <workspace_folders>.
+    const workspaceChangedParts = buildRuntimeInstructionParts({
+      harness: "Antigravity",
+      model: "model-b",
+      reasoningEffort: "high",
+      agentFeedback: "on-request",
+      pullRequestLinking: true,
+      runtimePolicy: {
+        cwd: "/work/app",
+        workspace: {
+          folders: [
+            { name: "api", path: "/work/api", isGitRepository: true },
+            { name: "web", path: "/work/web", isGitRepository: true },
+          ],
+          extraRoots: [],
+        },
+      },
+    });
+    const workspaceDelta = buildRuntimeInstructionsDelta(workspaceChangedParts, modelChangedParts);
+    assert.isDefined(workspaceDelta);
+    assert.include(workspaceDelta!, "<workspace_folders>");
+    assert.include(workspaceDelta!, "- web (Git repository): /work/web");
+    assert.notInclude(workspaceDelta!, "<runtime_info>");
+    assert.notInclude(workspaceDelta!, "<pull_request_linking>");
+
+    // Toggling pullRequestLinking on emits only <pull_request_linking>.
+    const withoutPr = buildRuntimeInstructionParts({
+      harness: "Antigravity",
+      model: "model-a",
+      pullRequestLinking: false,
+    });
+    const withPr = buildRuntimeInstructionParts({
+      harness: "Antigravity",
+      model: "model-a",
+      pullRequestLinking: true,
+    });
+    assert.equal(
+      buildRuntimeInstructionsDelta(withPr, withoutPr),
+      PULL_REQUEST_LINKING_INSTRUCTIONS,
+    );
+    // Turning pullRequestLinking off with no other changes emits nothing.
+    assert.isUndefined(buildRuntimeInstructionsDelta(withoutPr, withPr));
   });
 });

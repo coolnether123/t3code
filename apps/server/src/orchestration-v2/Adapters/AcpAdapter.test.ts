@@ -5412,4 +5412,286 @@ describe("AcpAdapter", () => {
       );
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect(
+    "emits delta-only instruction and runtime blocks on mode, tool, model, and effort changes",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("acp-delta-instructions");
+        const threadId = ThreadId.make("thread-acp-delta-instructions");
+        const workspace = {
+          folders: [{ name: "api", path: "/work/api", isGitRepository: true }],
+          extraRoots: [],
+        } as const;
+        yield* setMcpSession({
+          id: "delta-mcp-1",
+          threadId,
+          instanceId,
+          capabilities: new Set(),
+        });
+        const acp = yield* openAcpHarness({
+          instanceId,
+          threadId,
+          runtime: {
+            configOptions: [
+              selectOpt("model", "Model", "model", "default", [
+                ["default", "Default"],
+                ["composer-2", "Composer 2"],
+              ]),
+              selectOpt("effort", "Effort", "thought_level", "medium", [
+                ["medium", "Medium"],
+                ["high", "High"],
+              ]),
+              selectOpt("mode", "Mode", "mode", "code", [
+                ["code", "Code"],
+                ["plan", "Plan"],
+              ]),
+            ],
+          },
+        });
+        const run = (
+          text: string,
+          overrides?: {
+            readonly interactionMode?: "default" | "plan";
+            readonly model?: string;
+            readonly reasoningEffort?: string;
+          },
+        ) =>
+          Effect.gen(function* () {
+            yield* acp.thread.turn(text, {
+              modelSelection: {
+                instanceId,
+                model: overrides?.model ?? "default",
+                ...(overrides?.reasoningEffort === undefined
+                  ? {}
+                  : { options: [{ id: "effort", value: overrides.reasoningEffort }] }),
+              },
+              runtimePolicy: {
+                interactionMode: overrides?.interactionMode ?? "default",
+                workspace,
+              },
+            });
+            return promptTextBlocks(acp.controller().prompts().at(-1));
+          });
+
+        // Turn 1: full instructions + full runtime instructions (including PR linking & workspace).
+        const t1 = yield* run("Turn 1");
+        assert.equal(t1.length, 2);
+        assert.include(t1[0]!.text, "## T3 Code interaction mode: Default");
+        assert.include(t1[0]!.text, "## T3 Code orchestration");
+        assert.include(t1[1]!.text, "<runtime_info>");
+        assert.include(t1[1]!.text, "<pull_request_linking>");
+        assert.include(t1[1]!.text, "<workspace_folders>");
+
+        // Turn 2: interactionMode flip emits ONLY the Plan mode delta (no orchestration, no runtime block).
+        const t2 = yield* run("Turn 2", { interactionMode: "plan" });
+        assert.equal(t2.length, 1);
+        assert.include(t2[0]!.text, "## T3 Code interaction mode: Plan");
+        assert.notInclude(t2[0]!.text, "## T3 Code orchestration");
+        assert.notInclude(t2[0]!.text, "ACP fallback:");
+
+        // Turn 3: granting browser & device tools mid-thread emits ONLY those sections.
+        yield* setMcpSession({
+          id: "delta-mcp-2",
+          threadId,
+          instanceId,
+          capabilities: new Set(["preview", "device"]),
+        });
+        const t3 = yield* run("Turn 3", { interactionMode: "plan" });
+        assert.equal(t3.length, 1);
+        assert.include(t3[0]!.text, "## T3 Code browser");
+        assert.include(t3[0]!.text, "## T3 Code devices");
+        assert.notInclude(t3[0]!.text, "## T3 Code interaction mode:");
+        assert.notInclude(t3[0]!.text, "## T3 Code orchestration");
+
+        // Turn 4: model + reasoningEffort change emits ONLY <runtime_info> without resending PR linking or workspace.
+        const t4 = yield* run("Turn 4", {
+          interactionMode: "plan",
+          model: "composer-2",
+          reasoningEffort: "high",
+        });
+        assert.equal(t4.length, 2);
+        assert.equal(t4[0]!.text, "Turn 4");
+        assert.include(t4[1]!.text, "<runtime_info>");
+        assert.include(t4[1]!.text, "as composer-2 with high reasoning effort");
+        assert.notInclude(t4[1]!.text, "<pull_request_linking>");
+        assert.notInclude(t4[1]!.text, "<workspace_folders>");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "persists instruction state across adapter restarts and clears on compaction or session/new",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const host = yield* ProviderHost.ProviderHost;
+        const instanceId = ProviderInstanceId.make("acp-persisted-instructions");
+        const threadId = ThreadId.make("thread-acp-persisted-instructions");
+        const sessionId = "persisted-session-abc";
+        const workspace = {
+          folders: [{ name: "core", path: "/work/core", isGitRepository: true }],
+          extraRoots: [],
+        } as const;
+        yield* setMcpSession({
+          id: "persisted-mcp-1",
+          threadId,
+          instanceId,
+          capabilities: new Set(["preview"]),
+        });
+
+        // Adapter 1: initial session/new sends full instructions and persists settled state.
+        const acp1 = yield* openAcpHarness({
+          instanceId,
+          threadId,
+          runtime: {
+            sessionId,
+            onResumeSession: (id) => Effect.succeed(acpStartResult(id)),
+          },
+        });
+        yield* acp1.thread.turn("First turn before restart.", {
+          runtimePolicy: { workspace },
+        });
+        const firstBlocks = promptTextBlocks(acp1.controller().prompts().at(-1));
+        assert.equal(firstBlocks.length, 2);
+        assert.include(firstBlocks[0]!.text, "## T3 Code orchestration");
+        assert.include(firstBlocks[1]!.text, "<pull_request_linking>");
+        assert.include(firstBlocks[1]!.text, "<workspace_folders>");
+
+        const stateFilePath = path.join(host.paths.stateDir, "acp", "instruction-state.json");
+        assert.isTrue(yield* fileSystem.exists(stateFilePath));
+
+        // Adapter 2: fresh adapter resuming the same native sessionId avoids duplicate injection.
+        const acp2 = yield* openAcpHarness({
+          instanceId,
+          threadId,
+          initialNativeThreadId: sessionId,
+          runtime: {
+            sessionId,
+            onResumeSession: (id) => Effect.succeed(acpStartResult(id)),
+          },
+        });
+        yield* acp2.thread.turn("Resumed turn after restart.", {
+          runtimePolicy: { workspace },
+        });
+        assert.deepEqual(promptTextBlocks(acp2.controller().prompts().at(-1)), [
+          { type: "text", text: "Resumed turn after restart." },
+        ]);
+
+        // Model change after restart still emits only the <runtime_info> delta.
+        yield* acp2.thread.turn("Resumed model switch.", {
+          modelSelection: { instanceId, model: "composer-2" },
+          runtimePolicy: { workspace },
+        });
+        const switchedBlocks = promptTextBlocks(acp2.controller().prompts().at(-1));
+        assert.equal(switchedBlocks.length, 2);
+        assert.equal(switchedBlocks[0]!.text, "Resumed model switch.");
+        assert.include(switchedBlocks[1]!.text, "as composer-2");
+        assert.notInclude(switchedBlocks[1]!.text, "<pull_request_linking>");
+        assert.notInclude(switchedBlocks[1]!.text, "<workspace_folders>");
+
+        // Compaction clears both in-memory and persisted state so a restart afterwards reinjects full notes.
+        yield* acp2.controller().emitSessionUpdate(u.compact("compact-persist-1", "completed"));
+        const acp3 = yield* openAcpHarness({
+          instanceId,
+          threadId,
+          initialNativeThreadId: sessionId,
+          runtime: {
+            sessionId,
+            onResumeSession: (id) => Effect.succeed(acpStartResult(id)),
+          },
+        });
+        yield* acp3.thread.turn("Turn after compaction and restart.", {
+          runtimePolicy: { workspace },
+        });
+        const postCompactBlocks = promptTextBlocks(acp3.controller().prompts().at(-1));
+        assert.equal(postCompactBlocks.length, 2);
+        assert.include(postCompactBlocks[0]!.text, "## T3 Code orchestration");
+        assert.include(postCompactBlocks[1]!.text, "<pull_request_linking>");
+        assert.include(postCompactBlocks[1]!.text, "<workspace_folders>");
+
+        // Brand-new session/new clears any persisted state even if the same sessionId is minted.
+        const acp4 = yield* openAcpHarness({
+          instanceId,
+          threadId,
+          runtime: {
+            sessionId,
+          },
+        });
+        yield* acp4.thread.turn("Fresh session turn.", {
+          runtimePolicy: { workspace },
+        });
+        const freshBlocks = promptTextBlocks(acp4.controller().prompts().at(-1));
+        assert.equal(freshBlocks.length, 2);
+        assert.include(freshBlocks[0]!.text, "## T3 Code orchestration");
+        assert.include(freshBlocks[1]!.text, "<pull_request_linking>");
+        assert.include(freshBlocks[1]!.text, "<workspace_folders>");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "preserves settled persisted instruction state across runtime restart after a later failed turn",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("acp-restart-preserves-settled");
+        const threadId = ThreadId.make("thread-acp-restart-preserves-settled");
+        const sessionId = "restart-settled-session";
+        const quota = {
+          class: "usage_limit",
+          message: "Quota exhausted.",
+          code: "RESOURCE_EXHAUSTED",
+          retryable: true,
+        } as const;
+        let checkCount = 0;
+        const promptBlocks: Array<ReadonlyArray<{ type: "text"; text: string }>> = [];
+        const acp = yield* openAcpHarness({
+          instanceId,
+          threadId,
+          flavor: {
+            watchPromptOutcome: () =>
+              Effect.sync(() => {
+                checkCount += 1;
+                const failThisTurn = checkCount === 2;
+                return () =>
+                  Effect.succeed(
+                    failThisTurn
+                      ? { failure: quota, threadDisposition: "reusable" as const }
+                      : undefined,
+                  );
+              }),
+          },
+          runtime: {
+            sessionId,
+            onResumeSession: (id) => Effect.succeed(acpStartResult(id)),
+            onPrompt: (payload) =>
+              Effect.sync(() => {
+                promptBlocks.push(promptTextBlocks(payload));
+                return END_TURN;
+              }),
+          },
+        });
+
+        // Turn 1 settles cleanly -> persisted.
+        assert.equal((yield* acp.thread.turn("Turn 1")).terminal.status, "completed");
+        assert.equal(promptBlocks[0]?.length, 2);
+
+        // Turn 2 switches to plan mode and fails with hidden failure -> requires runtime restart, NOT persisted.
+        const t2 = yield* acp.thread.turn("Turn 2", {
+          runtimePolicy: { interactionMode: "plan" },
+        });
+        assert.equal(t2.terminal.status, "failed");
+        assert.equal(promptBlocks[1]?.length, 1);
+        assert.include(promptBlocks[1]?.[0]?.text ?? "", "## T3 Code interaction mode: Plan");
+
+        // Turn 3 restarts runtime and resumes the same session -> sends ONLY the Plan mode delta, NOT full instructions!
+        const t3 = yield* acp.thread.turn("Turn 3", {
+          runtimePolicy: { interactionMode: "plan" },
+        });
+        assert.equal(t3.terminal.status, "completed");
+        assert.equal(promptBlocks[2]?.length, 1);
+        assert.include(promptBlocks[2]?.[0]?.text ?? "", "## T3 Code interaction mode: Plan");
+        assert.notInclude(promptBlocks[2]?.[0]?.text ?? "", "## T3 Code orchestration");
+        assert.notInclude(promptBlocks[2]?.[0]?.text ?? "", "<runtime_info>");
+      }).pipe(Effect.provide(layerTest)),
+  );
 });

@@ -15,8 +15,7 @@ Link each PR you create, take over, or push to: link_pull_request, or link_pull_
 If available, call link_issue for each issue you take on or file, even via CLI; skip issues you only read.
 </pull_request_linking>`;
 
-/** Omit model and effort when the harness can change them without resending this text. */
-export function buildRuntimeInstructions(runtime: {
+export interface RuntimeInstructionOptions {
   readonly harness: string;
   readonly agentFeedback?: AgentFeedbackMode;
   readonly model?: string | undefined;
@@ -26,7 +25,15 @@ export function buildRuntimeInstructions(runtime: {
   readonly pullRequestLinking?: boolean;
   /** Adds the folder list of a multi-folder thread. */
   readonly runtimePolicy?: Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspace"> | undefined;
-}): string {
+}
+
+export interface RuntimeInstructionParts {
+  readonly runtimeInfo: string;
+  readonly pullRequestLinking: string;
+  readonly workspace: string;
+}
+
+function buildRuntimeInfoTag(runtime: RuntimeInstructionOptions): string {
   const harness = toSingleLine(runtime.harness);
   const model = toSingleLine(runtime.model ?? "");
   const modelName = toSingleLine(runtime.modelName ?? "");
@@ -35,7 +42,57 @@ export function buildRuntimeInstructions(runtime: {
     modelName && modelName !== model ? `${modelName} (model slug: ${model})` : model;
   const modelInfo = model && !isUnnamedSetting(model) ? `, as ${modelLabel}` : "";
   const effortInfo = effort && !isUnnamedSetting(effort) ? ` with ${effort} reasoning effort` : "";
-  const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.</runtime_info>`;
+  return `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.</runtime_info>`;
+}
+
+/** Splits runtime instructions into dynamic (`runtimeInfo`) and session-static (`pullRequestLinking`, `workspace`) parts. */
+export function buildRuntimeInstructionParts(
+  runtime: RuntimeInstructionOptions,
+): RuntimeInstructionParts {
+  const infoTag = buildRuntimeInfoTag(runtime);
+  const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
+  const runtimeInfo = feedbackLine ? `${infoTag}\n${feedbackLine}` : infoTag;
+  const pullRequestLinking =
+    runtime.pullRequestLinking === false ? "" : PULL_REQUEST_LINKING_INSTRUCTIONS;
+  const workspace =
+    runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
+  return {
+    runtimeInfo,
+    pullRequestLinking,
+    workspace,
+  };
+}
+
+/** Emits full runtime instructions when `previousParts` is absent, `undefined` when unchanged, or only changed non-empty parts. */
+export function buildRuntimeInstructionsDelta(
+  currentParts: RuntimeInstructionParts,
+  previousParts?: RuntimeInstructionParts,
+): string | undefined {
+  const sections: Array<string> = [];
+  if (previousParts === undefined) {
+    if (currentParts.runtimeInfo !== "") sections.push(currentParts.runtimeInfo);
+    if (currentParts.pullRequestLinking !== "") sections.push(currentParts.pullRequestLinking);
+    if (currentParts.workspace !== "") sections.push(currentParts.workspace);
+  } else {
+    if (currentParts.runtimeInfo !== previousParts.runtimeInfo && currentParts.runtimeInfo !== "") {
+      sections.push(currentParts.runtimeInfo);
+    }
+    if (
+      currentParts.pullRequestLinking !== previousParts.pullRequestLinking &&
+      currentParts.pullRequestLinking !== ""
+    ) {
+      sections.push(currentParts.pullRequestLinking);
+    }
+    if (currentParts.workspace !== previousParts.workspace && currentParts.workspace !== "") {
+      sections.push(currentParts.workspace);
+    }
+  }
+  return sections.length === 0 ? undefined : sections.join("\n\n");
+}
+
+/** Omit model and effort when the harness can change them without resending this text. */
+export function buildRuntimeInstructions(runtime: RuntimeInstructionOptions): string {
+  const runtimeInfo = buildRuntimeInfoTag(runtime);
   const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
   const workspace =

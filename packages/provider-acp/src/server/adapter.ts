@@ -21,9 +21,9 @@ import {
   type OrchestrationV2WebSearchResult,
   type ProviderApprovalDecision,
   type ProviderApprovalOption,
-  type ProviderInstanceId,
-  type ProviderInteractionMode,
-  type ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderInteractionMode,
+  ProviderDriverKind,
   type ProviderRequestKind,
   type ProviderThreadId,
   type ProviderUserInputAnswers,
@@ -68,6 +68,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -153,7 +154,11 @@ import {
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructionParts,
+  buildRuntimeInstructionsDelta,
+  type RuntimeInstructionParts,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
@@ -1242,6 +1247,291 @@ const writeAcpMcpCallLauncher = Effect.fn("AcpAdapter.writeAcpMcpCallLauncher")(
     ),
   );
 });
+
+const ACP_INSTRUCTION_STATE_MAX_ENTRIES = 500;
+
+const PersistedT3AcpInstructionStateSchema = Schema.Struct({
+  interactionMode: ProviderInteractionMode,
+  hasT3Mcp: Schema.Boolean,
+  hasDeviceTools: Schema.Boolean,
+  hasBrowserTools: Schema.Boolean,
+  toolExposure: Schema.optional(Schema.Literals(["deferred", "deferred-proxy"])),
+});
+
+const PersistedRuntimeInstructionPartsSchema = Schema.Struct({
+  runtimeInfo: Schema.String,
+  pullRequestLinking: Schema.String,
+  workspace: Schema.String,
+});
+
+const PersistedAcpSessionInstructionEntrySchema = Schema.Struct({
+  instructionState: Schema.optional(PersistedT3AcpInstructionStateSchema),
+  runtimeParts: Schema.optional(PersistedRuntimeInstructionPartsSchema),
+  updatedAt: Schema.Number,
+});
+
+const PersistedAcpInstructionStateFileSchema = Schema.Struct({
+  version: Schema.Literal(1),
+  sessions: Schema.Record(Schema.String, PersistedAcpSessionInstructionEntrySchema),
+});
+
+type PersistedAcpSessionInstructionEntry = typeof PersistedAcpSessionInstructionEntrySchema.Type;
+type PersistedAcpInstructionStateFile = typeof PersistedAcpInstructionStateFileSchema.Type;
+
+const PersistedAcpInstructionStateFileJson = Schema.fromJsonString(
+  PersistedAcpInstructionStateFileSchema,
+);
+const decodePersistedAcpInstructionStateFile = Schema.decodeUnknownOption(
+  PersistedAcpInstructionStateFileJson,
+);
+const encodePersistedAcpInstructionStateFile = Schema.encodeSync(
+  PersistedAcpInstructionStateFileJson,
+);
+
+const instructionStateFileLocks = new Map<string, Semaphore.Semaphore>();
+const getInstructionStateFileLock = (filePath: string): Effect.Effect<Semaphore.Semaphore> =>
+  Effect.suspend(() => {
+    const existing = instructionStateFileLocks.get(filePath);
+    if (existing !== undefined) return Effect.succeed(existing);
+    return Semaphore.make(1).pipe(
+      Effect.map((created) => {
+        const current = instructionStateFileLocks.get(filePath);
+        if (current !== undefined) return current;
+        instructionStateFileLocks.set(filePath, created);
+        return created;
+      }),
+    );
+  });
+
+const acpInstructionStateSessionKey = (instanceId: ProviderInstanceId, sessionId: string) =>
+  `${encodeURIComponent(instanceId)}:${sessionId}`;
+
+const acpInstructionStateInstancePrefix = (instanceId: ProviderInstanceId) =>
+  `${encodeURIComponent(instanceId)}:`;
+
+function normalizePersistedInstructionState(
+  state: T3AcpInstructionState,
+): typeof PersistedT3AcpInstructionStateSchema.Type {
+  return {
+    interactionMode: state.interactionMode,
+    hasT3Mcp: state.hasT3Mcp,
+    hasDeviceTools: state.hasDeviceTools,
+    hasBrowserTools: state.hasBrowserTools,
+    ...(state.toolExposure === undefined ? {} : { toolExposure: state.toolExposure }),
+  };
+}
+
+function prunePersistedInstructionSessions(
+  sessions: Readonly<Record<string, PersistedAcpSessionInstructionEntry>>,
+): Record<string, PersistedAcpSessionInstructionEntry> {
+  const entries = Object.entries(sessions);
+  if (entries.length <= ACP_INSTRUCTION_STATE_MAX_ENTRIES) {
+    return Object.fromEntries(entries);
+  }
+  const ranked = entries
+    .map(([key, value], index) => ({ key, value, index }))
+    .toSorted((a, b) => a.value.updatedAt - b.value.updatedAt || a.index - b.index);
+  const kept = ranked.slice(ranked.length - ACP_INSTRUCTION_STATE_MAX_ENTRIES);
+  return Object.fromEntries(kept.map(({ key, value }) => [key, value]));
+}
+
+interface AcpInstructionStateStore {
+  readonly loadInstanceState: () => Effect.Effect<{
+    readonly instructionStates: Map<string, T3AcpInstructionState>;
+    readonly runtimeInstructions: Map<string, RuntimeInstructionParts>;
+  }>;
+  readonly snapshotCachedInstanceState: () => {
+    readonly instructionStates: Map<string, T3AcpInstructionState>;
+    readonly runtimeInstructions: Map<string, RuntimeInstructionParts>;
+  };
+  readonly getCachedSession: (sessionId: string) => PersistedAcpSessionInstructionEntry | undefined;
+  readonly upsertSession: (
+    sessionId: string,
+    entry: {
+      readonly instructionState?: T3AcpInstructionState | undefined;
+      readonly runtimeParts?: RuntimeInstructionParts | undefined;
+    },
+  ) => Effect.Effect<void>;
+  readonly deleteSessions: (sessionIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly drain: () => Effect.Effect<void>;
+}
+
+function makeAcpInstructionStateStore(input: {
+  readonly stateDir: string;
+  readonly instanceId: ProviderInstanceId;
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly random: SecureRandom.SecureRandom["Service"];
+}): AcpInstructionStateStore {
+  const cachedInstanceSessions = new Map<string, PersistedAcpSessionInstructionEntry>();
+  const snapshotFromCache = () => {
+    const instructionStates = new Map<string, T3AcpInstructionState>();
+    const runtimeInstructions = new Map<string, RuntimeInstructionParts>();
+    for (const [sessionId, entry] of cachedInstanceSessions) {
+      if (entry.instructionState !== undefined) {
+        instructionStates.set(sessionId, entry.instructionState);
+      }
+      if (entry.runtimeParts !== undefined) {
+        runtimeInstructions.set(sessionId, entry.runtimeParts);
+      }
+    }
+    return { instructionStates, runtimeInstructions };
+  };
+  const trimmedStateDir = input.stateDir.trim();
+  if (trimmedStateDir.length === 0) {
+    return {
+      loadInstanceState: () => Effect.succeed(snapshotFromCache()),
+      snapshotCachedInstanceState: snapshotFromCache,
+      getCachedSession: (sessionId) => cachedInstanceSessions.get(sessionId),
+      upsertSession: Effect.fn("AcpInstructionStateStore.upsertSession")(
+        function* (sessionId, entry) {
+          if (entry.instructionState === undefined && entry.runtimeParts === undefined) return;
+          const existing = cachedInstanceSessions.get(sessionId);
+          const nextInstructionState =
+            entry.instructionState !== undefined
+              ? normalizePersistedInstructionState(entry.instructionState)
+              : existing?.instructionState;
+          const nextRuntimeParts = entry.runtimeParts ?? existing?.runtimeParts;
+          const updatedAt = yield* Clock.currentTimeMillis;
+          cachedInstanceSessions.set(sessionId, {
+            ...(nextInstructionState === undefined
+              ? {}
+              : { instructionState: nextInstructionState }),
+            ...(nextRuntimeParts === undefined ? {} : { runtimeParts: nextRuntimeParts }),
+            updatedAt,
+          });
+        },
+      ),
+      deleteSessions: (sessionIds) =>
+        Effect.sync(() => {
+          for (const sessionId of sessionIds) {
+            cachedInstanceSessions.delete(sessionId);
+          }
+        }),
+      drain: () => Effect.void,
+    };
+  }
+  const dir = input.path.join(trimmedStateDir, "acp");
+  const filePath = input.path.join(dir, "instruction-state.json");
+  const instancePrefix = acpInstructionStateInstancePrefix(input.instanceId);
+
+  const readFileSessions = (): Effect.Effect<Record<string, PersistedAcpSessionInstructionEntry>> =>
+    input.fileSystem.readFileString(filePath).pipe(
+      Effect.map((content) => {
+        const decoded = decodePersistedAcpInstructionStateFile(content);
+        return Option.isSome(decoded) ? { ...decoded.value.sessions } : {};
+      }),
+      Effect.orElseSucceed((): Record<string, PersistedAcpSessionInstructionEntry> => ({})),
+    );
+
+  const writeFileSessions = Effect.fn("AcpInstructionStateStore.writeFileSessions")(
+    function* (sessions: Readonly<Record<string, PersistedAcpSessionInstructionEntry>>) {
+      const pruned = prunePersistedInstructionSessions(sessions);
+      const payload = encodePersistedAcpInstructionStateFile({
+        version: 1,
+        sessions: pruned,
+      } satisfies PersistedAcpInstructionStateFile);
+      const nonce = Array.from(yield* input.random.randomBytes(8), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join("");
+      const tempPath = input.path.join(dir, `instruction-state.${nonce}.tmp`);
+      yield* input.fileSystem.makeDirectory(dir, { recursive: true });
+      yield* input.fileSystem.writeFileString(tempPath, payload);
+      yield* input.fileSystem
+        .rename(tempPath, filePath)
+        .pipe(
+          Effect.onError(() =>
+            input.fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore),
+          ),
+        );
+    },
+    (effect) =>
+      effect.pipe(
+        Effect.catch((error) =>
+          Effect.logDebug("Could not persist ACP instruction state.", { filePath, error }),
+        ),
+        Effect.uninterruptible,
+      ),
+  );
+
+  return {
+    loadInstanceState: () =>
+      readFileSessions().pipe(
+        Effect.map((sessions) => {
+          cachedInstanceSessions.clear();
+          for (const [key, entry] of Object.entries(sessions)) {
+            if (!key.startsWith(instancePrefix)) continue;
+            const sessionId = key.slice(instancePrefix.length);
+            cachedInstanceSessions.set(sessionId, entry);
+          }
+          return snapshotFromCache();
+        }),
+      ),
+    snapshotCachedInstanceState: snapshotFromCache,
+    getCachedSession: (sessionId) => cachedInstanceSessions.get(sessionId),
+    upsertSession: Effect.fn("AcpInstructionStateStore.upsertSession")(
+      function* (sessionId, entry) {
+        if (entry.instructionState === undefined && entry.runtimeParts === undefined) return;
+        const lock = yield* getInstructionStateFileLock(filePath);
+        yield* lock.withPermit(
+          Effect.uninterruptible(
+            Effect.gen(function* () {
+              const sessions = yield* readFileSessions();
+              const key = acpInstructionStateSessionKey(input.instanceId, sessionId);
+              const existing = sessions[key];
+              const nextInstructionState =
+                entry.instructionState !== undefined
+                  ? normalizePersistedInstructionState(entry.instructionState)
+                  : existing?.instructionState;
+              const nextRuntimeParts = entry.runtimeParts ?? existing?.runtimeParts;
+              const updatedAt = yield* Clock.currentTimeMillis;
+              const nextEntry: PersistedAcpSessionInstructionEntry = {
+                ...(nextInstructionState === undefined
+                  ? {}
+                  : { instructionState: nextInstructionState }),
+                ...(nextRuntimeParts === undefined ? {} : { runtimeParts: nextRuntimeParts }),
+                updatedAt,
+              };
+              delete sessions[key];
+              sessions[key] = nextEntry;
+              cachedInstanceSessions.set(sessionId, nextEntry);
+              yield* writeFileSessions(sessions);
+            }),
+          ),
+        );
+      },
+    ),
+    deleteSessions: Effect.fn("AcpInstructionStateStore.deleteSessions")(function* (sessionIds) {
+      if (sessionIds.length === 0) return;
+      for (const sessionId of sessionIds) {
+        cachedInstanceSessions.delete(sessionId);
+      }
+      const lock = yield* getInstructionStateFileLock(filePath);
+      yield* lock.withPermit(
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            const sessions = yield* readFileSessions();
+            let changed = false;
+            for (const sessionId of sessionIds) {
+              const key = acpInstructionStateSessionKey(input.instanceId, sessionId);
+              if (Object.hasOwn(sessions, key)) {
+                delete sessions[key];
+                changed = true;
+              }
+            }
+            if (!changed) return;
+            yield* writeFileSessions(sessions);
+          }),
+        ),
+      );
+    }),
+    drain: Effect.fn("AcpInstructionStateStore.drain")(function* () {
+      const lock = instructionStateFileLocks.get(filePath);
+      if (lock === undefined) return;
+      yield* lock.withPermit(Effect.void);
+    }),
+  };
+}
 /**
  * The user's MCP servers as ACP entries. ACP wants an absolute command, so a bare name
  * like `npx` is looked up on the agent's PATH (sent as typed if not found). Http entries
@@ -2208,6 +2498,19 @@ interface ActiveAcpTurn {
   promptSequence: number;
   /** The turn already resent a prompt after a resumable outcome failure. */
   outcomeResumed: boolean;
+  /** Deferred prompt instruction/runtime delivery waiting for the turn to settle cleanly. */
+  pendingPromptDelivery: {
+    readonly instructionState: T3AcpInstructionState | undefined;
+    readonly runtimeParts: RuntimeInstructionParts | undefined;
+    readonly compactionMarker: symbol | undefined;
+    readonly appContext?:
+      | {
+          readonly entries: ReadonlyArray<AcpAppContextEntry>;
+          readonly compactionMarker: symbol | undefined;
+          readonly sequence: number;
+        }
+      | undefined;
+  } | null;
   /** Clock millis just before `session/prompt` was handed to the runtime. */
   promptSentAt: number | null;
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
@@ -2799,6 +3102,7 @@ function shouldPersistToolUpdate(
 export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: AcpAdapterOptions) {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   // ripgrep leaves out the filename when it searches one file, so grep output needs to know.
   const isSearchedFile = (toolCall: AcpToolCallState, path: string | undefined, cwd?: string) => {
     if (toolCall.kind !== "search" || path === undefined) return Effect.succeed(false);
@@ -2817,6 +3121,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
   yield* mcpSessions.recoversToolResultImages(options.instanceId);
   const { flavor, selfInvocation: self } = options;
   const callLauncher = yield* writeAcpMcpCallLauncher(host.paths.stateDir);
+  const instructionStateStore = makeAcpInstructionStateStore({
+    stateDir: host.paths.stateDir,
+    instanceId: options.instanceId,
+    fileSystem,
+    path,
+    random,
+  });
   const resolveExecutable = yield* SpawnExecutableResolution;
   const hostPlatform = yield* HostProcess.Platform;
   const hostEnvironment = yield* HostProcess.Environment;
@@ -2927,6 +3238,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ),
               );
         const sessionScope = yield* Effect.scope;
+        yield* Scope.addFinalizer(sessionScope, instructionStateStore.drain());
         let itemIdentityVersion: 2 | undefined =
           input.initialProviderItemIdentityVersion ??
           (input.initialNativeThreadId === undefined ? 2 : undefined);
@@ -3260,8 +3572,51 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const configuredRuntimeMode = yield* Ref.make<
           ProviderAdapter.ProviderAdapterRuntimePolicy["runtimeMode"] | null
         >(null);
-        const promptInstructionStates = yield* Ref.make(new Map<string, T3AcpInstructionState>());
-        const promptRuntimeInstructions = yield* Ref.make(new Map<string, string>());
+        const persistedInitialInstructionState = yield* instructionStateStore.loadInstanceState();
+        const promptInstructionStates = yield* Ref.make(
+          persistedInitialInstructionState.instructionStates,
+        );
+        const promptRuntimeInstructions = yield* Ref.make(
+          persistedInitialInstructionState.runtimeInstructions,
+        );
+        const clearSessionInstructionState = Effect.fnUntraced(function* (sessionId: string) {
+          yield* Ref.update(promptInstructionStates, (current) => {
+            if (!current.has(sessionId)) return current;
+            const updated = new Map(current);
+            updated.delete(sessionId);
+            return updated;
+          });
+          yield* Ref.update(promptRuntimeInstructions, (current) => {
+            if (!current.has(sessionId)) return current;
+            const updated = new Map(current);
+            updated.delete(sessionId);
+            return updated;
+          });
+          yield* instructionStateStore.deleteSessions([sessionId]);
+        });
+        const hydrateSessionInstructionState = Effect.fnUntraced(function* (sessionId: string) {
+          const hasInstruction = (yield* Ref.get(promptInstructionStates)).has(sessionId);
+          const hasRuntime = (yield* Ref.get(promptRuntimeInstructions)).has(sessionId);
+          if (hasInstruction && hasRuntime) return;
+          const persisted = instructionStateStore.getCachedSession(sessionId);
+          if (persisted === undefined) return;
+          if (!hasInstruction && persisted.instructionState !== undefined) {
+            const loadedInstructionState = persisted.instructionState;
+            yield* Ref.update(promptInstructionStates, (current) =>
+              current.has(sessionId)
+                ? current
+                : new Map(current).set(sessionId, loadedInstructionState),
+            );
+          }
+          if (!hasRuntime && persisted.runtimeParts !== undefined) {
+            const loadedRuntimeParts = persisted.runtimeParts;
+            yield* Ref.update(promptRuntimeInstructions, (current) =>
+              current.has(sessionId)
+                ? current
+                : new Map(current).set(sessionId, loadedRuntimeParts),
+            );
+          }
+        });
         const deliveredAppContext = yield* Ref.make(new Map<string, ReadonlyMap<string, string>>());
         // Unique markers keep delayed prompt completions from clearing later compactions.
         const compactionMarkers = yield* Ref.make(new Map<string, symbol>());
@@ -3285,6 +3640,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* Ref.update(compactionMarkers, (current) =>
             new Map(current).set(sessionId, Symbol()),
           );
+          yield* clearSessionInstructionState(sessionId);
           yield* Ref.update(deliveredAppContext, (current) => {
             if (!current.has(sessionId)) return current;
             const updated = new Map(current);
@@ -3296,6 +3652,98 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             currentTurn.appContextOffered = undefined;
             currentTurn.appContextCommittedSequence.clear();
           }
+        });
+        const commitAcpAppContext = Effect.fnUntraced(function* (input: {
+          readonly context: ActiveAcpTurn;
+          readonly entries: ReadonlyArray<AcpAppContextEntry>;
+          readonly compactionMarker: symbol | undefined;
+          readonly sequence: number;
+        }) {
+          if (input.entries.length === 0) return;
+          if (
+            (yield* Ref.get(compactionMarkers)).get(input.context.nativeThreadId) !==
+            input.compactionMarker
+          ) {
+            return;
+          }
+          const freshEntries = input.entries.filter(
+            (entry) =>
+              (input.context.appContextCommittedSequence.get(entry.key) ?? 0) < input.sequence,
+          );
+          if (freshEntries.length === 0) return;
+          for (const entry of freshEntries) {
+            input.context.appContextCommittedSequence.set(entry.key, input.sequence);
+          }
+          yield* Ref.update(deliveredAppContext, (current) => {
+            const updated = new Map(current);
+            updated.set(
+              input.context.nativeThreadId,
+              mergeAcpAppContext(current.get(input.context.nativeThreadId), freshEntries),
+            );
+            return updated;
+          });
+        });
+        const commitPromptDelivery = Effect.fnUntraced(function* (
+          sessionId: string,
+          delivery: {
+            readonly instructionState: T3AcpInstructionState | undefined;
+            readonly runtimeParts: RuntimeInstructionParts | undefined;
+            readonly compactionMarker: symbol | undefined;
+          } | null,
+        ) {
+          if (
+            delivery === null ||
+            (delivery.instructionState === undefined && delivery.runtimeParts === undefined)
+          ) {
+            return;
+          }
+          // A compaction that landed while the prompt was in flight must keep its cleared state.
+          const currentCompactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
+          if (currentCompactionMarker !== delivery.compactionMarker) {
+            return;
+          }
+          if (delivery.instructionState !== undefined) {
+            const nextInstructionState = delivery.instructionState;
+            yield* Ref.update(promptInstructionStates, (current) =>
+              new Map(current).set(sessionId, nextInstructionState),
+            );
+          }
+          if (delivery.runtimeParts !== undefined) {
+            const nextRuntimeParts = delivery.runtimeParts;
+            yield* Ref.update(promptRuntimeInstructions, (current) =>
+              new Map(current).set(sessionId, nextRuntimeParts),
+            );
+          }
+          if (delivery.compactionMarker !== undefined) {
+            yield* Ref.update(compactionMarkers, (current) => {
+              if (current.get(sessionId) !== delivery.compactionMarker) return current;
+              const updated = new Map(current);
+              updated.delete(sessionId);
+              return updated;
+            });
+          }
+          const latestInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
+          const latestRuntimeParts = (yield* Ref.get(promptRuntimeInstructions)).get(sessionId);
+          yield* instructionStateStore.upsertSession(sessionId, {
+            ...(latestInstructionState === undefined
+              ? {}
+              : { instructionState: latestInstructionState }),
+            ...(latestRuntimeParts === undefined ? {} : { runtimeParts: latestRuntimeParts }),
+          });
+        });
+        const commitPendingTurnDelivery = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          const delivery = context.pendingPromptDelivery;
+          if (delivery === null) return;
+          context.pendingPromptDelivery = null;
+          if (delivery.appContext !== undefined) {
+            yield* commitAcpAppContext({
+              context,
+              entries: delivery.appContext.entries,
+              compactionMarker: delivery.appContext.compactionMarker,
+              sequence: delivery.appContext.sequence,
+            });
+          }
+          yield* commitPromptDelivery(context.nativeThreadId, delivery);
         });
         const advertisedCommandNames = yield* SubscriptionRef.make(
           new Map<string, ReadonlySet<string>>(),
@@ -10792,7 +11240,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           function* (
             threadId: ThreadId | null,
             candidate: AcpSessionRuntime.AcpSessionRuntimeStartResult,
+            replacedSessionId?: string | null,
           ) {
+            const previousSessionId =
+              replacedSessionId === undefined ? yield* Ref.get(activeSessionId) : replacedSessionId;
             rememberTerminalEnvironment(
               candidate.sessionId,
               yield* readSessionTerminalEnvironment(threadId),
@@ -10806,6 +11257,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* Ref.set(activeInteractionMode, null);
             yield* Ref.set(promptInstructionStates, new Map());
             yield* Ref.set(promptRuntimeInstructions, new Map());
+            yield* instructionStateStore.deleteSessions(
+              previousSessionId !== null && previousSessionId !== candidate.sessionId
+                ? [candidate.sessionId, previousSessionId]
+                : [candidate.sessionId],
+            );
             yield* Ref.set(deliveredAppContext, new Map());
             yield* Ref.set(compactionMarkers, new Map());
             yield* Ref.set(completedCompactionIds, new Set());
@@ -10843,16 +11299,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // A new process is only needed when this one is gone or belongs to another thread:
         // replacing it ends the agent's terminals, and with them any dev server it started.
         const startFreshSession = Effect.fnUntraced(function* (threadId: ThreadId | null) {
-          if (threadId !== runtimeThreadId || (yield* Ref.get(runtimeRestartRequired))) {
+          const sameThread = threadId === runtimeThreadId;
+          const previousSessionId = sameThread ? yield* Ref.get(activeSessionId) : null;
+          if (!sameThread || (yield* Ref.get(runtimeRestartRequired))) {
             return yield* startReplacementAcpRuntime(threadId, (candidate) =>
-              commitReplacementSession(threadId, candidate),
+              commitReplacementSession(threadId, candidate, previousSessionId),
             );
           }
           const started = yield* runtime.newSession(
             acpMcpActivation(yield* readSessionMcpContext(threadId)),
           );
           yield* cancelPendingRuntimeRequests();
-          yield* commitReplacementSession(threadId, started);
+          yield* commitReplacementSession(threadId, started, previousSessionId);
           return started;
         });
 
@@ -10862,8 +11320,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           startAcpRuntime(input.threadId, input.initialNativeThreadId),
         );
         let started;
+        let resumedInitialSession = false;
         if (Result.isSuccess(initialStart)) {
           started = initialStart.success;
+          resumedInitialSession =
+            input.initialNativeThreadId !== undefined &&
+            started.sessionId === input.initialNativeThreadId;
         } else {
           const failedMethod =
             "method" in initialStart.failure ? initialStart.failure.method : undefined;
@@ -10883,6 +11345,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* readSessionTerminalEnvironment(input.threadId),
           );
           started = yield* startAcpRuntime(input.threadId);
+        }
+        if (!resumedInitialSession) {
+          yield* clearSessionInstructionState(started.sessionId);
         }
         yield* Ref.set(activeSessionId, started.sessionId);
         yield* Ref.set(
@@ -10960,6 +11425,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             activated.sessionId,
             yield* readSessionTerminalEnvironment(threadId),
           );
+          yield* hydrateSessionInstructionState(activated.sessionId);
           return activated;
         });
 
@@ -11597,6 +12063,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
           }
           if (settledStatus === "completed") {
+            yield* commitPendingTurnDelivery(context);
             // A quick worker's transcript can lag its roster. Retry once before the turn
             // subscriber leaves, without extending the turn or polling an idle transcript.
             for (const subagent of idleOutlivingSubagents.get(context.nativeThreadId)?.values() ??
@@ -12466,6 +12933,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           // Read delivery state after the awaits above, so a compaction that lands
           // while the prompt is prepared still resends the notes in this prompt.
           const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
+          const previousRuntimeParts = (yield* Ref.get(promptRuntimeInstructions)).get(sessionId);
           const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
           const deliveredContext = (yield* Ref.get(deliveredAppContext)).get(sessionId);
           const appContextEntries = unsentAcpAppContext(
@@ -12485,7 +12953,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const thoughtLevel = (yield* runtime.getConfigOptions).find(
             (option) => option.type === "select" && option.category === "thought_level",
           );
-          const runtimeInstructions = buildRuntimeInstructions({
+          const runtimeParts = buildRuntimeInstructionParts({
             agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,
@@ -12496,11 +12964,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               sessionSetup === null ||
               flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
           });
-          // The agent keeps its own history, so resend only after compaction or when the text changes.
-          const sendRuntimeInstructions =
-            !isNativeSlashCommand &&
-            (compactionMarker !== undefined ||
-              (yield* Ref.get(promptRuntimeInstructions)).get(sessionId) !== runtimeInstructions);
+          // The agent keeps its own history, so resend only after compaction or for changed parts.
+          const runtimeDelta = isNativeSlashCommand
+            ? undefined
+            : buildRuntimeInstructionsDelta(
+                runtimeParts,
+                compactionMarker !== undefined ? undefined : previousRuntimeParts,
+              );
           const promptText = flavor.buildAttachmentPrompt ? trimMessageText(text) : text;
           const prompt: Array<EffectAcpSchema.ContentBlock> =
             promptText.length > 0 ? [{ type: "text", text: promptText }] : [];
@@ -12519,13 +12989,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               })),
             );
           }
-          if (sendRuntimeInstructions) {
-            prompt.push({ type: "text", text: runtimeInstructions });
+          if (runtimeDelta !== undefined) {
+            prompt.push({ type: "text", text: runtimeDelta });
           }
           return {
             prompt,
             instructionState: text === messageText ? undefined : instructionState,
-            runtimeInstructions: sendRuntimeInstructions ? runtimeInstructions : undefined,
+            runtimeParts: runtimeDelta !== undefined ? runtimeParts : undefined,
             appContextEntries,
             compactionMarker,
           };
@@ -12547,45 +13017,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* resetPublishedCatalogKey;
           yield* Ref.set(activeSelection, null);
           yield* Ref.set(activeInteractionMode, null);
-          // A failed prompt may have been dropped, so the fresh runtime sends T3's notes again.
-          yield* Ref.set(promptInstructionStates, new Map());
-          yield* Ref.set(promptRuntimeInstructions, new Map());
+          // Preserve settled persisted state for resumed sessions; failed/aborted turns were never persisted.
+          const persisted = instructionStateStore.snapshotCachedInstanceState();
+          yield* Ref.set(promptInstructionStates, persisted.instructionStates);
+          yield* Ref.set(promptRuntimeInstructions, persisted.runtimeInstructions);
           yield* Ref.set(deliveredAppContext, new Map());
           yield* Ref.set(compactionMarkers, new Map());
           yield* Ref.set(completedCompactionIds, new Set());
           yield* Ref.set(snapshot, emptySnapshotState());
           return true;
-        });
-
-        const commitAcpAppContext = Effect.fnUntraced(function* (input: {
-          readonly context: ActiveAcpTurn;
-          readonly entries: ReadonlyArray<AcpAppContextEntry>;
-          readonly compactionMarker: symbol | undefined;
-          readonly sequence: number;
-        }) {
-          if (input.entries.length === 0) return;
-          if (
-            (yield* Ref.get(compactionMarkers)).get(input.context.nativeThreadId) !==
-            input.compactionMarker
-          ) {
-            return;
-          }
-          const freshEntries = input.entries.filter(
-            (entry) =>
-              (input.context.appContextCommittedSequence.get(entry.key) ?? 0) < input.sequence,
-          );
-          if (freshEntries.length === 0) return;
-          for (const entry of freshEntries) {
-            input.context.appContextCommittedSequence.set(entry.key, input.sequence);
-          }
-          yield* Ref.update(deliveredAppContext, (current) => {
-            const updated = new Map(current);
-            updated.set(
-              input.context.nativeThreadId,
-              mergeAcpAppContext(current.get(input.context.nativeThreadId), freshEntries),
-            );
-            return updated;
-          });
         });
 
         /** Follows a turn's `session/prompt`; a prompt-steer's prompt supersedes the one before. */
@@ -12653,31 +13093,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   // Record delivery only for this runtime: a replacement can reuse the session id.
                   // Grok cancels locally, refusals discard the prompt, and errors need a retry.
                   // Native compaction sends no prompt, and the compacted session needs the notes.
-                  if (settle.compactSession !== undefined) {
-                    yield* markSessionCompacted(context.nativeThreadId);
-                  } else if (
+                  const canRecordDelivery =
+                    settle.compactSession === undefined &&
                     result.stopReason !== "cancelled" &&
                     result.stopReason !== "refusal" &&
-                    result.stopReason !== "error"
-                  ) {
-                    const promptParts = settle.promptParts;
-                    yield* Ref.update(promptInstructionStates, (current) => {
-                      if (promptParts?.instructionState === undefined) return current;
-                      const updated = new Map(current);
-                      updated.set(context.nativeThreadId, promptParts.instructionState);
-                      return updated;
-                    });
-                    yield* Ref.update(promptRuntimeInstructions, (current) => {
-                      if (promptParts?.runtimeInstructions === undefined) return current;
-                      const updated = new Map(current);
-                      updated.set(context.nativeThreadId, promptParts.runtimeInstructions);
-                      return updated;
-                    });
+                    result.stopReason !== "error";
+                  const recordSettledDelivery = Effect.gen(function* () {
                     if (
                       !context.interrupted &&
                       !(context.finalized && context.finalizedStatus !== "completed")
                     ) {
-                      if (settle.appContext !== undefined) {
+                      if (context.pendingPromptDelivery !== null) {
+                        yield* commitPendingTurnDelivery(context);
+                      } else if (settle.appContext !== undefined) {
                         yield* commitAcpAppContext({
                           context,
                           entries: settle.appContext.entries,
@@ -12686,24 +13114,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         });
                       }
                     } else {
+                      context.pendingPromptDelivery = null;
                       rollbackOfferedAppContext();
                     }
-                    yield* Ref.update(compactionMarkers, (current) => {
-                      if (promptParts?.instructionState === undefined) return current;
-                      const observedMarker = promptParts.compactionMarker;
-                      if (
-                        observedMarker === undefined ||
-                        current.get(context.nativeThreadId) !== observedMarker
-                      )
-                        return current;
-                      const updated = new Map(current);
-                      updated.delete(context.nativeThreadId);
-                      return updated;
-                    });
-                  } else {
+                  });
+                  if (settle.compactSession !== undefined) {
+                    context.pendingPromptDelivery = null;
+                    yield* markSessionCompacted(context.nativeThreadId);
+                    if (context.finalized || followsAgentWorkState || superseded()) return;
+                  } else if (!canRecordDelivery) {
+                    context.pendingPromptDelivery = null;
                     rollbackOfferedAppContext();
+                    if (context.finalized || followsAgentWorkState || superseded()) return;
+                  } else if (context.finalized || followsAgentWorkState || superseded()) {
+                    yield* recordSettledDelivery;
+                    return;
                   }
-                  if (context.finalized || followsAgentWorkState || superseded()) return;
                   yield* cancelUnsettledReplyVerification(context);
                   // ACP v2 reports a failed prompt through its idle stop reason, not an RPC error.
                   const outcome =
@@ -12755,7 +13181,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     return;
                   }
                   if (hiddenFailure !== undefined) {
+                    context.pendingPromptDelivery = null;
+                    rollbackOfferedAppContext();
                     yield* requireRuntimeRestart;
+                  } else if (canRecordDelivery) {
+                    yield* recordSettledDelivery;
                   }
                   const failure =
                     hiddenFailure?.failure ??
@@ -13153,6 +13583,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               foregroundIdle: yield* Deferred.make<void>(),
               promptSequence: 0,
               outcomeResumed: false,
+              pendingPromptDelivery: null,
               promptSentAt: null,
               promptStarted,
               promptUsage: undefined,
@@ -13397,6 +13828,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     sequence: ++context.appContextSequence,
                   }
                 : undefined;
+            context.pendingPromptDelivery =
+              compactSession === undefined && promptParts !== null
+                ? {
+                    instructionState: promptParts.instructionState,
+                    runtimeParts: promptParts.runtimeParts,
+                    compactionMarker: promptParts.compactionMarker,
+                    ...(initialAppContext === undefined ? {} : { appContext: initialAppContext }),
+                  }
+                : null;
             yield* followPrompt(
               context,
               (superseded) =>
@@ -14808,6 +15248,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   yield* setActiveSessionSetup(forked);
                   yield* Ref.set(activeSelection, null);
                   yield* Ref.set(activeInteractionMode, null);
+                  yield* clearSessionInstructionState(forked.sessionId);
                   itemIdentityVersion = 2;
                   const now = yield* DateTime.now;
                   const providerThread = makeProviderThread({
