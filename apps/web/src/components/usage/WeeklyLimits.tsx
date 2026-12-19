@@ -1,9 +1,11 @@
+import { activeScheduledCodexReset } from "@t3tools/client-runtime/publicResetHistory";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { planQuotaTime, planRunOutTime } from "@t3tools/shared/usagePlanOutlook";
 import { QUOTA_STALE_MS, quotaDuration } from "@t3tools/shared/usageQuotaForecast";
 import { useGT } from "gt-react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { usePlanReadings } from "./PlanOutlook";
+import { useScheduledPublicReset } from "./useScheduledPublicReset";
 
 const shortTime = new Intl.DateTimeFormat(undefined, {
   timeZone: "America/Chicago",
@@ -25,6 +27,7 @@ export function WeeklyLimits({
 }) {
   const gt = useGT();
   const { now, plans } = usePlanReadings(environmentId, null, true);
+  const scheduledReset = useScheduledPublicReset();
   const trackedPlans = plans.filter((entry) => entry.tracked);
   if (trackedPlans.length === 0) return null;
   return (
@@ -44,27 +47,54 @@ export function WeeklyLimits({
         const expired = reading && reading.reset <= now;
         const remaining =
           reading && Number(reading.remaining.toFixed(plan.id === "gemini" ? 1 : 0));
+        const thibaultReset =
+          plan.id === "codex"
+            ? activeScheduledCodexReset(scheduledReset, reading?.reset, now)
+            : null;
+        const thibaultTime = thibaultReset
+          ? shortTime.format(thibaultReset.ms).replace(",", "")
+          : undefined;
         const forecast =
           reading && saved?.reset === reading.reset && saved.remaining === reading.remaining
             ? saved
             : undefined;
-        const runsOut = !expired && !old && forecast?.runsOutAt;
+        const runsOut =
+          !expired &&
+          !old &&
+          forecast?.runsOutAt &&
+          (!thibaultReset || forecast.runsOutAt < thibaultReset.ms)
+            ? forecast.runsOutAt
+            : undefined;
         const time =
           reading && (expired ? shortDay : shortTime).format(reading.reset).replace(",", "");
         const detail = !reading
-          ? gt`no reading yet`
+          ? thibaultTime
+            ? gt`Thibault reset ${{ time: thibaultTime }}`
+            : gt`no reading yet`
           : expired
             ? gt`reset ${{ time }} · waiting for a reading`
             : old
               ? gt`read ${{ age: quotaDuration(now - reading.observed) }} ago`
               : remaining === 0
-                ? gt`back ${{ time }}`
+                ? thibaultTime
+                  ? gt`back ${{ time: thibaultTime }} (Thibault)`
+                  : gt`back ${{ time }}`
                 : runsOut
                   ? gt`runs out ${{ time: shortTime.format(runsOut).replace(",", "") }}`
-                  : gt`resets ${{ time }}`;
+                  : thibaultTime
+                    ? gt`Thibault reset ${{ time: thibaultTime }}`
+                    : gt`resets ${{ time }}`;
+        const thibaultAnnouncement = thibaultReset?.reset.text.trim() ?? "";
+        const thibaultNote = thibaultReset
+          ? thibaultAnnouncement
+            ? gt`Thibault scheduled reset ${{ time: planQuotaTime(thibaultReset.ms, now) }}: “${{ announcement: thibaultAnnouncement }}”.`
+            : gt`Thibault scheduled reset ${{ time: planQuotaTime(thibaultReset.ms, now) }}.`
+          : "";
         const label =
           reading && !expired
-            ? gt`${{ plan: plan.short }}: ${{ remaining }}% of the week left, resets ${{ time: planQuotaTime(reading.reset, now) }}.`
+            ? thibaultReset
+              ? gt`${{ plan: plan.short }}: ${{ remaining }}% of the week left, natural weekly reset ${{ time: planQuotaTime(reading.reset, now) }}.`
+              : gt`${{ plan: plan.short }}: ${{ remaining }}% of the week left, resets ${{ time: planQuotaTime(reading.reset, now) }}.`
             : [
                 plan.short,
                 expired && reading
@@ -73,10 +103,10 @@ export function WeeklyLimits({
               ].join(". ");
         const prediction = runsOut
           ? gt`Predicted to run out about ${{ time: planRunOutTime(runsOut, now) }}.`
-          : !old && !expired && forecast?.unused !== undefined
+          : !old && !expired && !thibaultReset && forecast?.unused !== undefined
             ? gt`Prediction: about ${{ unused: Math.floor(forecast.unused) }}% unused at reset.`
             : "";
-        const description = [label, old && !expired ? detail : "", prediction]
+        const description = [label, thibaultNote, old && !expired ? detail : "", prediction]
           .filter(Boolean)
           .join(" ");
         return (

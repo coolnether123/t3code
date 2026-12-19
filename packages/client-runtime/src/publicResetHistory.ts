@@ -9,6 +9,8 @@ import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
 const ENDPOINT = "https://codex-resets.com/api/v1/resets?limit=100&order=desc";
+const STATUS_ENDPOINT = "https://codex-resets.com/api/v1/status";
+const SCHEDULED_RESET_POLL_MS = 10 * 60_000;
 const MAX_RESPONSE_BYTES = 1_000_000;
 const MAX_INTERVALS = 64;
 
@@ -19,6 +21,22 @@ export interface PublicResetAnnouncement {
   readonly text: string;
   readonly sourceType: "x_post" | "observed";
   readonly sourceUrl: string | null;
+}
+
+export interface ScheduledPublicReset {
+  readonly id: string;
+  readonly resetType: "regular";
+  readonly announcedAt: string;
+  readonly scheduledFor: string;
+  readonly text: string;
+  readonly sourceType: "x_post" | "observed";
+  readonly sourceUrl: string | null;
+}
+
+export interface ScheduledPublicResetSnapshot {
+  readonly scheduledReset: ScheduledPublicReset | null;
+  readonly checkedAt: number | null;
+  readonly status: "idle" | "loading" | "ready" | "unavailable";
 }
 
 export interface PublicResetHistory {
@@ -129,6 +147,58 @@ export function decodePublicResetHistory(
       ? a.id.localeCompare(b.id)
       : a.announcedAt.localeCompare(b.announcedAt),
   );
+}
+
+/** Decode the documented v1 status response for an active regular scheduled reset. */
+export function decodeScheduledPublicReset(
+  value: unknown,
+  now: number,
+): ScheduledPublicReset | null {
+  const root = object(value);
+  const meta = object(root?.meta);
+  const data = object(root?.data);
+  if (meta?.api_version !== "v1" || !instant(meta.generated_at) || !data) return null;
+  const scheduled = object(data.scheduled_reset);
+  if (!scheduled) return null;
+  const source = decodeSource(scheduled.source);
+  if (
+    scheduled.status !== "scheduled" ||
+    scheduled.reset_type !== "regular" ||
+    typeof scheduled.id !== "string" ||
+    !/^[A-Za-z0-9_-]{1,64}$/.test(scheduled.id) ||
+    !instant(scheduled.announced_at) ||
+    Date.parse(scheduled.announced_at) > now + 5 * 60_000 ||
+    !instant(scheduled.scheduled_for) ||
+    typeof scheduled.text !== "string" ||
+    scheduled.text.length > 20_000 ||
+    !source
+  ) {
+    return null;
+  }
+  return {
+    id: scheduled.id,
+    resetType: "regular",
+    announcedAt: scheduled.announced_at,
+    scheduledFor: scheduled.scheduled_for,
+    text: scheduled.text,
+    ...source,
+  };
+}
+
+/**
+ * Returns the active Thibault scheduled reset when it is still in the future and earlier than
+ * Codex's natural weekly reset (or when no Codex reading exists yet).
+ */
+export function activeScheduledCodexReset(
+  scheduledReset: ScheduledPublicReset | null,
+  naturalResetMs: number | undefined,
+  now: number,
+): { readonly reset: ScheduledPublicReset; readonly ms: number } | null {
+  if (!scheduledReset) return null;
+  const ms = Date.parse(scheduledReset.scheduledFor);
+  if (!Number.isFinite(ms) || ms <= now) return null;
+  if (naturalResetMs !== undefined && ms >= naturalResetMs) return null;
+  return { reset: scheduledReset, ms };
 }
 
 /** Regular announcements bound estimated periods. Banked grants need user redemption first. */
@@ -379,4 +449,170 @@ export function watchPublicResetHistory(onHistory: (history: PublicResetHistory)
       if (requestFiber) Effect.runFork(Fiber.interrupt(requestFiber));
     },
   };
+}
+
+const INITIAL_SCHEDULED_SNAPSHOT: ScheduledPublicResetSnapshot = {
+  scheduledReset: null,
+  checkedAt: null,
+  status: "idle",
+};
+
+let scheduledSnapshot: ScheduledPublicResetSnapshot = INITIAL_SCHEDULED_SNAPSHOT;
+const scheduledListeners = new Set<() => void>();
+let scheduledPending: Promise<ScheduledPublicReset | null> | null = null;
+let scheduledRequestFiber: Fiber.Fiber<ScheduledPublicResetSnapshot> | null = null;
+let scheduledPollFiber: Fiber.Fiber<number> | null = null;
+let scheduledVisibilityHandler: (() => void) | null = null;
+
+function isPageVisible(): boolean {
+  return typeof document === "undefined" || document.visibilityState !== "hidden";
+}
+
+function emitScheduledSnapshot(next: ScheduledPublicResetSnapshot) {
+  if (
+    scheduledSnapshot.status === next.status &&
+    scheduledSnapshot.checkedAt === next.checkedAt &&
+    JSON.stringify(scheduledSnapshot.scheduledReset) === JSON.stringify(next.scheduledReset)
+  ) {
+    return;
+  }
+  scheduledSnapshot = next;
+  for (const listener of scheduledListeners) listener();
+}
+
+export function getScheduledPublicResetSnapshot(): ScheduledPublicResetSnapshot {
+  return scheduledSnapshot;
+}
+
+/**
+ * Fetches `codex-resets.com/api/v1/status` once, joining concurrent callers and gracefully
+ * falling back on network, timeout, or schema errors.
+ */
+export function refreshScheduledPublicReset(): Promise<ScheduledPublicReset | null> {
+  if (scheduledPending) return scheduledPending;
+  const read = Effect.suspend(() =>
+    Effect.gen(function* () {
+      const client = yield* HttpClient.HttpClient;
+      const response = yield* client.get(STATUS_ENDPOINT);
+      if (response.status < 200 || response.status >= 300) {
+        return yield* new PublicResetHistoryUnavailable();
+      }
+      const body = yield* response.text;
+      if (body.length > MAX_RESPONSE_BYTES) {
+        return yield* new PublicResetHistoryUnavailable();
+      }
+      const document = yield* decodeJson(body);
+      const now = yield* Clock.currentTimeMillis;
+      const scheduledReset = decodeScheduledPublicReset(document, now);
+      return {
+        scheduledReset,
+        checkedAt: now,
+        status: "ready",
+      } satisfies ScheduledPublicResetSnapshot;
+    }).pipe(
+      Effect.timeout("10 seconds"),
+      Effect.catch(() =>
+        Effect.map(Clock.currentTimeMillis, (now): ScheduledPublicResetSnapshot => ({
+          scheduledReset: scheduledSnapshot.scheduledReset,
+          checkedAt: now,
+          status: "unavailable",
+        })),
+      ),
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+      Effect.provideService(FetchHttpClient.RequestInit, {
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        cache: "no-cache",
+        headers: { Accept: "application/json" },
+      }),
+    ),
+  );
+  if (scheduledSnapshot.status === "idle") {
+    emitScheduledSnapshot({ ...scheduledSnapshot, status: "loading" });
+  }
+  scheduledRequestFiber = Effect.runFork(read);
+  scheduledPending = Effect.runPromise(Fiber.join(scheduledRequestFiber))
+    .then(
+      (next) => {
+        emitScheduledSnapshot(next);
+        return next.scheduledReset;
+      },
+      () => {
+        emitScheduledSnapshot({
+          scheduledReset: scheduledSnapshot.scheduledReset,
+          checkedAt: DateTime.toEpochMillis(DateTime.nowUnsafe()),
+          status: "unavailable",
+        });
+        return scheduledSnapshot.scheduledReset;
+      },
+    )
+    .finally(() => {
+      scheduledPending = null;
+      scheduledRequestFiber = null;
+    });
+  return scheduledPending;
+}
+
+function maybeRefreshScheduledReset() {
+  if (!isPageVisible()) return;
+  const now = DateTime.toEpochMillis(DateTime.nowUnsafe());
+  if (
+    scheduledSnapshot.checkedAt === null ||
+    now - scheduledSnapshot.checkedAt >= SCHEDULED_RESET_POLL_MS
+  ) {
+    void refreshScheduledPublicReset();
+  }
+}
+
+/**
+ * Shared subscription for scheduled Codex resets. Polls every 10 minutes while visible and shares
+ * one request across all mounted subscribers (e.g. `WeeklyLimits` and `TodayQuotaStrip`).
+ */
+export function subscribeScheduledPublicReset(listener: () => void): () => void {
+  scheduledListeners.add(listener);
+  if (scheduledListeners.size === 1) {
+    scheduledPollFiber = Effect.runFork(
+      Effect.sync(maybeRefreshScheduledReset).pipe(Effect.repeat(Schedule.spaced("10 minutes"))),
+    );
+    if (typeof document !== "undefined") {
+      scheduledVisibilityHandler = () => {
+        if (document.visibilityState === "visible") maybeRefreshScheduledReset();
+      };
+      document.addEventListener("visibilitychange", scheduledVisibilityHandler);
+    }
+  }
+  return () => {
+    scheduledListeners.delete(listener);
+    if (scheduledListeners.size === 0) {
+      if (scheduledPollFiber !== null) {
+        Effect.runFork(Fiber.interrupt(scheduledPollFiber));
+        scheduledPollFiber = null;
+      }
+      if (scheduledVisibilityHandler !== null && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", scheduledVisibilityHandler);
+        scheduledVisibilityHandler = null;
+      }
+    }
+  };
+}
+
+/** Resets the module-level scheduled reset cache and timers; intended for tests only. */
+export function resetScheduledPublicResetStoreForTests() {
+  if (scheduledPollFiber !== null) {
+    Effect.runFork(Fiber.interrupt(scheduledPollFiber));
+    scheduledPollFiber = null;
+  }
+  if (scheduledVisibilityHandler !== null && typeof document !== "undefined") {
+    document.removeEventListener("visibilitychange", scheduledVisibilityHandler);
+    scheduledVisibilityHandler = null;
+  }
+  if (scheduledRequestFiber !== null) {
+    Effect.runFork(Fiber.interrupt(scheduledRequestFiber));
+    scheduledRequestFiber = null;
+  }
+  scheduledPending = null;
+  scheduledSnapshot = INITIAL_SCHEDULED_SNAPSHOT;
+  scheduledListeners.clear();
 }

@@ -1,4 +1,5 @@
 import { RegistryContext } from "@effect/atom-react";
+import { resetScheduledPublicResetStoreForTests } from "@t3tools/client-runtime/publicResetHistory";
 import {
   EnvironmentId,
   USAGE_CONTRACT_VERSION,
@@ -12,6 +13,7 @@ import { renderLocalizedMarkup } from "../../../test/renderLocalizedMarkup";
 import { render } from "../../../test/render";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
+import { TodayQuotaStrip } from "../otis/TodayQuotaStrip";
 import { WeeklyLimits } from "./WeeklyLimits";
 import { PlanOutlook } from "./PlanOutlook";
 
@@ -283,4 +285,128 @@ it("auto-hides disabled providers from WeeklyLimits and returns null when none a
     expect(empty.container.querySelector("section")).toBeNull();
     expect(empty.container.textContent).toBe("");
   }
+});
+
+it("shows Thibault's scheduled Codex reset in WeeklyLimits and TodayQuotaStrip without duplicating status requests", async () => {
+  resetScheduledPublicResetStoreForTests();
+  using _resetStore = {
+    [Symbol.dispose]() {
+      resetScheduledPublicResetStoreForTests();
+      vi.unstubAllGlobals();
+    },
+  };
+  const id = EnvironmentId.make("thibault-scheduled-reset");
+  // Sat Dec 19, 2026 12:00 PM CST (18:00Z).
+  // Thibault reset: Sat Dec 19, 2026 6:00 PM CST (2026-12-20T00:00:00.000Z).
+  // Codex natural weekly reset: Mon Dec 21, 2026 4:00 PM CST (2026-12-21T22:00:00.000Z).
+  const now = Date.parse("2026-12-19T18:00:00.000Z");
+  const naturalReset = Date.parse("2026-12-21T22:00:00.000Z");
+  const scheduledFor = "2026-12-20T00:00:00.000Z";
+  const announcement = "OK fine. Reset landing tomorrow by 4pm PST. Merry GPT-6.3 Astra.";
+  using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+
+  const fetchMock = vi.fn().mockImplementation(() =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          data: {
+            scheduled_reset: {
+              id: "2134162240869916889",
+              status: "scheduled",
+              reset_type: "regular",
+              announced_at: "2026-12-19T05:41:43.000Z",
+              scheduled_for: scheduledFor,
+              text: announcement,
+              source: {
+                type: "x_post",
+                author: "thsottiaux",
+                url: "https://x.com/thsottiaux/status/2134162240869916889",
+              },
+            },
+          },
+          meta: { api_version: "v1", generated_at: "2026-12-19T17:59:00.000Z" },
+        }),
+      ),
+    ),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  using scope = withPresentations(
+    new Map([
+      [
+        id,
+        {
+          serverConfig: {
+            providers: [
+              { enabled: false, driver: "claudeAgent" },
+              { enabled: true, driver: "codex" },
+              { enabled: true, driver: "antigravity" },
+            ],
+            weeklyPlanReadings: [
+              { plan: "codex", remaining: 0, observed: now - 60_000, reset: naturalReset },
+              { plan: "gemini", remaining: 78.5, observed: now - 60_000, reset: naturalReset },
+            ],
+          },
+        },
+      ],
+    ]),
+  );
+
+  await using screen = await render(
+    <RegistryContext.Provider value={scope.registry}>
+      <WeeklyLimits environmentId={id} onOpen={() => {}} />
+      <TodayQuotaStrip environmentId={id} />
+    </RegistryContext.Provider>,
+  );
+
+  // Both WeeklyLimits and TodayQuotaStrip subscribe, but only one status fetch is issued.
+  await expect.poll(() => fetchMock.mock.calls.length).toBe(1);
+  expect(String(fetchMock.mock.calls[0]![0])).toBe("https://codex-resets.com/api/v1/status");
+
+  const weeklyCodex = screen.container.querySelector("section button")!;
+  await expect.poll(() => weeklyCodex.textContent).toContain("back Sat 6 PM (Thibault)");
+  expect(weeklyCodex.textContent).not.toContain("Mon 4 PM");
+  const weeklyLabel = weeklyCodex.getAttribute("aria-label") ?? "";
+  expect(weeklyLabel).toContain("Sat 6 PM");
+  expect(weeklyLabel).toContain("Mon 4 PM");
+  expect(weeklyLabel).toContain(announcement);
+
+  const todayCodex = screen.container.querySelector('[data-today-quota-plan="codex"]')!;
+  expect(todayCodex.textContent).toContain("back Sat 6 PM (Thibault)");
+  const todayLabel = todayCodex.getAttribute("aria-label") ?? "";
+  expect(todayLabel).toContain("Sat 6 PM");
+  expect(todayLabel).toContain("Mon 4 PM");
+  expect(todayLabel).toContain(announcement);
+
+  // Once the scheduled reset time passes, WeeklyLimits falls back to Codex's natural weekly reset.
+  const afterNow = Date.parse("2026-12-20T00:05:00.000Z");
+  clock.mockReturnValue(afterNow);
+  using afterScope = withPresentations(
+    new Map([
+      [
+        id,
+        {
+          serverConfig: {
+            providers: [
+              { enabled: false, driver: "claudeAgent" },
+              { enabled: true, driver: "codex" },
+              { enabled: true, driver: "antigravity" },
+            ],
+            weeklyPlanReadings: [
+              { plan: "codex", remaining: 0, observed: afterNow - 60_000, reset: naturalReset },
+              { plan: "gemini", remaining: 78.5, observed: afterNow - 60_000, reset: naturalReset },
+            ],
+          },
+        },
+      ],
+    ]),
+  );
+  await using afterReset = await render(
+    <RegistryContext.Provider value={afterScope.registry}>
+      <WeeklyLimits environmentId={id} onOpen={() => {}} />
+    </RegistryContext.Provider>,
+  );
+  const fallbackCodex = afterReset.container.querySelector("section button")!;
+  expect(fallbackCodex.textContent).toContain("back Mon 4 PM");
+  expect(fallbackCodex.textContent).not.toContain("Thibault");
 });

@@ -22292,6 +22292,16 @@
   "e85e3bb3fc18125d": "Other limits",
   "0ac88875cade9780": ["about ", ["unused"], "% unused"],
   "ef91a7f8b7226a7e": ["resets ", ["time"]],
+  "c508abfaa8f5d505": ["Thibault scheduled reset ", ["time"], ": “", ["announcement"], "”."],
+  "144d714841fab4f3": ["Thibault scheduled reset ", ["time"], "."],
+  "820155363f1ce39d": [
+    ["plan"],
+    ": ",
+    ["remaining"],
+    "% of the week left, natural weekly reset ",
+    ["time"],
+    "."
+  ],
   "31beb34e8b4594e8": "Banked resets",
   "52f8de09e70f1a69": ["first expires ", ["time"]],
   "8c1e9eab4726fd83": "Plans",
@@ -22449,6 +22459,7 @@
   "11c8f6e866adf83b": "no reading yet",
   "5a7a42ad3bf9ac9a": ["reset ", ["time"], " · waiting for a reading"],
   "a108e70633636438": ["read ", ["age"], " ago"],
+  "da89658a69677704": ["back ", ["time"], " (Thibault)"],
   "4b06ddfbd60513d6": ["back ", ["time"]],
   "5cf1a96c5c953d26": ["runs out ", ["time"]],
   "23ecc48f0173494b": [["plan"], ": ", ["remaining"], "% of the week left, resets ", ["time"], "."],
@@ -22567,6 +22578,7 @@
   "bd285e910d8d3f7c": "Limited",
   "cd510d9826cff631": "Question",
   "5047a3dcde5a9f93": "Weekly quota",
+  "5bb6a5bc5eab60d6": ["Thibault reset ", ["time"]],
   "e45a59e149336d4a": "Group by category",
   "e8f3ccd588d134c0": [
     [
