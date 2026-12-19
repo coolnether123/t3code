@@ -1,7 +1,7 @@
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts";
 import { encodeSpeechPcm16 } from "@t3tools/shared/speech";
 import { expect, it, vi } from "vite-plus/test";
-import { stubGlobal } from "../../test/render";
+import { fakeTimers, stubGlobal } from "../../test/render";
 import {
   clearDictationStoreForTests,
   getDictationSession,
@@ -13,19 +13,21 @@ import { requestMicrophone } from "./requestMicrophone";
 
 function stubAudioCapture() {
   let receive: ((event: { data: Float32Array<ArrayBuffer> | "stopped" }) => void) | undefined;
-  const stopTrack = vi.fn();
+  const track = Object.assign(new EventTarget(), { stop: vi.fn(), muted: false });
+  const context = Object.assign(new EventTarget(), {
+    state: "running" as AudioContextState,
+    audioWorklet: { addModule: async () => {} },
+    createMediaStreamSource: () => ({ connect() {} }),
+    resume: async () => {},
+    close: async () => {},
+  });
   const resources = new DisposableStack();
   resources.use(
     stubGlobal(
       "AudioContext",
-      class {
-        audioWorklet = { addModule: async () => {} };
-        createMediaStreamSource() {
-          return { connect() {} };
-        }
-        resume = async () => {};
-        close = async () => {};
-      },
+      vi.fn(function () {
+        return context;
+      }),
     ),
   );
   resources.use(
@@ -47,12 +49,13 @@ function stubAudioCapture() {
     ),
   );
   const media = {
-    getTracks: () => [{ stop: stopTrack, addEventListener() {} }],
+    getTracks: () => [track],
   } as unknown as MediaStream;
   resources.use(vi.spyOn(navigator.mediaDevices, "getUserMedia").mockResolvedValue(media));
   return {
     feed: (data: Float32Array<ArrayBuffer>) => receive?.({ data }),
-    stopTrack,
+    track,
+    context,
     [Symbol.dispose]: () => resources.dispose(),
   };
 }
@@ -186,4 +189,90 @@ it("retains full audio and continuously flushes PCM16 to IndexedDB even with a s
 
   const wavBlob = await readDictationWavBlob(sessionId);
   expect(wavBlob?.size).toBe(44 + expectedPcm16.byteLength);
+});
+
+function setupCapture() {
+  const microphone = stubAudioCapture();
+  const onError = vi.fn();
+  const capture = createBrowserPcmCapture(
+    { getMicrophoneId: () => "headset", onLevel: vi.fn(), onError },
+    async () => ({ locale: "en", transcribe: async () => "" }),
+  );
+  const abort = new AbortController();
+  return {
+    ...microphone,
+    onError,
+    recorder: capture.recorder,
+    async start() {
+      await capture.transcriber.prepare({ signal: abort.signal });
+      await capture.recorder.prepareToRecordAsync(abort.signal);
+      capture.recorder.record();
+    },
+    [Symbol.dispose]() {
+      abort.abort();
+      capture.cancelRecording();
+      if (capture.recorder.uri) capture.deleteRecording(capture.recorder.uri);
+      microphone[Symbol.dispose]();
+    },
+  };
+}
+
+it("allows brief microphone rerouting but reports a persistent mute at startup or mid-recording", async () => {
+  using capture = setupCapture();
+  using _timers = fakeTimers();
+  capture.track.muted = true;
+  await capture.start();
+  vi.advanceTimersByTime(1_500);
+  expect(capture.onError).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ code: "microphone-disconnected" }),
+  );
+  capture.onError.mockClear();
+  capture.track.muted = false;
+  capture.track.dispatchEvent(new Event("unmute"));
+  capture.track.dispatchEvent(new Event("mute"));
+  capture.track.dispatchEvent(new Event("unmute"));
+  vi.advanceTimersByTime(1_500);
+  expect(capture.onError).not.toHaveBeenCalled();
+  capture.track.dispatchEvent(new Event("mute"));
+  vi.advanceTimersByTime(1_500);
+  expect(capture.onError).toHaveBeenCalledOnce();
+});
+
+it("rejects a context that stays suspended after resume and reports suspension during recording", async () => {
+  using capture = setupCapture();
+  capture.context.state = "suspended";
+  await expect(capture.start()).rejects.toThrow("Microphone processing failed.");
+  expect(capture.track.stop).toHaveBeenCalledOnce();
+  capture.context.state = "running";
+  await capture.start();
+  capture.context.state = "suspended";
+  capture.context.dispatchEvent(new Event("statechange"));
+  expect(capture.onError).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ code: "microphone-failed" }),
+  );
+});
+
+it("reports a failure when the microphone delivers only digital silence", async () => {
+  using capture = setupCapture();
+  await capture.start();
+  for (let i = 0; i < 49; i++) capture.feed(new Float32Array(1_600));
+  expect(capture.onError).not.toHaveBeenCalled();
+  capture.feed(new Float32Array(1_600));
+  expect(capture.onError).toHaveBeenCalledOnce();
+});
+
+it("keeps a recording whose source goes digitally silent after real audio", async () => {
+  using capture = setupCapture();
+  await capture.start();
+  capture.feed(new Float32Array(1_600).fill(0.1));
+  for (let i = 0; i < 100; i++) capture.feed(new Float32Array(1_600));
+  capture.feed(new Float32Array(1_600).fill(0.2));
+  await capture.recorder.stop();
+  expect(capture.onError).not.toHaveBeenCalled();
+  const uri = capture.recorder.uri;
+  expect(uri).not.toBeNull();
+  const pcm = new Float32Array(await (await fetch(uri!)).arrayBuffer());
+  expect(pcm).toHaveLength(102 * 1_600);
+  expect(pcm[0]).toBeCloseTo(0.1);
+  expect(pcm.at(-1)).toBeCloseTo(0.2);
 });

@@ -25,6 +25,10 @@ import { randomUUID } from "../lib/utils";
 import { appendDictationChunk, createDictationSession } from "../lib/voiceRecordingStore";
 
 const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
+const MUTED_TRACK_GRACE_MS = 1_500;
+// Worklet chunks are 16 kHz. A source that has sent only exact zeros since recording began is
+// dead (muted at the OS, volume 0). Zeros after real audio can be a noise gate, so they never count.
+const DIGITAL_SILENCE_SAMPLES = 16_000 * 5;
 
 // ~1.5 seconds of 16 kHz mono PCM16 (32 KB/s) per IndexedDB chunk write.
 const DEFAULT_FLUSH_INTERVAL_MS = 1_500;
@@ -74,6 +78,7 @@ export function createBrowserPcmCapture(
   let stopAcceptingAudio: (() => void) | undefined;
   let feed: ((pcm: Float32Array) => void) | undefined;
   let recordingStarted: (() => void) | undefined;
+  let mutedTimeout: ReturnType<typeof setTimeout> | undefined;
   let stopped:
     | { readonly resolve: () => void; readonly reject: (error: Error) => void }
     | undefined;
@@ -176,6 +181,8 @@ export function createBrowserPcmCapture(
     void flushPendingPcm16();
     clearFlushTimer();
     removeFlushListeners?.();
+    clearTimeout(mutedTimeout);
+    mutedTimeout = undefined;
     worklet?.disconnect();
     worklet?.port.close();
     worklet = undefined;
@@ -242,10 +249,18 @@ export function createBrowserPcmCapture(
         captureSignal.throwIfAborted();
         const node = new AudioWorkletNode(context, "t3-pcm-capture", { channelCount: 1 });
         worklet = node;
+        const reportDisconnected = () => {
+          if (stream !== captured) return;
+          input.onError({
+            ...translatableMessage(msg("The microphone disconnected.")),
+            code: "microphone-disconnected",
+          });
+        };
+        let silentSamples = 0;
         node.port.onmessage = ({
           data,
         }: MessageEvent<Float32Array<ArrayBuffer> | number | "stopped">) => {
-          if (captureSignal.aborted) return;
+          if (captureSignal.aborted || worklet !== node) return;
           if (data === "stopped") {
             stopped?.resolve();
             return;
@@ -273,29 +288,48 @@ export function createBrowserPcmCapture(
               }
             }
           }
+          if (silentSamples < DIGITAL_SILENCE_SAMPLES) {
+            if (data.some((sample) => sample !== 0)) silentSamples = Infinity;
+            else {
+              silentSamples += data.length;
+              if (silentSamples >= DIGITAL_SILENCE_SAMPLES) reportDisconnected();
+            }
+          }
         };
-        node.onprocessorerror = () => {
+        const reportProcessingFailed = () => {
           const error = translatableError(msg("Microphone processing failed."));
           stopped?.reject(error);
           input.onError({ ...messageFromError(error), code: "microphone-failed" });
         };
-        for (const track of captured.getTracks())
-          track.addEventListener(
-            "ended",
-            () =>
-              input.onError({
-                ...translatableMessage(msg("The microphone disconnected.")),
-                code: "microphone-disconnected",
-              }),
-            {
-              once: true,
-            },
-          );
+        node.onprocessorerror = reportProcessingFailed;
+        const startMutedGrace = () => {
+          clearTimeout(mutedTimeout);
+          mutedTimeout = setTimeout(reportDisconnected, MUTED_TRACK_GRACE_MS);
+        };
+        for (const track of captured.getTracks()) {
+          track.addEventListener("ended", reportDisconnected, { once: true });
+          // A muted track delivers only silence, which keeps the speech socket alive forever.
+          // Brief mutes happen when the OS reroutes audio, so give the track a moment to recover.
+          track.addEventListener("mute", () => {
+            if (stream === captured) startMutedGrace();
+          });
+          track.addEventListener("unmute", () => {
+            if (stream !== captured) return;
+            clearTimeout(mutedTimeout);
+            mutedTimeout = undefined;
+          });
+          if (track.muted) startMutedGrace();
+        }
         context.createMediaStreamSource(captured).connect(node);
         // The processor emits silence, keeping the graph active without microphone playback.
         node.connect(context.destination);
         await context.resume();
         captureSignal.throwIfAborted();
+        if (context.state !== "running")
+          throw translatableError(msg("Microphone processing failed."));
+        context.addEventListener("statechange", () => {
+          if (audioContext === context && context.state !== "running") reportProcessingFailed();
+        });
       } catch (error) {
         cleanupCapture();
         throw error;
