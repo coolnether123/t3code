@@ -10,12 +10,14 @@ import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type EnvironmentMachineKind,
+  isDelegatedAppThread,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
   ArrowUpRightIcon,
   BellRingIcon,
+  CheckIcon,
   CircleAlertIcon,
   MessageCircleQuestionIcon,
   ShieldAlertIcon,
@@ -23,6 +25,7 @@ import {
 import { useState } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
+import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { cn } from "../../lib/utils";
 import { useQuietThreadShells } from "../../state/entities";
 import {
@@ -31,7 +34,7 @@ import {
   usePrimaryEnvironmentId,
 } from "../../state/environments";
 import { useEnvironmentScope } from "../../state/session";
-import { environmentThreadShells } from "../../state/threads";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { QuickAnswerBody, sidebarWaiting, type SidebarWaiting } from "../sidebar/QuickAnswerBody";
 import { Badge } from "../ui/badge";
@@ -73,11 +76,18 @@ export function selectTodayNeedsYouItems(input: {
   const candidates: NeedsYouItem[] = [];
   for (const thread of input.threads) {
     if (thread.archivedAt !== null || thread.source.deletedAt !== null) continue;
+    if (
+      thread.settledOverride === "settled" ||
+      (thread.settledAt !== null && thread.settledOverride !== "active")
+    ) {
+      continue;
+    }
     if (thread.snoozedUntil !== null) {
       const snoozedUntilMs = Date.parse(thread.snoozedUntil);
       if (!Number.isNaN(snoozedUntilMs) && snoozedUntilMs > input.nowMs) continue;
     }
     if (
+      isDelegatedAppThread(thread.source) ||
       isShownUnderParent(
         { environmentId: thread.environmentId, threadId: thread.id },
         thread.lineage,
@@ -90,6 +100,9 @@ export function selectTodayNeedsYouItems(input: {
     const waiting = sidebarWaiting(thread);
     const priority = resolvePriority(status, waiting);
     if (priority === null) continue;
+    if (priority === 2 && thread.source.createdBy !== "user" && thread.pinnedAt === null) {
+      continue;
+    }
     const requestId =
       thread.source.pendingRuntimeRequest?.id ??
       (waiting?.kind === "request" ? (waiting.id ?? null) : null);
@@ -166,10 +179,25 @@ function NeedsYouCard({
   const gt = useGT();
   const { thread, status, waiting } = item;
   const canOperate = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
+  const settleThread = useOrchestrationCommand(threadEnvironment.settle);
+  const [settling, setSettling] = useState(false);
   const pill = statusPillMeta(status, waiting, gt);
   const ref = scopeThreadRef(thread.environmentId, thread.id);
   const fallbackDetail =
     waiting === null ? (thread.runtime?.lastError ?? thread.source.lastError ?? null) : null;
+
+  const handleSettle = async () => {
+    if (settling) return;
+    setSettling(true);
+    try {
+      await settleThread({
+        environmentId: thread.environmentId,
+        input: { threadId: thread.id },
+      });
+    } finally {
+      setSettling(false);
+    }
+  };
 
   return (
     <article
@@ -210,15 +238,29 @@ function NeedsYouCard({
           </div>
           <h3 className="text-sm leading-snug font-semibold text-foreground">{thread.title}</h3>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="min-h-11 shrink-0 sm:min-h-9"
-          onClick={() => void onOpen(ref)}
-        >
-          <span>{gt`Open chat`}</span>
-          <ArrowUpRightIcon aria-hidden className="size-3.5" />
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {canOperate ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="min-h-11 shrink-0 sm:min-h-9"
+              disabled={settling}
+              onClick={() => void handleSettle()}
+            >
+              <CheckIcon aria-hidden className="size-3.5" />
+              <span>{gt`Settle`}</span>
+            </Button>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-h-11 shrink-0 sm:min-h-9"
+            onClick={() => void onOpen(ref)}
+          >
+            <span>{gt`Open chat`}</span>
+            <ArrowUpRightIcon aria-hidden className="size-3.5" />
+          </Button>
+        </div>
       </div>
 
       {waiting !== null ? (

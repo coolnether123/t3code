@@ -44,6 +44,9 @@ function makeThreadShell(input: {
   updatedAt?: string;
   archivedAt?: string | null;
   snoozedUntil?: string | null;
+  settledOverride?: "settled" | "active" | null;
+  settledAt?: string | null;
+  createdBy?: "user" | "agent";
   hasPendingApprovals?: boolean;
   hasPendingUserInput?: boolean;
   pendingRuntimeRequest?: EnvironmentThreadShell["source"]["pendingRuntimeRequest"];
@@ -106,8 +109,8 @@ function makeThreadShell(input: {
     updatedAt,
     archivedAt: input.archivedAt ?? null,
     deletedAt: null,
-    settledOverride: null,
-    settledAt: null,
+    settledOverride: input.settledOverride ?? null,
+    settledAt: input.settledAt ?? null,
     unsettledAt: null,
     snoozedUntil: input.snoozedUntil ?? null,
     snoozedAt: null,
@@ -117,8 +120,8 @@ function makeThreadShell(input: {
     pullRequests: [],
     lastVisitedAt: null,
     source: {
-      createdBy: "user",
-      creationSource: "web",
+      createdBy: input.createdBy ?? "user",
+      creationSource: input.createdBy === "agent" ? "server" : "web",
       id,
       projectId,
       title: input.title,
@@ -399,6 +402,23 @@ it("renders TodayQuotaStrip (hiding disabled Claude) and unified PC/Elora Needs 
       snoozedUntil: "2099-01-01T00:00:00.000Z",
       hasPendingApprovals: true,
     }),
+    // Already-settled thread should be excluded.
+    makeThreadShell({
+      environmentId: "env:pc",
+      id: "thread-settled",
+      title: "Settled failed run",
+      settledOverride: "settled",
+      settledAt: NOW_ISO,
+      failed: true,
+    }),
+    // Agent-spawned background failed thread without approval/question should be excluded.
+    makeThreadShell({
+      environmentId: "env:pc",
+      id: "thread-agent-bg",
+      title: "Agent worker quota hit",
+      createdBy: "agent",
+      failed: true,
+    }),
   ];
 
   const operateSession = {
@@ -460,6 +480,13 @@ it("renders TodayQuotaStrip (hiding disabled Claude) and unified PC/Elora Needs 
       approvalCalls.push(target);
       return Effect.succeed({ sequence: 1 });
     });
+  const settleCalls: Array<unknown> = [];
+  using _settleThread = vi
+    .spyOn(threadEnvironment.settle, "run")
+    .mockImplementation((_reg, target) => {
+      settleCalls.push(target);
+      return Effect.succeed({ sequence: 2 });
+    });
 
   const read: TodayReadFn = (_environmentId, input) => {
     if (input.body) return Promise.resolve({ rows: "[]", fetchedAt: FIXED_NOW });
@@ -509,6 +536,23 @@ it("renders TodayQuotaStrip (hiding disabled Claude) and unified PC/Elora Needs 
   expect(needsYou.textContent).toContain("PC morning brief");
   expect(needsYou.textContent).not.toContain("Duplicate relay mirror");
   expect(needsYou.textContent).not.toContain("Snoozed approval");
+  expect(needsYou.textContent).not.toContain("Settled failed run");
+  expect(needsYou.textContent).not.toContain("Agent worker quota hit");
+
+  // One-tap Settle button dispatches threadEnvironment.settle directly.
+  const firstSettleButton = needsYou.querySelector("button[type='button']") as HTMLButtonElement;
+  expect(firstSettleButton.textContent).toContain("Settle");
+  firstSettleButton.click();
+  await vi.waitFor(() =>
+    expect(settleCalls).toEqual([
+      {
+        environmentId: eloraEnvId,
+        input: {
+          threadId: eloraThreadId,
+        },
+      },
+    ]),
+  );
 
   // Inline quick-approve directly dispatches respondToApproval for Elora!
   await page.getByRole("button", { name: "Approve", exact: true }).click();
