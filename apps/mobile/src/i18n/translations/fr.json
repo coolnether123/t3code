@@ -8127,7 +8127,13 @@
   "82aeb2358dc16045": ["En attente de ", ["groups"]],
   "1bd9dfcadea4c554": ["Exécution de ", ["groups"]],
   "5caab9cd43475707": ["En attente de toi · ", ["kind"]],
-  "ece450a743ee54dc": ["En attente de toi · ", { "i": 1, "v": "v" }],
+  "ece450a743ee54dc": [
+    "En attente de toi · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3e1325a7c4923f84": "Attend ton action",
   "94d9357656f20c22": ["En attente de toi · ", ["tasks"]],
   "d0a56145cb89b208": "En attente d’un sous-agent",
@@ -13697,7 +13703,14 @@
   "9f93cd2411723c4a": "Appuyez longuement sur un fil. Choisissez « Plus » → « Ajouter au groupe » ou, s’il est déjà groupé, « Plus » → « Groupe ». Les forks et les fils lancés par l’agent rejoignent automatiquement le groupe. Les sous-agents restent à part.",
   "3842b7c563d94e76": "Appuyez longuement sur un fil. Dans « Plus » puis « Organiser » si présent, choisissez « Ajouter au groupe » ou « Déplacer vers le groupe ». Les forks et les fils lancés par l’agent rejoignent automatiquement le groupe. Les sous-agents restent à part.",
   "47cd1f3aafc890ef": [
-    ["count", "plural", { "one": [["shown"], " fil"], "other": [["shown"], " fils"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " fil"],
+        "other": [["shown"], " fils"]
+      }
+    ]
   ],
   "5ca008b1629ffacb": ["Pull requests : ", ["count"]],
   "3e9a8eef15d24479": "Affiche les fils du groupe.",
@@ -14438,6 +14451,86 @@
       {
         "one": ["Tentative de supprimer un widget de l’écran d’accueil ", ["count"], " fois"],
         "other": ["Tentative de supprimer des widgets de l’écran d’accueil ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "e8f3ccd588d134c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read Today items ", ["count"], " time"],
+        "other": ["Read Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0c4c642269165342": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read Today items ", ["count"], " time"],
+        "other": ["Tried to read Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7cb8bfe744b2c706": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Updated Today items ", ["count"], " time"],
+        "other": ["Updated Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7ee4e11ec549c5ac": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to update Today items ", ["count"], " time"],
+        "other": ["Tried to update Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0f9723ffecdcf108": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read Body log ", ["count"], " time"],
+        "other": ["Read Body log ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a503dbe708d190db": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read Body log ", ["count"], " time"],
+        "other": ["Tried to read Body log ", ["count"], " times"]
+      }
+    ]
+  ],
+  "12afc8074c5fea93": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Logged a Body check-in ", ["count"], " time"],
+        "other": ["Logged Body check-ins ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a6cb8901b3d99b1f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to log a Body check-in ", ["count"], " time"],
+        "other": ["Tried to log Body check-ins ", ["count"], " times"]
       }
     ]
   ],

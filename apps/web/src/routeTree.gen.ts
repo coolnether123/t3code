@@ -22,6 +22,7 @@ import { Route as ProjectsProjectKeyRouteImport } from './routes/projects.$proje
 import { Route as ChatWorkflowsRouteImport } from './routes/_chat.workflows'
 import { Route as ChatUsageResetsRouteImport } from './routes/_chat.usage-resets'
 import { Route as ChatUsageRouteImport } from './routes/_chat.usage'
+import { Route as ChatTodayRouteImport } from './routes/_chat.today'
 import { Route as ChatSettingsRouteImport } from './routes/_chat.settings'
 import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-requests'
 import { Route as ChatNewRouteImport } from './routes/_chat.new'
@@ -121,6 +122,11 @@ const ChatUsageResetsRoute = ChatUsageResetsRouteImport.update({
 const ChatUsageRoute = ChatUsageRouteImport.update({
   id: '/usage',
   path: '/usage',
+  getParentRoute: () => ChatRoute,
+} as any)
+const ChatTodayRoute = ChatTodayRouteImport.update({
+  id: '/today',
+  path: '/today',
   getParentRoute: () => ChatRoute,
 } as any)
 const ChatSettingsRoute = ChatSettingsRouteImport.update({
@@ -326,6 +332,7 @@ export interface FileRoutesByFullPath {
   '/new': typeof ChatNewRoute
   '/pull-requests': typeof ChatPullRequestsRoute
   '/settings': typeof ChatSettingsRouteWithChildren
+  '/today': typeof ChatTodayRoute
   '/usage': typeof ChatUsageRoute
   '/usage-resets': typeof ChatUsageResetsRoute
   '/workflows': typeof ChatWorkflowsRoute
@@ -375,6 +382,7 @@ export interface FileRoutesByTo {
   '/new': typeof ChatNewRoute
   '/pull-requests': typeof ChatPullRequestsRoute
   '/settings': typeof ChatSettingsRouteWithChildren
+  '/today': typeof ChatTodayRoute
   '/usage': typeof ChatUsageRoute
   '/usage-resets': typeof ChatUsageResetsRoute
   '/workflows': typeof ChatWorkflowsRoute
@@ -427,6 +435,7 @@ export interface FileRoutesById {
   '/_chat/new': typeof ChatNewRoute
   '/_chat/pull-requests': typeof ChatPullRequestsRoute
   '/_chat/settings': typeof ChatSettingsRouteWithChildren
+  '/_chat/today': typeof ChatTodayRoute
   '/_chat/usage': typeof ChatUsageRoute
   '/_chat/usage-resets': typeof ChatUsageResetsRoute
   '/_chat/workflows': typeof ChatWorkflowsRoute
@@ -480,6 +489,7 @@ export interface FileRouteTypes {
     | '/new'
     | '/pull-requests'
     | '/settings'
+    | '/today'
     | '/usage'
     | '/usage-resets'
     | '/workflows'
@@ -529,6 +539,7 @@ export interface FileRouteTypes {
     | '/new'
     | '/pull-requests'
     | '/settings'
+    | '/today'
     | '/usage'
     | '/usage-resets'
     | '/workflows'
@@ -580,6 +591,7 @@ export interface FileRouteTypes {
     | '/_chat/new'
     | '/_chat/pull-requests'
     | '/_chat/settings'
+    | '/_chat/today'
     | '/_chat/usage'
     | '/_chat/usage-resets'
     | '/_chat/workflows'
@@ -723,6 +735,13 @@ declare module '@tanstack/react-router' {
       path: '/usage'
       fullPath: '/usage'
       preLoaderRoute: typeof ChatUsageRouteImport
+      parentRoute: typeof ChatRoute
+    }
+    '/_chat/today': {
+      id: '/_chat/today'
+      path: '/today'
+      fullPath: '/today'
+      preLoaderRoute: typeof ChatTodayRouteImport
       parentRoute: typeof ChatRoute
     }
     '/_chat/settings': {
@@ -1051,6 +1070,7 @@ interface ChatRouteChildren {
   ChatNewRoute: typeof ChatNewRoute
   ChatPullRequestsRoute: typeof ChatPullRequestsRoute
   ChatSettingsRoute: typeof ChatSettingsRouteWithChildren
+  ChatTodayRoute: typeof ChatTodayRoute
   ChatUsageRoute: typeof ChatUsageRoute
   ChatUsageResetsRoute: typeof ChatUsageResetsRoute
   ChatWorkflowsRoute: typeof ChatWorkflowsRoute
@@ -1065,6 +1085,7 @@ const ChatRouteChildren: ChatRouteChildren = {
   ChatNewRoute: ChatNewRoute,
   ChatPullRequestsRoute: ChatPullRequestsRoute,
   ChatSettingsRoute: ChatSettingsRouteWithChildren,
+  ChatTodayRoute: ChatTodayRoute,
   ChatUsageRoute: ChatUsageRoute,
   ChatUsageResetsRoute: ChatUsageResetsRoute,
   ChatWorkflowsRoute: ChatWorkflowsRoute,

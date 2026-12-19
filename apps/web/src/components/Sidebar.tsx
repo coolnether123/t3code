@@ -269,7 +269,7 @@ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { OtisChat } from "./sidebar/OtisChat";
-import { Today } from "./otis/Today";
+import { TodayNavButton } from "./sidebar/TodayNavButton";
 import { WeeklyLimits } from "./usage/WeeklyLimits";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
@@ -1232,6 +1232,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           (thread) =>
             !(thread.environmentId === primaryEnvironmentId && thread.id === otisThreadId),
         );
+  const isTodayRoute = routeUtilityPathname === "/today" || routeUtilityPathname === "/today/";
   const isOtisRoute =
     otisThreadId !== null &&
     primaryEnvironmentId !== null &&
@@ -3708,10 +3709,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           <SidebarGroup className="z-[1]">
             {primaryEnvironmentId && (
               <>
-                <Today
-                  key={primaryEnvironmentId}
+                <TodayNavButton
                   environmentId={primaryEnvironmentId}
-                  onOpen={navigateToThread}
+                  isActive={isTodayRoute}
+                  onOpen={() => {
+                    if (isMobile) setOpenMobile(false);
+                    void router.navigate({ to: "/today" });
+                  }}
                 />
                 <OtisChat
                   environmentId={primaryEnvironmentId}

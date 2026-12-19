@@ -8830,7 +8830,13 @@
   "82aeb2358dc16045": ["Oczekiwanie na ", ["groups"]],
   "1bd9dfcadea4c554": ["Uruchomiono ", ["groups"]],
   "5caab9cd43475707": ["Czeka na ciebie · ", ["kind"]],
-  "ece450a743ee54dc": ["Czeka na ciebie · ", { "i": 1, "v": "v" }],
+  "ece450a743ee54dc": [
+    "Czeka na ciebie · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3e1325a7c4923f84": "Czeka na ciebie",
   "94d9357656f20c22": ["Czeka na ciebie · ", ["tasks"]],
   "d0a56145cb89b208": "Oczekiwanie na subagenta",
@@ -15516,6 +15522,86 @@
         "many": ["Próbowano usunąć widżety ekranu początkowego ", ["count"], " razy"],
         "one": ["Próbowano usunąć widżet ekranu początkowego ", ["count"], " raz"],
         "other": ["Próbowano usunąć widżety ekranu początkowego ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "e8f3ccd588d134c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read Today items ", ["count"], " time"],
+        "other": ["Read Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0c4c642269165342": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read Today items ", ["count"], " time"],
+        "other": ["Tried to read Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7cb8bfe744b2c706": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Updated Today items ", ["count"], " time"],
+        "other": ["Updated Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7ee4e11ec549c5ac": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to update Today items ", ["count"], " time"],
+        "other": ["Tried to update Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0f9723ffecdcf108": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read Body log ", ["count"], " time"],
+        "other": ["Read Body log ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a503dbe708d190db": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read Body log ", ["count"], " time"],
+        "other": ["Tried to read Body log ", ["count"], " times"]
+      }
+    ]
+  ],
+  "12afc8074c5fea93": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Logged a Body check-in ", ["count"], " time"],
+        "other": ["Logged Body check-ins ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a6cb8901b3d99b1f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to log a Body check-in ", ["count"], " time"],
+        "other": ["Tried to log Body check-ins ", ["count"], " times"]
       }
     ]
   ],

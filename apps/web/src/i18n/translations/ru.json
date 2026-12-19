@@ -14771,9 +14771,17 @@
   "a661f89e7f2fe3d8": "Keep your check-ins going.",
   "13cc2360ec39b835": "4 weeks",
   "bbd8183129454121": "3 months",
-  "c011eb89810bf920": "Refresh Today to try again.",
   "213a8bcf3e1eef7b": "Today is unavailable. Try refreshing.",
+  "1325e1fbd8cb47c5": "Today breadcrumb",
+  "695c74d389da0c6b": "Today spaces",
   "574450b7afe457be": "Check the latest request from Support and decide if it needs a reply.",
+  "3d351df57c2cb22f": "Reopened",
+  "3fc6b9c6e30c7af2": "Follow-up",
+  "633f65d58334779f": ["Your turn · ", ["days"], "d"],
+  "585819e58407f97f": "Your turn",
+  "4a03d4040d4bac7b": ["Waiting on Support · ", ["days"], "d"],
+  "2a51c90ab78190d4": "Waiting on Support",
+  "8e4718c779c60cce": "Settled",
   "47765d5ae58682e4": "Details and chat",
   "7f5a37821edc1814": "Разрешено",
   "86a2917f997a6e61": "Разрешить",
@@ -16341,6 +16349,8 @@
   "ee3a20f49c8b9af2": ["Готов к ревью #", ["number"]],
   "e5fcab747adf049d": "Сразу отметить готовым к ревью",
   "9f25feb90583ab95": "Переоткрыть",
+  "287d52a35240767c": "I did my part",
+  "30699181d47b1f9d": "Approve draft",
   "257dd12afa7a13d4": ["Переоткрыть #", ["number"]],
   "9cf3a541a162820a": "Переоткрыть сразу",
   "69f7891b457c0e93": [
@@ -20720,9 +20730,12 @@
   "e76f381d3f106ee1": "Checking your log…",
   "af8e6ba5148658cb": "steps",
   "ae55fa1b05eeaa44": "Waiting for today’s steps",
+  "08ad780d58cfbb6e": [["steps"], " steps"],
+  "38594f99c2cb7d6c": [["steps"], " steps · ", ["share"], "% of your usual"],
   "30f8d5e8375ea38e": "Learning your usual day",
   "e8e75e9ed28f3e5a": [["share"], "% of your usual"],
   "caea1aeed88d3054": [["done"], " of 4 check-ins"],
+  "abe0df3ecf030c27": "Open Body",
   "4976b01c10035e0d": [["run"], "-day streak"],
   "46f874ca74114c7a": "Check in",
   "9058dcfac6b102ab": "Tap again to clear",
@@ -20793,6 +20806,9 @@
   "dfadfb85adac3786": "After clearance, see your first month of entries.",
   "36c03399aa09b933": "Compare weeks you logged.",
   "77403f494f42a3a6": "Review your routine over the year.",
+  "0fc98cce5f790cc2": "Updated just now",
+  "b6968b2b41c61a83": ["Updated ", ["minutes"], "m ago"],
+  "0b118fec4a13b40d": ["Updated ", ["hours"], "h ago"],
   "87a8aa2d2ec7fee1": [
     [
       "count",
@@ -20960,6 +20976,9 @@
   "96f46fc6fb6f61f4": ["Изменить ", ["label"]],
   "a6163bffd6001d73": "Добавить провайдер 1Password",
   "bb3d45845cb2f870": "Личный",
+  "53f9c8e2d790a3a5": "Work",
+  "af3679eaa9caad80": "Search items",
+  "8afc625013d95e1e": "Search items…",
   "bfea440b9c1f4c9d": "Сохранить изменения",
   "8fce5b783b71ed3f": [
     "Переменные провайдеров в ",
@@ -22173,20 +22192,28 @@
   "d1d949bdfb407c57": "no entry",
   "0b457f71b777b4f4": [["label"], ", last 28 days. ", ["when"], ": ", ["reading"]],
   "8e36ff3003ac6e70": "Back to Today",
-  "05df597d4b71d8e7": "Sorting check",
+  "e65a13c53552be40": "Review / Sorting",
+  "ffc496cb9263d570": "Categories",
+  "cc61c0e08d01bcfe": "All",
   "61411a08bf6cc7b4": "Checking your saved items…",
   "dbffebd17e3a8bc6": "No saved items came through. Refresh to check the PC again.",
+  "18dfe808d54a02cd": "No items match your current filter.",
   "d8ae34aadd6b81cf": "Nothing to review.",
-  "7375af6e4c9385ae": "Nothing open here. Waiting and finished items are in Sorting check.",
+  "9fb7a855fb5cf0f7": "Nothing open here. Waiting and finished items are in Review / Sorting.",
+  "edbf20fd9c940163": "Clear filters",
   "13689d1fd091c903": "Moved to waiting.",
   "ab515702d83c1e35": "Marked done.",
+  "5a1f11b5f59b5cc3": "Connect to an environment to view Today.",
   "c6bdd243e17a383d": "Mail is partial. Texts need pairing on the PC.",
-  "c56942e90ea71457": "More open items",
-  "d1d771e699c043f1": "Group by section",
   "6dc87884bb52f240": "Group by urgency",
   "d86886a34af1a58b": "Work group",
+  "7691276982a1b7c4": ["Showing ", ["shown"], " of ", ["total"], " items"],
   "19f0ccf85dcd47ad": "Approved locally",
   "c01ab1d4ea65a399": "Draft only",
+  "db31c4f222340261": "Approve draft only",
+  "bda0259837dd8ba6": "Start chat",
+  "511ee3c284b29a42": "Talk it through",
+  "24d75a88a968bcb3": ["Show more (", ["count"], " remaining)"],
   "e5ff1b8fe8ba62ee": "Варианты в каждом меню откладывания, от ближайшего. День недели означает ближайший после сегодняшнего.",
   "afdaed9cb0f89a4b": "Сбросить варианты откладывания к значению по умолчанию",
   "66a753ad66627601": "На сегодня уже прошло",
@@ -23431,7 +23458,8 @@
   "cddc988a3dec56bf": "Использует последний коммит удалённой ветки, которую отслеживает базовая ветка, даже если её имя отличается. Иначе использует одноимённую ветку на origin. Если удалённой ветки нет, используется локальная.",
   "16c4d5f3c37666d0": "Сбросить «Начинать с удалённой ветки» к значению по умолчанию",
   "d013fecdabd3c75f": "По умолчанию начинать новые рабочие деревья с удалённой ветки",
-  "3ab752795d341dcb": "Create an Otis chat in A:\\Dev with full access and Claude Opus 5.5 on high effort?",
+  "072a2d0b8ef1c755": "Otis #1",
+  "cb47472064b22ec9": "Create an Otis #1 chat in A:\\Dev with full access?",
   "bfbf352793bf99c7": "Create chat",
   "2fbd421139ce3c29": "Назад",
   "c4828c33d09ed09c": "Вперёд",
@@ -25304,6 +25332,7 @@
   "7fb7ec3e37bcad13": "Не удалось сохранить. Попробуйте ещё раз.",
   "a1cf50ddc345b7f3": "Поиск архивных тредов",
   "7396d44bd1e6a2d7": "Очистить поиск",
+  "e45a59e149336d4a": "Group by category",
   "17465962a6b31078": "Нет подходящих архивных тредов",
   "bf48d23c0e9359d6": "Попробуйте другое название, проект или окружение.",
   "50423d47fe8e463f": "Эта копия не может устанавливать обновления. Запускайте AppImage напрямую или установите пакет .deb в Ubuntu или Debian.",
@@ -25478,6 +25507,86 @@
         "many": ["Попытка удалить виджеты экрана «Домой»: ", ["count"], " раз"],
         "one": ["Попытка удалить виджет экрана «Домой»: ", ["count"], " раз"],
         "other": ["Попытка удалить виджеты экрана «Домой»: ", ["count"], " раза"]
+      }
+    ]
+  ],
+  "e8f3ccd588d134c0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read Today items ", ["count"], " time"],
+        "other": ["Read Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0c4c642269165342": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read Today items ", ["count"], " time"],
+        "other": ["Tried to read Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7cb8bfe744b2c706": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Updated Today items ", ["count"], " time"],
+        "other": ["Updated Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7ee4e11ec549c5ac": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to update Today items ", ["count"], " time"],
+        "other": ["Tried to update Today items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0f9723ffecdcf108": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read Body log ", ["count"], " time"],
+        "other": ["Read Body log ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a503dbe708d190db": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read Body log ", ["count"], " time"],
+        "other": ["Tried to read Body log ", ["count"], " times"]
+      }
+    ]
+  ],
+  "12afc8074c5fea93": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Logged a Body check-in ", ["count"], " time"],
+        "other": ["Logged Body check-ins ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a6cb8901b3d99b1f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to log a Body check-in ", ["count"], " time"],
+        "other": ["Tried to log Body check-ins ", ["count"], " times"]
       }
     ]
   ],

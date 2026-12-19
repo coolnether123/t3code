@@ -1,4 +1,4 @@
-import { readToday, readBody } from "./today.ts";
+import * as Today from "./today.ts";
 import { LegacyUsageRpcGroup } from "@t3tools/contracts";
 import * as UsageResetCheck from "./usage/UsageResetCheck.ts";
 import {
@@ -3419,6 +3419,7 @@ const layerWsRpc = (
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
+        const today = yield* Today.TodayService;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4567,15 +4568,17 @@ const layerWsRpc = (
               if (input.body) {
                 if (input.mode !== "Personal" || input.action)
                   return { rows: "[]", error: "Body is personal." };
-                return { rows: "[]", body: yield* readBody(input.body) };
+                const bodyResult = yield* today.readBody(input.body, { refresh: input.refresh });
+                return { rows: "[]", body: bodyResult.body, fetchedAt: bodyResult.fetchedAt };
               }
-              const result = yield* readToday(input);
+              const result = yield* today.read(input);
               if (!(input.action === "chat" || input.action === "talk"))
-                return { rows: result.rows };
+                return { rows: result.rows, fetchedAt: result.fetchedAt };
               const provider = (yield* HostProcess.Environment).OTIS_TODAY_CHRISTINE_CLAUDE;
               if (!provider || !result.title || !input.id || !result.model)
                 return {
                   rows: result.rows,
+                  fetchedAt: result.fetchedAt,
                   error: "Connect Christine’s Claude account in Today settings first.",
                 };
               const key =
@@ -4596,7 +4599,12 @@ const layerWsRpc = (
                 const project = (yield* projectStore.listShells()).find(
                   (entry) => entry.title === "Otis",
                 );
-                if (!project) return { rows: result.rows, error: "Open the Otis project first." };
+                if (!project)
+                  return {
+                    rows: result.rows,
+                    fetchedAt: result.fetchedAt,
+                    error: "Open the Otis project first.",
+                  };
                 yield* dispatch({
                   type: "thread.create",
                   commandId: key + ":create",
@@ -4628,7 +4636,7 @@ const layerWsRpc = (
                   dispatchMode: { type: "queue_after_active" },
                 });
               }
-              return { rows: result.rows, thread: threadId };
+              return { rows: result.rows, thread: threadId, fetchedAt: result.fetchedAt };
             },
             Effect.orElseSucceed(() => ({
               rows: "[]",

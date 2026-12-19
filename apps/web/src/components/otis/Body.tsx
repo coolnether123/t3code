@@ -1,6 +1,7 @@
 import { useGT } from "gt-react";
 import {
   ActivityIcon,
+  ArrowRightIcon,
   BeefIcon,
   CalendarDaysIcon,
   CheckIcon,
@@ -432,20 +433,100 @@ function Review({ days, className }: { days: readonly BodyDay[]; className: stri
   );
 }
 
+export function bodyCheckInProgress(snapshot: BodySnapshot | null | undefined): number | null {
+  if (!snapshot) return null;
+  const now = bodyDays(snapshot).at(-1);
+  if (!now) return null;
+  return [now.bed ?? now.wake, now.protein, now.mobility, now.walk].filter(
+    (value) => value !== undefined,
+  ).length;
+}
+
+export function BodySummaryStrip({
+  snapshot,
+  onOpen,
+}: {
+  readonly snapshot: BodySnapshot | null | undefined;
+  readonly onOpen: () => void;
+}) {
+  const gt = useGT();
+  const format = useFormat();
+  if (!snapshot) return null;
+  const days = bodyDays(snapshot);
+  const now = days.at(-1);
+  if (!now) return null;
+  const steps = now.steps ?? 0;
+  const goal = usual(days, "steps");
+  const share = goal ? Math.round((steps / goal) * 100) : undefined;
+  const done = [now.bed ?? now.wake, now.protein, now.mobility, now.walk].filter(
+    (value) => value !== undefined,
+  ).length;
+  const run = streak(days, "steps");
+
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex w-full flex-wrap items-center gap-4 rounded-xl border bg-card px-4 py-3 text-left transition-colors hover:bg-accent/40"
+    >
+      <span className="relative grid size-12 shrink-0 place-items-center">
+        <svg viewBox="0 0 120 120" aria-hidden className="absolute inset-0 -rotate-90">
+          <Ring r={52} value={share ?? 0} className="stroke-primary" />
+          <Ring r={40} value={done * 25} className="stroke-success" />
+        </svg>
+        <span className="text-2xs font-semibold tabular-nums">{done}/4</span>
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="text-sm font-semibold">{gt`Body`}</span>
+          <span className="text-xs text-muted-foreground">{format.date(now.day)}</span>
+          {run > 1 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-foreground/10 px-2 py-0.5 text-xs font-medium">
+              <FlameIcon aria-hidden className="size-3.5 text-warning" />
+              {gt`${{ run }}-day streak`}
+            </span>
+          )}
+        </span>
+        <span className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5 tabular-nums">
+            <span className="size-2 shrink-0 rounded-full bg-primary" />
+            {now.steps === undefined
+              ? gt`Waiting for today’s steps`
+              : share === undefined
+                ? gt`${{ steps: format.count(steps) }} steps`
+                : gt`${{ steps: format.count(steps) }} steps · ${{ share }}% of your usual`}
+          </span>
+          <span className="inline-flex items-center gap-1.5 tabular-nums">
+            <span className="size-2 shrink-0 rounded-full bg-success" />
+            {gt`${{ done }} of 4 check-ins`}
+          </span>
+        </span>
+      </span>
+      <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+        {gt`Open Body`}
+        <ArrowRightIcon aria-hidden className="size-3.5" />
+      </span>
+    </button>
+  );
+}
+
 export function Body({
   snapshot,
   busy,
   failed,
   send,
+  alwaysExpanded = false,
 }: {
   snapshot: BodySnapshot | undefined;
   busy: boolean;
   failed: boolean;
   send: (request: BodyRequest) => unknown;
+  alwaysExpanded?: boolean;
 }) {
   const gt = useGT();
   const format = useFormat();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(alwaysExpanded);
+  const expanded = alwaysExpanded || open;
   const [minutes, setMinutes] = useState("");
   const days = snapshot ? bodyDays(snapshot) : [];
   const now = days.at(-1);
@@ -565,62 +646,74 @@ export function Body({
   const awaitingWake = turnedIn !== undefined && turnedIn > (latest?.wake ?? 0);
   const custom = now.walk !== undefined && !presets.includes(now.walk);
 
-  return (
-    <section aria-label={gt`Body`} className="mb-3 grid gap-3">
-      <button
-        type="button"
-        className={cn(
-          card,
-          "flex w-full items-center gap-4 text-left transition-[scale] duration-150 active:scale-[0.99]",
-        )}
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
-        <span className="relative grid size-32 shrink-0 place-items-center">
-          <svg viewBox="0 0 120 120" aria-hidden className="absolute inset-0 -rotate-90">
-            <Ring r={52} value={share ?? 0} className="stroke-primary" />
-            <Ring r={40} value={done * 25} className="stroke-success" />
-          </svg>
-          <span className="text-center leading-none">
-            <span className="block text-xl font-bold tabular-nums">{format.count(steps)}</span>
-            <span className="text-2xs text-muted-foreground">{gt`steps`}</span>
-          </span>
+  const summaryBody = (
+    <>
+      <span className="relative grid size-32 shrink-0 place-items-center">
+        <svg viewBox="0 0 120 120" aria-hidden className="absolute inset-0 -rotate-90">
+          <Ring r={52} value={share ?? 0} className="stroke-primary" />
+          <Ring r={40} value={done * 25} className="stroke-success" />
+        </svg>
+        <span className="text-center leading-none">
+          <span className="block text-xl font-bold tabular-nums">{format.count(steps)}</span>
+          <span className="text-2xs text-muted-foreground">{gt`steps`}</span>
         </span>
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center justify-between gap-2">
-            <span className="text-xl font-semibold">{gt`Body`}</span>
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center justify-between gap-2">
+          <span className="text-xl font-semibold">{gt`Body`}</span>
+          {!alwaysExpanded && (
             <ChevronDownIcon
               aria-hidden
               className={cn(
                 "size-5 text-muted-foreground transition-transform",
-                open && "rotate-180",
+                expanded && "rotate-180",
               )}
             />
-          </span>
-          <span className="block text-sm text-muted-foreground">{format.date(now.day)}</span>
-          <span className="mt-2 flex items-center gap-2">
-            <span className="size-2.5 shrink-0 rounded-full bg-primary" />
-            {now.steps === undefined
-              ? gt`Waiting for today’s steps`
-              : share === undefined
-                ? gt`Learning your usual day`
-                : gt`${{ share }}% of your usual`}
-          </span>
-          <span className="flex items-center gap-2">
-            <span className="size-2.5 shrink-0 rounded-full bg-success" />
-            {gt`${{ done }} of 4 check-ins`}
-          </span>
-          {run > 1 && (
-            <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-foreground/10 px-2 py-0.5 text-sm font-medium">
-              <FlameIcon aria-hidden className="size-4 text-warning" />
-              {gt`${{ run }}-day streak`}
-            </span>
           )}
         </span>
-      </button>
+        <span className="block text-sm text-muted-foreground">{format.date(now.day)}</span>
+        <span className="mt-2 flex items-center gap-2">
+          <span className="size-2.5 shrink-0 rounded-full bg-primary" />
+          {now.steps === undefined
+            ? gt`Waiting for today’s steps`
+            : share === undefined
+              ? gt`Learning your usual day`
+              : gt`${{ share }}% of your usual`}
+        </span>
+        <span className="flex items-center gap-2">
+          <span className="size-2.5 shrink-0 rounded-full bg-success" />
+          {gt`${{ done }} of 4 check-ins`}
+        </span>
+        {run > 1 && (
+          <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-foreground/10 px-2 py-0.5 text-sm font-medium">
+            <FlameIcon aria-hidden className="size-4 text-warning" />
+            {gt`${{ run }}-day streak`}
+          </span>
+        )}
+      </span>
+    </>
+  );
+
+  return (
+    <section aria-label={gt`Body`} className="mb-3 grid gap-4">
+      {alwaysExpanded ? (
+        <div className={cn(card, "flex flex-wrap items-center gap-5")}>{summaryBody}</div>
+      ) : (
+        <button
+          type="button"
+          className={cn(
+            card,
+            "flex w-full items-center gap-4 text-left transition-[scale] duration-150 active:scale-[0.99]",
+          )}
+          aria-expanded={expanded}
+          onClick={() => setOpen(!open)}
+        >
+          {summaryBody}
+        </button>
+      )}
       {retry}
-      {open && (
-        <div className="grid items-start gap-3 motion-safe:animate-step-in sm:grid-cols-2">
+      {expanded && (
+        <div className="grid items-start gap-4 motion-safe:animate-step-in sm:grid-cols-2">
           <div className={column}>
             <div className={cn(card, "order-1")} aria-busy={busy}>
               <header className="flex items-baseline justify-between gap-2">

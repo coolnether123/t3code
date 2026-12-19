@@ -84,5 +84,6 @@ export * from "./clientRpcPermissions.ts";
 export * from "./otisUsage.ts";
 export * from "./resetCheck.ts";
 export * from "./communityCheck.ts";
+export * from "./today.ts";
 
 export * from "./readAloud.ts";
