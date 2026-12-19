@@ -532,3 +532,145 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
 });
+
+it("populates real approval, waiting-question, and error bodies with structured notification data", async () => {
+  await using app = setup();
+  // Seed baseline running threads before starting so transitions emit notifications.
+  const baseApprove = toV2ThreadShell({
+    ...thread,
+    id: "thread-approve",
+    title: "Deploy release",
+  });
+  const baseQuestion = toV2ThreadShell({
+    ...thread,
+    id: "thread-question",
+    title: "Schema migration",
+  });
+  const baseFail = toV2ThreadShell({
+    ...thread,
+    id: "thread-fail",
+    title: "Nightly test run",
+  });
+  state.shells.set("one", {
+    status: "live",
+    snapshot: Option.some({ threads: [baseApprove, baseQuestion, baseFail] }),
+  });
+  app.start();
+
+  // 1. Approval with real prompt text
+  state.shells.set("one", {
+    status: "live",
+    snapshot: Option.some({
+      threads: [
+        {
+          ...baseApprove,
+          pendingRuntimeRequest: {
+            id: "req-approve-1",
+            kind: "command",
+            createdAt: SHELL_NOW,
+            text: "Run pnpm deploy:prod?",
+            userOnly: false,
+          },
+        },
+        baseQuestion,
+        baseFail,
+      ],
+    }),
+  });
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  const approval = TestNotification.sent[0]!;
+  expect(approval.title).toBe("Approval needed · Deploy release");
+  expect(approval.options.body).toBe("Run pnpm deploy:prod?");
+  expect(approval.options.data).toEqual({
+    category: "approval",
+    environmentId: EnvironmentId.make("one"),
+    threadId: "thread-approve",
+    threadTitle: "Deploy release",
+    requestId: "req-approve-1",
+    requestKind: "command",
+    userOnly: false,
+    isWaitingQuestion: false,
+    url: "/one/thread-approve",
+  });
+
+  // 2. Completion with waitingQuestion
+  state.shells.set("one", {
+    status: "live",
+    snapshot: Option.some({
+      threads: [
+        baseApprove,
+        {
+          ...toV2ThreadShell({
+            ...thread,
+            id: "thread-question",
+            title: "Schema migration",
+            latestTurn: {
+              turnId: "turn-q",
+              state: "completed",
+              completedAt: "2026-09-13T07:05:00.000Z",
+            },
+          }),
+          waitingQuestion: {
+            id: "msg-q",
+            text: "Should I backfill old rows too?",
+          },
+        },
+        baseFail,
+      ],
+    }),
+  });
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
+  const question = TestNotification.sent[1]!;
+  expect(question.title).toBe("Thread completed · Schema migration");
+  expect(question.options.body).toBe("Should I backfill old rows too?");
+  expect(question.options.data).toEqual({
+    category: "input",
+    environmentId: EnvironmentId.make("one"),
+    threadId: "thread-question",
+    threadTitle: "Schema migration",
+    requestId: null,
+    requestKind: null,
+    userOnly: false,
+    isWaitingQuestion: true,
+    url: "/one/thread-question",
+  });
+
+  // 3. Failure with lastError
+  state.shells.set("one", {
+    status: "live",
+    snapshot: Option.some({
+      threads: [
+        baseApprove,
+        baseQuestion,
+        {
+          ...toV2ThreadShell({
+            ...thread,
+            id: "thread-fail",
+            title: "Nightly test run",
+            latestTurn: {
+              turnId: "turn-fail",
+              state: "error",
+              completedAt: "2026-09-13T07:06:00.000Z",
+            },
+          }),
+          lastError: "Provider session exited unexpectedly",
+        },
+      ],
+    }),
+  });
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(3));
+  const failure = TestNotification.sent[2]!;
+  expect(failure.title).toBe("Thread failed · Nightly test run");
+  expect(failure.options.body).toBe("Provider session exited unexpectedly");
+  expect(failure.options.data).toEqual({
+    category: "failure",
+    environmentId: EnvironmentId.make("one"),
+    threadId: "thread-fail",
+    threadTitle: "Nightly test run",
+    requestId: null,
+    requestKind: null,
+    userOnly: false,
+    isWaitingQuestion: false,
+    url: "/one/thread-fail",
+  });
+});

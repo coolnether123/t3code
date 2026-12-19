@@ -1225,6 +1225,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
+  const otisThread =
+    otisThreadId === null || primaryEnvironmentId === null
+      ? null
+      : (rawListedThreads.find(
+          (thread) => thread.environmentId === primaryEnvironmentId && thread.id === otisThreadId,
+        ) ?? null);
   const listedThreads =
     otisThreadId === null || primaryEnvironmentId === null
       ? rawListedThreads
@@ -3720,6 +3726,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 <OtisChat
                   environmentId={primaryEnvironmentId}
                   isActive={isOtisRoute}
+                  thread={otisThread}
                   onResolvedThreadId={setOtisThreadId}
                   onOpen={(id) => {
                     if (isMobile) setOpenMobile(false);

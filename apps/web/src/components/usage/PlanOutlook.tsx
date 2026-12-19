@@ -40,14 +40,20 @@ export function usePlanReadings(
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
   const presentation = environmentId ? presentations.get(environmentId) : undefined;
   const providers = presentation?.serverConfig?.providers;
+  const hasProviders = Array.isArray(providers) && providers.length > 0;
   const plans = PLANS.map((plan) => {
+    const tracked =
+      !hasProviders ||
+      providers.some(
+        (provider) => provider.enabled && planForProvider(provider.driver)?.id === plan.id,
+      );
     const live = providers?.find(
       (provider) => provider.enabled && planForProvider(provider.driver)?.id === plan.id,
     )?.usageLimits;
     const saved = presentation?.serverConfig?.weeklyPlanReadings?.find(
       (reading) => reading.plan === plan.id,
     );
-    return { plan, live, saved, outlook: weeklyPlanOutlook(summary, plan, live, now) };
+    return { plan, tracked, live, saved, outlook: weeklyPlanOutlook(summary, plan, live, now) };
   });
   const nextReset = Math.min(
     ...plans.flatMap(({ outlook, saved }) =>
@@ -167,7 +173,7 @@ function Possibility({
 
 function UsageSinceYesterday({
   plan,
-  outlook,
+  outlook: _outlook,
   environmentId,
   now,
 }: {

@@ -57,6 +57,8 @@ import { SidebarInset } from "../ui/sidebar";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { Body, BodySummaryStrip, bodyCheckInProgress } from "./Body";
+import { TodayNeedsYou } from "./TodayNeedsYou";
+import { TodayQuotaStrip } from "./TodayQuotaStrip";
 
 export type TodaySpace = TodayMode | "Body";
 const PAGE_SIZE = 40;
@@ -75,6 +77,7 @@ export function TodayPage() {
           params: buildThreadRouteParams(ref),
         })
       }
+      onOpenUsage={() => navigate({ to: "/usage" })}
     />
   );
 }
@@ -82,6 +85,7 @@ export function TodayPage() {
 export interface TodayWorkspaceProps {
   readonly environmentId: EnvironmentId | null;
   readonly onOpen: (ref: ScopedThreadRef) => unknown;
+  readonly onOpenUsage?: (() => unknown) | undefined;
   readonly read?: TodayReadFn | undefined;
   readonly initialSpace?: TodaySpace | undefined;
 }
@@ -89,6 +93,7 @@ export interface TodayWorkspaceProps {
 export function TodayWorkspace({
   environmentId,
   onOpen,
+  onOpenUsage,
   read,
   initialSpace = "Personal",
 }: TodayWorkspaceProps) {
@@ -511,6 +516,15 @@ export function TodayWorkspace({
           </WorkspaceBreadcrumb>
           <div className="min-w-0 flex-1" />
           <div
+            className="hidden items-center [-webkit-app-region:no-drag] md:flex"
+            data-workspace-titlebar-controls
+          >
+            <TodayQuotaStrip
+              environmentId={environmentId}
+              onOpenUsage={onOpenUsage ? () => void onOpenUsage() : undefined}
+            />
+          </div>
+          <div
             className="flex items-center gap-2 [-webkit-app-region:no-drag]"
             data-workspace-titlebar-controls
           >
@@ -531,8 +545,17 @@ export function TodayWorkspace({
           </div>
         </WorkspacePageHeader>
 
+        <TodayQuotaStrip
+          environmentId={environmentId}
+          onOpenUsage={onOpenUsage ? () => void onOpenUsage() : undefined}
+          className="border-b border-border/60 bg-background px-4 py-1.5 md:hidden"
+        />
+
         <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-5 sm:px-6 lg:px-8">
+            {space !== "Body" && (
+              <TodayNeedsYou primaryEnvironmentId={environmentId} onOpen={onOpen} />
+            )}
             <div className="flex flex-wrap items-center gap-3">
               <div
                 role="group"
