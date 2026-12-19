@@ -124,11 +124,20 @@ function kindForMode(mode: number): IndexEntryStat["kind"] {
 export function restatIndex(
   parsed: ParsedIndex,
   stats: ReadonlyArray<IndexEntryStat | undefined>,
-  // False where files carry no executable bit (Windows): Git's recorded mode is kept as is.
-  options: { readonly verify: boolean; readonly executableBit: boolean },
+  options: {
+    readonly verify: boolean;
+    /** False where files carry no executable bit (Windows): Git's recorded mode is kept as is. */
+    readonly executableBit: boolean;
+    /** False when `core.symlinks` is disabled so Git checks out symlinks as regular files. */
+    readonly symlinks?: boolean;
+    /** False on Windows where Git's `lstat` records `dev = 0` and `ino = 0` in the index. */
+    readonly devIno?: boolean;
+  },
 ): Uint8Array | null {
   const bytes = new Uint8Array(parsed.bytes);
   const view = new DataView(bytes.buffer);
+  const symlinks = options.symlinks ?? true;
+  const devIno = options.devIno ?? true;
   // Two tracked paths on one file, as on a case-insensitive volume, cannot both match.
   const files = new Set<string>();
   for (const [index, entry] of parsed.entries.entries()) {
@@ -139,9 +148,10 @@ export function restatIndex(
       if (kind !== "directory") return null;
       continue;
     }
+    const expectedKind = !symlinks && kind === "symlink" ? "file" : kind;
     const regular = (value: IndexEntryStat["kind"]) =>
       !options.executableBit && value === "executable" ? "file" : value;
-    if (regular(stat.kind) !== regular(kind)) return null;
+    if (regular(stat.kind) !== regular(expectedKind)) return null;
     if (kind !== "directory") {
       const file = `${stat.dev}:${stat.ino}`;
       if (files.has(file)) return null;
@@ -160,8 +170,8 @@ export function restatIndex(
     view.setUint32(offset + 4, stat.ctimeNanoseconds);
     view.setUint32(offset + 8, stat.mtimeSeconds);
     view.setUint32(offset + 12, stat.mtimeNanoseconds);
-    view.setUint32(offset + 16, stat.dev);
-    view.setUint32(offset + 20, stat.ino);
+    view.setUint32(offset + 16, devIno ? stat.dev : 0);
+    view.setUint32(offset + 20, devIno ? stat.ino : 0);
     view.setUint32(offset + 28, stat.uid);
     view.setUint32(offset + 32, stat.gid);
     view.setUint32(offset + 36, stat.size);

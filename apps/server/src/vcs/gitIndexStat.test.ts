@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
 
@@ -74,10 +75,16 @@ const statAll = (root: string, paths: ReadonlyArray<string>) =>
     }
   });
 
+const getHostIndexOptions = Effect.map(HostProcess.Platform, (platform) => {
+  const posix = platform !== "win32";
+  return { executableBit: posix, symlinks: posix, devIno: posix } as const;
+});
+
 // The fixtures need symlinks.
 describe.skipIf(!symlinksSupported)("restatIndex", () => {
   it.effect("makes Git trust copied files without reading them", () =>
     Effect.gen(function* () {
+      const hostIndexOptions = yield* getHostIndexOptions;
       const { root, repo, sourceIndex, copy } = yield* makeCopiedCheckout;
       const parsed = parseIndex(NodeFS.readFileSync(sourceIndex));
       assert.isNotNull(parsed);
@@ -93,7 +100,7 @@ describe.skipIf(!symlinksSupported)("restatIndex", () => {
 
       const restated = restatIndex(parsed!, statAll(copy, paths), {
         verify: true,
-        executableBit: true,
+        ...hostIndexOptions,
       });
       assert.isNotNull(restated);
       const copyIndex = NodePath.join(root, "copy.index");
@@ -112,21 +119,23 @@ describe.skipIf(!symlinksSupported)("restatIndex", () => {
 
   it.effect("rejects a copy whose file no longer matches what Git recorded", () =>
     Effect.gen(function* () {
+      const hostIndexOptions = yield* getHostIndexOptions;
       const { sourceIndex, copy } = yield* makeCopiedCheckout;
       const parsed = parseIndex(NodeFS.readFileSync(sourceIndex))!;
       const paths = parsed.entries.map((entry) => entry.path);
       NodeFS.writeFileSync(NodePath.join(copy, "a.txt"), "ALPHA\n");
       assert.isNull(
-        restatIndex(parsed, statAll(copy, paths), { verify: true, executableBit: true }),
+        restatIndex(parsed, statAll(copy, paths), { verify: true, ...hostIndexOptions }),
       );
       assert.isNotNull(
-        restatIndex(parsed, statAll(copy, paths), { verify: false, executableBit: true }),
+        restatIndex(parsed, statAll(copy, paths), { verify: false, ...hostIndexOptions }),
       );
     }),
   );
 
   it.effect("keeps an executable entry on a host whose files have no executable bit", () =>
     Effect.gen(function* () {
+      const hostIndexOptions = yield* getHostIndexOptions;
       const { repo, source, sourceIndex, copy } = yield* makeCopiedCheckout;
       git(repo, [`--work-tree=${source}`, "update-index", "--chmod=+x", "run.sh"], {
         GIT_INDEX_FILE: sourceIndex,
@@ -138,12 +147,56 @@ describe.skipIf(!symlinksSupported)("restatIndex", () => {
         const stat = NodeFS.lstatSync(NodePath.join(copy, entryPath), { bigint: true });
         return indexEntryStat(stat.isFile() ? { ...stat, mode: 0o100666n } : stat);
       });
-      assert.isNull(restatIndex(parsed, stats, { verify: true, executableBit: true }));
-      const restated = restatIndex(parsed, stats, { verify: true, executableBit: false });
+      assert.isNull(
+        restatIndex(parsed, stats, {
+          verify: true,
+          executableBit: true,
+          symlinks: hostIndexOptions.symlinks,
+          devIno: hostIndexOptions.devIno,
+        }),
+      );
+      const restated = restatIndex(parsed, stats, {
+        verify: true,
+        executableBit: false,
+        symlinks: hostIndexOptions.symlinks,
+        devIno: hostIndexOptions.devIno,
+      });
       assert.isNotNull(restated);
       const index = parseIndex(restated!)!;
       const runSh = index.entries.find((entry) => entry.path === "run.sh")!;
       assert.equal(new DataView(restated!.buffer).getUint32(runSh.offset + 24), 0o100755);
+    }),
+  );
+
+  it.effect("keeps a symlink entry when core.symlinks is disabled", () =>
+    Effect.gen(function* () {
+      const hostIndexOptions = yield* getHostIndexOptions;
+      const { sourceIndex, copy } = yield* makeCopiedCheckout;
+      const parsed = parseIndex(NodeFS.readFileSync(sourceIndex))!;
+      const paths = parsed.entries.map((entry) => entry.path);
+      // When `core.symlinks = false`, Git checks out symlink entries as regular files.
+      const stats = paths.map((entryPath) => {
+        const stat = NodeFS.lstatSync(NodePath.join(copy, entryPath), { bigint: true });
+        return indexEntryStat(entryPath === "link" ? { ...stat, mode: 0o100644n } : stat);
+      });
+      assert.isNull(
+        restatIndex(parsed, stats, {
+          verify: true,
+          executableBit: hostIndexOptions.executableBit,
+          symlinks: true,
+          devIno: hostIndexOptions.devIno,
+        }),
+      );
+      const restated = restatIndex(parsed, stats, {
+        verify: true,
+        executableBit: hostIndexOptions.executableBit,
+        symlinks: false,
+        devIno: hostIndexOptions.devIno,
+      });
+      assert.isNotNull(restated);
+      const index = parseIndex(restated!)!;
+      const link = index.entries.find((entry) => entry.path === "link")!;
+      assert.equal(new DataView(restated!.buffer).getUint32(link.offset + 24), 0o120000);
     }),
   );
 });

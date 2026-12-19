@@ -109,7 +109,9 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
   const scope = yield* Effect.scope;
   const homeDirectory = yield* HostProcess.HomeDirectory;
   const environment = yield* HostProcess.Environment;
-  const executableBit = (yield* HostProcess.Platform) !== "win32";
+  const isWindows = (yield* HostProcess.Platform) === "win32";
+  const executableBit = !isWindows;
+  const devIno = !isWindows;
   const builds = yield* Semaphore.make(1);
   const pendingBuilds = new Set<string>();
   // Bumped by `clear`, so a build that started before it does not publish its result.
@@ -215,6 +217,8 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       });
     const sparse = pairs.findLast(([key]) => key === "core.sparsecheckout")?.[1];
     if (sparse !== undefined && !GIT_FALSE.has(sparse.toLowerCase())) return null;
+    const symlinksSetting = pairs.findLast(([key]) => key === "core.symlinks")?.[1];
+    const symlinks = symlinksSetting === undefined || !GIT_FALSE.has(symlinksSetting.toLowerCase());
     const attributesFile = pairs
       .findLast(([key]) => key === "core.attributesfile")?.[1]
       ?.replace(/^~(?=$|\/)/, homeDirectory);
@@ -235,7 +239,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     );
     const hash = NodeCrypto.createHash("sha256").update(config);
     for (const contents of attributes) hash.update("\0").update(contents);
-    return hash.digest("hex").slice(0, 16);
+    return { hash: hash.digest("hex").slice(0, 16), symlinks };
   });
 
   const listEntries = Effect.fn("WorktreeCheckoutCache.listEntries")(function* (bucket: string) {
@@ -315,12 +319,18 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     readonly target: string;
     readonly root: string;
     readonly verify: boolean;
+    readonly symlinks: boolean;
   }) {
     const parsed = parseIndex(yield* fileSystem.readFile(input.source));
     if (parsed === null) return null;
     const paths = parsed.entries.map((entry) => entry.path);
     const stats = yield* statEntries(input.root, paths);
-    const restated = restatIndex(parsed, stats, { verify: input.verify, executableBit });
+    const restated = restatIndex(parsed, stats, {
+      verify: input.verify,
+      executableBit,
+      symlinks: input.symlinks,
+      devIno,
+    });
     if (restated === null) return null;
     const temporary = `${input.target}.t3-${NodeCrypto.randomUUID()}`;
     yield* Effect.uninterruptible(
@@ -547,7 +557,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       if (target === null || (yield* fileSystem.exists(target.indexHook))) return null;
       const worktreeFingerprint = yield* fingerprint(worktreePath, target.commonDir);
       if (worktreeFingerprint === null) return null;
-      const compatible = entries.filter((entry) => entry.fingerprint === worktreeFingerprint);
+      const compatible = entries.filter((entry) => entry.fingerprint === worktreeFingerprint.hash);
       let base = compatible.find((entry) => entry.tree === target.tree);
       let changes: Effect.Success<ReturnType<typeof changedPaths>> = null;
       for (const entry of base === undefined ? compatible : []) {
@@ -633,6 +643,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
           target: path.join(yield* gitDirOf(worktreePath), "index"),
           root: worktreePath,
           verify: true,
+          symlinks: worktreeFingerprint.symlinks,
         });
         if (restated === null) {
           return yield* reject({ ...base, directory: sourceDir });
@@ -788,10 +799,10 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     if (target === null) return;
     const entryFingerprint = yield* fingerprint(root, target.commonDir);
     if (entryFingerprint === null) return;
-    const entryName = `${target.tree}-${entryFingerprint}`;
+    const entryName = `${target.tree}-${entryFingerprint.hash}`;
     yield* fileSystem.makeDirectory(target.bucket, { recursive: true });
     const entries = yield* listEntries(target.bucket);
-    const compatible = entries.filter((entry) => entry.fingerprint === entryFingerprint);
+    const compatible = entries.filter((entry) => entry.fingerprint === entryFingerprint.hash);
     if (compatible.some((entry) => entry.tree === target.tree)) return;
     // Skip when a cached checkout is close enough to move forward cheaply.
     let base: CacheEntry | undefined;
@@ -844,6 +855,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
             target: stagingIndex,
             root: stagingFiles,
             verify: true,
+            symlinks: entryFingerprint.symlinks,
           });
           if (restated === null) return false;
           return (yield* withIndex(["read-tree", "-m", "-u", from.tree, target.tree])) !== null;
@@ -865,6 +877,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
         target: stagingIndex,
         root: stagingFiles,
         verify: false,
+        symlinks: entryFingerprint.symlinks,
       });
       if (recorded === null) {
         return yield* new WorktreeCheckoutCacheError({

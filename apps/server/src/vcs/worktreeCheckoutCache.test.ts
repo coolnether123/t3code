@@ -133,17 +133,19 @@ const snapshot = (worktreePath: string) =>
     });
 
 // Git's recorded stat data matches each file, so status will not re-read them.
-const indexMatchesFiles = (worktreePath: string) => {
-  const debug = sh(worktreePath, ["ls-files", "--debug"]);
-  for (const block of debug.split(/\n(?=\S)/)) {
-    const name = block.split("\n")[0]!;
-    const ino = Number(block.match(/ino: (\d+)/)![1]);
-    const size = Number(block.match(/size: (\d+)/)![1]);
-    const stat = NodeFS.lstatSync(NodePath.join(worktreePath, name), { bigint: true });
-    if (ino !== Number(stat.ino & 0xffff_ffffn) || size !== Number(stat.size)) return false;
-  }
-  return true;
-};
+const indexMatchesFiles = (worktreePath: string) =>
+  Effect.map(HostProcess.Platform, (platform) => {
+    const debug = sh(worktreePath, ["ls-files", "--debug"]);
+    for (const block of debug.split(/\n(?=\S)/)) {
+      const name = block.split("\n")[0]!;
+      const ino = Number(block.match(/ino: (\d+)/)![1]);
+      const size = Number(block.match(/size: (\d+)/)![1]);
+      const stat = NodeFS.lstatSync(NodePath.join(worktreePath, name), { bigint: true });
+      const expectedIno = platform === "win32" ? 0 : Number(stat.ino & 0xffff_ffffn);
+      if (ino !== expectedIno || size !== Number(stat.size)) return false;
+    }
+    return true;
+  });
 
 // The feature is macOS-only; the fixtures need symlinks.
 describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
@@ -160,7 +162,7 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
         assert.deepStrictEqual(snapshot(fast), snapshot(stock));
         assert.equal(sh(fast, ["status", "--porcelain"]), "");
         assert.equal(sh(fast, ["rev-parse", "--abbrev-ref", "HEAD"]), branch);
-        assert.isTrue(indexMatchesFiles(fast));
+        assert.isTrue(yield* indexMatchesFiles(fast));
         // The clone has its own files: editing one leaves the cache and the other worktree alone.
         NodeFS.writeFileSync(NodePath.join(fast, "README.md"), "changed\n");
         assert.equal(sh(stock, ["status", "--porcelain"]), "");
@@ -203,7 +205,7 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
       assert.isFalse(fixture.checkedOutWithGit("fast"));
       assert.deepStrictEqual(snapshot(fast), snapshot(stock));
       assert.equal(sh(fast, ["status", "--porcelain"]), "");
-      assert.isTrue(indexMatchesFiles(fast));
+      assert.isTrue(yield* indexMatchesFiles(fast));
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -349,7 +351,7 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
       assert.deepStrictEqual(snapshot(worktree.path), snapshot(stock));
       assert.equal(sh(worktree.path, ["status", "--porcelain"]), "");
       assert.equal(sh(worktree.path, ["rev-parse", "--abbrev-ref", "HEAD"]), "moved");
-      assert.isTrue(indexMatchesFiles(worktree.path));
+      assert.isTrue(yield* indexMatchesFiles(worktree.path));
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -365,7 +367,7 @@ describe.skipIf(!symlinksSupported)("worktree checkout cache", () => {
         assert.isFalse(fixture.checkedOutWithGit("first-warm-hit"));
         assert.deepStrictEqual(snapshot(first), snapshot(stock));
         assert.equal(sh(first, ["status", "--porcelain"]), "");
-        assert.isTrue(indexMatchesFiles(first));
+        assert.isTrue(yield* indexMatchesFiles(first));
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });
