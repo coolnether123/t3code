@@ -6348,6 +6348,136 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       }
     }),
   );
+
+  it.effect(
+    "coalesces consecutive queued Otis receipt wakes into one turn while leaving trailing user messages queued",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const events = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make("coalesce-otis-receipt-wakes-thread");
+        const projectId = ProjectId.make("coalesce-otis-receipt-wakes-project");
+        const footer =
+          "Read the receipt(s) and continue your next step. After queuing long builds, deploys or child runs, end your turn instead of polling; Otis wakes you on the terminal receipt.";
+
+        yield* seedProject({
+          projectId,
+          title: "Coalesce Otis receipt wakes project",
+          workspaceRoot: process.cwd(),
+          defaultModelSelection: modelSelection,
+          createdAt: DateTime.formatIso(yield* DateTime.now),
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId,
+          title: "Coalesce Otis receipt wakes",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:message:active`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:message:active`),
+          text: "Active work",
+          attachments: [],
+          dispatchMode: { type: "defer_start" },
+        });
+        for (const [index, summary] of [
+          "build 18bb4dd8: failed exit 1, receipt C:\\receipts\\18bb4dd8.json.",
+          "build a0a6b1b0: failed exit 1, receipt C:\\receipts\\a0a6b1b0.json.",
+          "build be4354aa: succeeded exit 0, receipt C:\\receipts\\be4354aa.json.",
+        ].entries()) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "server",
+            commandId: CommandId.make(`${threadId}:message:wake-${index}`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:message:wake-${index}`),
+            text: `Otis receipt wake: your queued work finished: ${summary} ${footer}`,
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+          });
+        }
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:message:user-followup`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:message:user-followup`),
+          text: "User follow-up",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+        });
+
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        const activeRun = before.runs.find((run) => run.status !== "queued")!;
+        const now = yield* DateTime.now;
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:active-completed`),
+              type: "run.updated",
+              threadId,
+              runId: activeRun.id,
+              occurredAt: now,
+              payload: { ...activeRun, status: "completed", completedAt: now },
+            },
+          ],
+        });
+
+        yield* orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make(`${threadId}:resume`),
+          threadId,
+        });
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const wake0Run = after.runs.find(
+          (run) => run.userMessageId === MessageId.make(`${threadId}:message:wake-0`),
+        );
+        const wake1Run = after.runs.find(
+          (run) => run.userMessageId === MessageId.make(`${threadId}:message:wake-1`),
+        );
+        const wake2Run = after.runs.find(
+          (run) => run.userMessageId === MessageId.make(`${threadId}:message:wake-2`),
+        );
+        const userFollowupRun = after.runs.find(
+          (run) => run.userMessageId === MessageId.make(`${threadId}:message:user-followup`),
+        );
+        assert.isDefined(wake0Run);
+        assert.notStrictEqual(wake0Run!.status, "queued");
+        assert.notStrictEqual(wake0Run!.status, "cancelled");
+        assert.equal(wake1Run?.status, "cancelled");
+        assert.equal(wake2Run?.status, "cancelled");
+        assert.equal(userFollowupRun?.status, "queued");
+
+        const mergedMessage = after.messages.find(
+          (message) => message.id === MessageId.make(`${threadId}:message:wake-0`),
+        );
+        assert.isDefined(mergedMessage);
+        assert.include(mergedMessage!.text, "Otis receipt wake (3 queued items finished):");
+        assert.include(mergedMessage!.text, "1. build 18bb4dd8: failed exit 1");
+        assert.include(mergedMessage!.text, "2. build a0a6b1b0: failed exit 1");
+        assert.include(mergedMessage!.text, "3. build be4354aa: succeeded exit 0");
+        assert.equal(
+          mergedMessage!.text.split(footer).length - 1,
+          1,
+          "repeated wake footer should appear once",
+        );
+      }),
+  );
 });
 
 const queueResumeDisabledInstanceProjectId = ProjectId.make(

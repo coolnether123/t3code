@@ -1458,6 +1458,121 @@ function withoutSection({ section: _, ...stamp }: MonitorPullRequestStamp) {
   return stamp;
 }
 
+const OTIS_RECEIPT_WAKE_PREFIX = "Otis receipt wake:";
+const OTIS_RECEIPT_WAKE_BODY_PREFIX = "Otis receipt wake: your queued work finished: ";
+const OTIS_RECEIPT_WAKE_FOOTER =
+  "Read the receipt(s) and continue your next step. After queuing long builds, deploys or child runs, end your turn instead of polling; Otis wakes you on the terminal receipt.";
+
+function isCoalesceableOtisReceiptWake(
+  run: OrchestrationV2Run,
+  message: OrchestrationV2ConversationMessage | undefined,
+): message is OrchestrationV2ConversationMessage {
+  if (message === undefined) return false;
+  if (run.queueHeld === true || run.freshContext === true || run.output !== undefined) {
+    return false;
+  }
+  if (message.createdBy !== "agent" || message.creationSource !== "server") return false;
+  if (!message.text.startsWith(OTIS_RECEIPT_WAKE_PREFIX)) return false;
+  if (message.attachments.length > 0) return false;
+  if (
+    message.scheduledTaskId !== undefined ||
+    message.idleCompaction !== undefined ||
+    message.notification !== undefined ||
+    message.delegatedCompletion !== undefined ||
+    message.senderThreadId !== undefined ||
+    message.linkedSender !== undefined
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function sameQueuedRunModelSelection(left: ModelSelection, right: ModelSelection): boolean {
+  return (
+    left.instanceId === right.instanceId &&
+    left.model === right.model &&
+    JSON.stringify(left.options ?? null) === JSON.stringify(right.options ?? null)
+  );
+}
+
+function formatOtisReceiptWakeItem(text: string): {
+  readonly line: string;
+  readonly hadFooter: boolean;
+} {
+  let trimmed = text.trim();
+  let hadFooter = false;
+  if (trimmed.endsWith(OTIS_RECEIPT_WAKE_FOOTER)) {
+    hadFooter = true;
+    trimmed = trimmed.slice(0, trimmed.length - OTIS_RECEIPT_WAKE_FOOTER.length).trim();
+  }
+  if (trimmed.startsWith(OTIS_RECEIPT_WAKE_BODY_PREFIX)) {
+    trimmed = trimmed.slice(OTIS_RECEIPT_WAKE_BODY_PREFIX.length).trim();
+  } else if (trimmed.startsWith(OTIS_RECEIPT_WAKE_PREFIX)) {
+    trimmed = trimmed.slice(OTIS_RECEIPT_WAKE_PREFIX.length).trim();
+  }
+  return { line: trimmed.length > 0 ? trimmed : text.trim(), hadFooter };
+}
+
+/**
+ * Consecutive queued `Otis receipt wake:` messages from the server collapse into a single
+ * turn before dispatch so multiple builds finishing while a thread is busy do not spend
+ * separate model turns.
+ */
+function coalescedOtisReceiptWake(
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
+  run: OrchestrationV2Run,
+):
+  | {
+      readonly updatedMessage: OrchestrationV2ConversationMessage;
+      readonly cancelledRuns: ReadonlyArray<OrchestrationV2Run>;
+    }
+  | undefined {
+  const firstMessage = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+  if (!isCoalesceableOtisReceiptWake(run, firstMessage)) return undefined;
+
+  const ordered = queuedRunsInDeliveryOrder(projection);
+  const startIndex = ordered.findIndex((candidate) => candidate.id === run.id);
+  if (startIndex < 0) return undefined;
+
+  const firstSelection = queuedRunModelSelection(projection, run);
+  const extraRuns: Array<OrchestrationV2Run> = [];
+  const allMessages: Array<OrchestrationV2ConversationMessage> = [firstMessage];
+
+  for (let index = startIndex + 1; index < ordered.length; index += 1) {
+    const candidate = ordered[index];
+    if (candidate === undefined) break;
+    const candidateMessage = projection.messages.find(
+      (message) => message.id === candidate.userMessageId,
+    );
+    if (!isCoalesceableOtisReceiptWake(candidate, candidateMessage)) break;
+    if (
+      !sameQueuedRunModelSelection(firstSelection, queuedRunModelSelection(projection, candidate))
+    ) {
+      break;
+    }
+    extraRuns.push(candidate);
+    allMessages.push(candidateMessage);
+  }
+
+  if (extraRuns.length === 0) return undefined;
+
+  const parsed = allMessages.map((entry) => formatOtisReceiptWakeItem(entry.text));
+  const includeFooter = parsed.some((entry) => entry.hadFooter);
+  const lines = [
+    `Otis receipt wake (${allMessages.length} queued items finished):`,
+    ...parsed.map((entry, index) => `${index + 1}. ${entry.line}`),
+    ...(includeFooter ? ["", OTIS_RECEIPT_WAKE_FOOTER] : []),
+  ];
+
+  return {
+    updatedMessage: {
+      ...firstMessage,
+      text: lines.join("\n"),
+    },
+    cancelledRuns: extraRuns,
+  };
+}
+
 function queuedRunCancellationEvents(
   projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "attempts">,
   run: OrchestrationV2Run,
@@ -2943,6 +3058,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: { ...currentWake, updatedAt: now },
           },
+        ]);
+        const runId = storedQueuedRun.id;
+        projection = yield* readCommandProjection(threadId, recentRuns);
+        storedQueuedRun = projection.runs.find((run) => run.id === runId);
+      }
+      // Multiple Otis receipt wakes that piled up while the thread was busy run as one turn.
+      const bundledReceiptWake =
+        storedQueuedRun === undefined
+          ? undefined
+          : coalescedOtisReceiptWake(projection, storedQueuedRun);
+      if (storedQueuedRun !== undefined && bundledReceiptWake !== undefined) {
+        const now = yield* DateTime.now;
+        yield* writeSystemEvents([
+          {
+            type: "message.updated",
+            threadId,
+            runId: storedQueuedRun.id,
+            ...(storedQueuedRun.rootNodeId === null ? {} : { nodeId: storedQueuedRun.rootNodeId }),
+            providerInstanceId: storedQueuedRun.providerInstanceId,
+            occurredAt: now,
+            payload: { ...bundledReceiptWake.updatedMessage, updatedAt: now },
+          },
+          ...bundledReceiptWake.cancelledRuns.flatMap((extraRun) =>
+            queuedRunCancellationEvents(projection, extraRun, now),
+          ),
         ]);
         const runId = storedQueuedRun.id;
         projection = yield* readCommandProjection(threadId, recentRuns);
