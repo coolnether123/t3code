@@ -532,3 +532,78 @@ it("renders TodayQuotaStrip (hiding disabled Claude) and unified PC/Elora Needs 
     .click();
   expect(screen.container.querySelector('section[aria-label="Needs you"]')).toBeNull();
 });
+
+it("renders why, recommended options, and preserves real Support ticket questions", async () => {
+  await page.viewport(1440, 840);
+  const actions: Array<{ mode: string; action?: string | undefined; id?: string | undefined }> = [];
+  const read: TodayReadFn = (_environmentId, input) => {
+    if (input.body) return Promise.resolve({ rows: "[]", fetchedAt: FIXED_NOW });
+    if (input.action) {
+      actions.push({ mode: input.mode, action: input.action, id: input.id });
+    }
+    const rows = [
+      {
+        id: "support-1",
+        version: 1,
+        section: "Support",
+        band: "Today",
+        title: "Warranty claim #402",
+        state: "open",
+        move: "You",
+        days: 2,
+        why: "Support asked for the photo before shipping the replacement.",
+        next: "Can you upload a photo of the serial label on the back panel?",
+        options: [
+          {
+            label: "Send photo reply",
+            detail: "Uses the draft reply already prepared",
+            recommended: true,
+            action: "approve",
+          },
+          {
+            label: "Talk it through",
+            action: "talk",
+          },
+        ],
+        changed: "Reply received",
+        fix: "Upload serial label photo",
+        think: "Confirm serial number matches invoice",
+        unchecked: "None",
+        proof: null,
+        undo: false,
+        latest: "2026-12-19",
+      },
+    ];
+    return Promise.resolve({
+      rows: JSON.stringify(rows),
+      fetchedAt: FIXED_NOW,
+    });
+  };
+
+  await using screen = await render(
+    <SidebarProvider>
+      <TodayWorkspace read={read} environmentId={EnvironmentId.make("test")} onOpen={vi.fn()} />
+    </SidebarProvider>,
+  );
+
+  await expect
+    .element(page.getByText("Support asked for the photo before shipping the replacement."))
+    .toBeVisible();
+  await expect
+    .element(page.getByText("Can you upload a photo of the serial label on the back panel?"))
+    .toBeVisible();
+  expect(screen.container.textContent).not.toContain(
+    "Check the latest request from Support and decide if it needs a reply.",
+  );
+  await expect.element(page.getByText("Recommended")).toBeVisible();
+  await expect.element(page.getByText("Uses the draft reply already prepared")).toBeVisible();
+
+  await page.getByRole("button", { name: /Send photo reply/ }).click();
+  await vi.waitFor(() =>
+    expect(actions).toContainEqual({
+      mode: "Personal",
+      action: "approve",
+      id: "support-1",
+    }),
+  );
+});

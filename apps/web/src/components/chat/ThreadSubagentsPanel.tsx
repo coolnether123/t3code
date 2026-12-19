@@ -87,6 +87,7 @@ import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import { phaseElapsed } from "./ThreadLineageWorkflowRow";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { EnvironmentSubagentAvatar } from "./V2LifecycleRow";
+import { extractModelEffortLabel, formatCompactPreview, nonEmptyTitle } from "./subagentRowHelpers";
 import {
   resolvePanelSubagentStopTarget,
   toSubagentElapsedInput,
@@ -125,21 +126,6 @@ interface PanelCtxValue {
 }
 
 const PanelCtx = createContext<PanelCtxValue | null>(null);
-
-function nonEmptyTitle(value: string | null | undefined): string | null {
-  const trimmed = value?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : null;
-}
-
-function formatCompactPreview(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const cleaned = raw
-    .replace(/^Requested model [^;\n]+;\s*the provider reported running [^.\n]+\.\s*/i, "")
-    .replace(/\[([^\]]+)\]\([^)\s]*(?:\)|$)/g, "$1")
-    .replace(/[*`#]+/g, "")
-    .trim();
-  return subagentCardDetail(cleaned.length > 0 ? cleaned : raw);
-}
 
 function focusOpenedPanelThread(parentRef: ScopedThreadRef, childThreadId: ThreadId) {
   const kind = sideThreadKindOf(
@@ -485,6 +471,7 @@ function SubagentRowItem(props: {
     m,
   );
   const modelLabel = metadata.modelSlug !== null ? metadata.modelLabel : null;
+  const effortLabel = extractModelEffortLabel(childSelection ?? childShell?.modelSelection);
   const branchLabel =
     childShell?.branch && childShell.branch !== ctx.currentThread?.branch
       ? childShell.branch
@@ -665,9 +652,14 @@ function SubagentRowItem(props: {
           />
         }
         meta={
-          modelLabel || branchLabel || preview ? (
+          modelLabel || effortLabel || branchLabel || preview ? (
             <>
               {modelLabel ? <span className="shrink-0">{modelLabel}</span> : null}
+              {effortLabel ? (
+                <span className="shrink-0 text-muted-foreground/80">
+                  {modelLabel ? `· ${effortLabel}` : effortLabel}
+                </span>
+              ) : null}
               {branchLabel ? (
                 <span className="inline-flex min-w-0 max-w-28 shrink-0 items-center gap-0.5 font-mono">
                   <GitBranchIcon aria-hidden className="size-2.5 shrink-0" />
@@ -681,7 +673,7 @@ function SubagentRowItem(props: {
                     failed ? "text-destructive/90" : "text-muted-foreground/85",
                   )}
                 >
-                  {modelLabel || branchLabel ? `· ${preview}` : preview}
+                  {modelLabel || effortLabel || branchLabel ? `· ${preview}` : preview}
                 </span>
               ) : null}
             </>

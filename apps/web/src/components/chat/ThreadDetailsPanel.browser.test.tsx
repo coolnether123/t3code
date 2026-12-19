@@ -427,7 +427,7 @@ it("updates the draft base branch instead of checking out a previous worktree wh
   });
 });
 
-it("names the Changes row's line counts in words for screen readers", async () => {
+it("omits decluttered workspace, openIn, scripts, and changes controls from the right sidebar", async () => {
   using fixture = setup({
     workspaceRoot: "/work/repo",
     folder: "/work/repo",
@@ -438,10 +438,11 @@ it("names the Changes row's line counts in words for screen readers", async () =
     workingTree: { insertions: 84, deletions: 2 },
   });
 
-  await using _screen = await render(<Panel fixture={fixture} isGitRepo />);
+  await using _screen = await render(<Panel fixture={fixture} isGitRepo withScripts />);
 
-  const changes = page.getByRole("button", { name: /^Changes/ });
-  await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
+  await expect.element(page.getByRole("button", { name: /^Changes/ })).not.toBeInTheDocument();
+  await expect.element(page.getByText("Add project script")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Local checkout")).not.toBeInTheDocument();
 });
 
 it("lists a linked issue when the project root is not a repository", async () => {

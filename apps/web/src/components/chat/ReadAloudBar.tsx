@@ -5,6 +5,7 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   BellIcon,
+  MessageSquareIcon,
   PauseIcon,
   PlayIcon,
   RotateCcwIcon,
@@ -18,7 +19,7 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
-import { readAloudController } from "../../speech/readAloud";
+import { getReadAloudOrigin, readAloudController } from "../../speech/readAloud";
 import {
   readAloudAway,
   returnToReadAloud,
@@ -39,7 +40,15 @@ function formatTime(seconds: number): string {
 }
 
 /** Tucked above the composer while a reply is read: processing status, scrubber, transport, speed. */
-export function ReadAloudBar() {
+export function ReadAloudBar({
+  routeThreadKey,
+  docked = false,
+  onBackToChat,
+}: {
+  readonly routeThreadKey?: string | undefined;
+  readonly docked?: boolean | undefined;
+  readonly onBackToChat?: (() => void) | undefined;
+} = {}) {
   const view = useOwnerWindow();
   const gt = useGT();
   const speedFormat = new Intl.NumberFormat(useFormattingLocale());
@@ -49,11 +58,18 @@ export function ReadAloudBar() {
   );
   const away = useSyncExternalStore(subscribeReadAloudAway, readAloudAway);
   const settings = useClientSettings((value) => value.readAloud);
-  const shown =
+  const active =
     state.status === "loading" ||
     state.status === "ready" ||
     state.status === "playing" ||
     state.status === "paused";
+  const origin = getReadAloudOrigin(state.id);
+  const matchesRoute =
+    routeThreadKey === undefined
+      ? true
+      : origin?.routeThreadKey === routeThreadKey ||
+        Boolean(state.id?.startsWith(`${routeThreadKey}:`));
+  const shown = active && matchesRoute;
   const [level, setLevel] = useState(0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follows the playing audio's loudness, which only the player reports.
   useEffect(() => (shown ? readAloudController.subscribeLevel(setLevel) : undefined), [shown]);
@@ -169,7 +185,16 @@ export function ReadAloudBar() {
             </span>
           </ComposerBanner.Content>
           <ComposerBanner.Actions className="flex-nowrap">
-            {away ? (
+            {docked && onBackToChat ? (
+              <Badge
+                variant="info"
+                size="control"
+                render={<button type="button" onClick={onBackToChat} />}
+              >
+                <MessageSquareIcon className="size-3" />
+                {gt`Back to chat`}
+              </Badge>
+            ) : !docked && away ? (
               <Badge
                 variant="info"
                 size="control"

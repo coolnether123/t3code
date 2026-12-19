@@ -10,13 +10,15 @@ export function limitRecoveryCommand(
   nowMs: number,
   snooze = false,
 ): OrchestrationV2Command | null {
+  const stickyAutoResume = thread.autoResumeOnLimit === true;
+  const effectiveAutoResume = autoResume || stickyAutoResume;
   if (
     thread.status !== "failed" ||
     thread.lastErrorClass !== "usage_limit" ||
     !thread.latestRunId ||
     !thread.usageLimitResetAt ||
     thread.archivedAt !== null ||
-    thread.settledOverride === "settled" ||
+    (thread.settledOverride === "settled" && !stickyAutoResume) ||
     thread.pendingRuntimeRequest !== null
   )
     return null;
@@ -31,7 +33,7 @@ export function limitRecoveryCommand(
   const recovery = thread.limitRecovery;
   if (recovery?.runId !== thread.latestRunId || recovery.resetAt !== thread.usageLimitResetAt) {
     if (nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
-    if (!autoResume && (!snooze || resetMs <= nowMs)) return null;
+    if (!effectiveAutoResume && (!snooze || resetMs <= nowMs)) return null;
     return {
       type: "thread.metadata.update",
       commandId: CommandId.make(`limit-arm:${identity}`),
@@ -39,7 +41,7 @@ export function limitRecoveryCommand(
       limitRecovery: {
         runId: thread.latestRunId,
         resetAt: thread.usageLimitResetAt,
-        autoResume,
+        autoResume: effectiveAutoResume,
         snooze: snooze && resetMs > nowMs,
       },
     };

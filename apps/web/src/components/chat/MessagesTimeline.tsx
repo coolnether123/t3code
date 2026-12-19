@@ -1,6 +1,6 @@
 import { useMessageLinkHighlight, type MessageLink } from "./useThreadMessageLink";
 import { resolveEffectiveReadAloudSettings } from "@t3tools/client-runtime/read-aloud";
-import { readAloudController } from "../../speech/readAloud";
+import { readAloudController, setReadAloudOrigin } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
 import { toastReadAloudError } from "./ReadAloudButton";
@@ -396,14 +396,6 @@ export interface TimelineTurnNavigation {
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Speech follows the displayed thread rather than the lifetime of virtualized message rows.
-  useEffect(
-    () => () => {
-      if (readAloudController.getSnapshot().id?.startsWith(`${props.routeThreadKey}:`))
-        readAloudController.stop();
-    },
-    [props.routeThreadKey],
-  );
   const find = useContext(ThreadFindTimelineContext);
   const findOpen = find?.findOpen ?? props.findOpen;
   return (
@@ -861,6 +853,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
             const markdown = readableText(messageId);
             if (markdown === null) return;
             const id = `${routeThreadKey}:${messageId}`;
+            if (citationThreadRef) {
+              setReadAloudOrigin(id, { threadRef: citationThreadRef, routeThreadKey });
+            }
             const from = readAloudSourceAt(id, markdown, node, offset);
             void (
               from === null

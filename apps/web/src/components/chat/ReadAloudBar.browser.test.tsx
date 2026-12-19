@@ -4,7 +4,11 @@ import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import "~/index.css";
 import { getClientSettings, updateClientSettings } from "../../hooks/useSettings";
-import { readAloudController } from "../../speech/readAloud";
+import {
+  createReadAloudAudioCache,
+  readAloudAudioCacheKey,
+  readAloudController,
+} from "../../speech/readAloud";
 import { TooltipProvider } from "../ui/tooltip";
 import { ReadAloudBar } from "./ReadAloudBar";
 import { ReadAloudButton } from "./ReadAloudButton";
@@ -196,4 +200,75 @@ it("displays Otis chunk progress, ready state, Play/Notify toggle, scrubber, ±5
   } finally {
     await updateClientSettings({ readAloud: previous });
   }
+});
+
+it("scopes in-composer ReadAloudBar to originating thread and shows Back to chat when docked", async () => {
+  using ctrl = spyReadAloudController();
+  ctrl.setState({
+    id: "envA:threadA:msg-1",
+    status: "playing",
+    provider: "otis",
+  });
+  const onBack = vi.fn();
+
+  const screen = await render(
+    <TooltipProvider>
+      <div data-composer-other>
+        <ReadAloudBar routeThreadKey="envA:threadB" />
+      </div>
+      <div data-docked>
+        <ReadAloudBar docked onBackToChat={onBack} />
+      </div>
+    </TooltipProvider>,
+  );
+
+  // Composer bar for another thread does not render a duplicate bar.
+  expect(screen.container.querySelector("[data-composer-other] [role='toolbar']")).toBeNull();
+  // Docked bar renders with 1-click Back to chat button.
+  expect(screen.container.querySelector("[data-docked] [role='toolbar']")).not.toBeNull();
+  await screen.getByRole("button", { name: "Back to chat" }).click();
+  expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+it("caches up to 8 completed audio blobs in LRU order and revokes evicted object URLs", () => {
+  const revoked: string[] = [];
+  let seq = 0;
+  using _createUrl = vi
+    .spyOn(URL, "createObjectURL")
+    .mockImplementation(() => `blob:test-${++seq}`);
+  using _revokeUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => {
+    revoked.push(url);
+  });
+
+  const cache = createReadAloudAudioCache(8);
+  const blob = new Blob([new Uint8Array([1, 2, 3])], { type: "audio/mpeg" });
+  for (let i = 1; i <= 8; i++) {
+    cache.set({
+      key: readAloudAudioCacheKey(`msg-${i}`, "otis", "otis"),
+      text: `Message ${i}`,
+      blob,
+      durationSeconds: i,
+    });
+  }
+  expect(cache.size()).toBe(8);
+  expect(revoked).toEqual([]);
+
+  // Touch msg-1 so msg-2 becomes least-recently-used.
+  expect(cache.get(readAloudAudioCacheKey("msg-1", "otis", "otis"))?.objectUrl).toBe("blob:test-1");
+
+  // Adding msg-9 evicts msg-2 and revokes its object URL.
+  cache.set({
+    key: readAloudAudioCacheKey("msg-9", "otis", "otis"),
+    text: "Message 9",
+    blob,
+    durationSeconds: 9,
+  });
+  expect(cache.size()).toBe(8);
+  expect(cache.get(readAloudAudioCacheKey("msg-2", "otis", "otis"))).toBeUndefined();
+  expect(cache.get(readAloudAudioCacheKey("msg-1", "otis", "otis"))).toBeDefined();
+  expect(revoked).toEqual(["blob:test-2"]);
+
+  cache.clear();
+  expect(cache.size()).toBe(0);
+  expect(revoked).toHaveLength(9);
 });

@@ -264,7 +264,7 @@ export const makeWithRunner = Effect.fn("TodayService.makeWithRunner")(function*
 
   const readBody: TodayService["Service"]["readBody"] = Effect.fn("TodayService.readBody")(
     function* (request, opts) {
-      if (request.kind === "save") {
+      if (request.kind !== "read") {
         bodyGeneration += 1;
         const body = yield* runner.runBody(request);
         const fetchedAt = yield* Clock.currentTimeMillis;

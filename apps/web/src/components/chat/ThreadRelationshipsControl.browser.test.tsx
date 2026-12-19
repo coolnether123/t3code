@@ -326,3 +326,104 @@ it("lays a right-to-left title out right to left in the Lineage row tooltip", as
   expect(tooltipTitle.element().closest("button")).toBeNull();
   expect(tooltipTitle.element().getAttribute("dir")).toBe("rtl");
 });
+
+it("renders 4-tier Lineage & Agents with ancestry, siblings, summary strip, and 2-line agent metadata", async () => {
+  setup();
+  const base = makeThreadProjectionFixture();
+  const rootId = ThreadId.make("root-thread");
+  const parentId = ThreadId.make("parent-thread");
+  const siblingId = ThreadId.make("sibling-thread");
+  const currentId = base.thread.id;
+  const childId = ThreadId.make("child-agent");
+
+  const rootShell = {
+    ...base.thread,
+    id: rootId,
+    title: "Root Goal",
+    lineage: { rootThreadId: rootId, parentThreadId: null, relationshipToParent: null },
+  };
+  const parentShell = {
+    ...base.thread,
+    id: parentId,
+    title: "Parent Planner",
+    lineage: {
+      rootThreadId: rootId,
+      parentThreadId: rootId,
+      relationshipToParent: "fork" as const,
+    },
+  };
+  const siblingShell = {
+    ...base.thread,
+    id: siblingId,
+    title: "Sibling Audit",
+    lineage: {
+      rootThreadId: rootId,
+      parentThreadId: parentId,
+      relationshipToParent: "fork" as const,
+    },
+  };
+  const currentThread = {
+    ...base.thread,
+    title: "Current Worker",
+    lineage: {
+      rootThreadId: rootId,
+      parentThreadId: parentId,
+      relationshipToParent: "fork" as const,
+    },
+  };
+
+  state.relatedShells = [rootShell, parentShell, siblingShell];
+  state.projection = {
+    ...base,
+    thread: currentThread,
+    subagents: [
+      {
+        id: NodeId.make("agent-prev"),
+        threadId: currentId,
+        runId: null,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: base.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: childId,
+        nativeTaskRef: null,
+        prompt: "Verify sleep inference",
+        title: "Sleep Verifier",
+        model: "gpt-5.4",
+        modelSelection: {
+          instanceId: base.thread.providerInstanceId,
+          model: "gpt-5.4",
+          options: { reasoningEffort: "high" },
+        },
+        status: "completed",
+        result: "All 14 sleep fixtures matched",
+        startedAt: base.thread.createdAt,
+        completedAt: base.thread.updatedAt,
+        updatedAt: base.thread.updatedAt,
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={currentId}
+      showLineage
+      showSideChats
+    />,
+  );
+
+  // Summary strip + Ancestry (Root Goal -> Parent Planner) + Siblings.
+  expect(screen.container.querySelector("[data-lineage-summary]")).not.toBeNull();
+  await expect.element(screen.getByText("Root Goal", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Parent Planner", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Sibling Audit", { exact: true })).toBeVisible();
+
+  // Expand Previous agents to inspect rich 2-line model · effort · preview row.
+  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  await expect.element(screen.getByText("Sleep Verifier", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText(/high/)).toBeVisible();
+  await expect.element(screen.getByText(/All 14 sleep fixtures matched/)).toBeVisible();
+});

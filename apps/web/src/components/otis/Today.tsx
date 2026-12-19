@@ -36,7 +36,7 @@ import {
   UserIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { isElectron } from "~/env";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { cn } from "../../lib/utils";
@@ -118,6 +118,7 @@ export function TodayWorkspace({
   } | null>(null);
   const [pendingCardId, setPendingCardId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const detailsRefs = useRef(new Map<string, HTMLDetailsElement>());
 
   const activeMode: TodayMode = space === "Work" ? "Work" : "Personal";
   const modeState = snapshot[activeMode];
@@ -286,11 +287,12 @@ export function TodayWorkspace({
 
   const renderCard = (row: TodayCard) => {
     const busy = pendingCardId === row.id;
-    const stepText =
-      row.move === "You"
-        ? gt`Check the latest request from Support and decide if it needs a reply.`
-        : todayPrimaryStep(row);
+    const stepText = todayPrimaryStep(row);
     const summaryText = sorting && row.proof ? row.proof : stepText;
+    const whyText = row.why?.trim() ?? "";
+    const showSummary =
+      summaryText.trim().length > 0 && summaryText.trim().toLowerCase() !== whyText.toLowerCase();
+    const options = row.options?.filter((option) => option.label.trim().length > 0) ?? [];
     const details = todayCardDetails(row, summaryText);
     const categoryLabel = formatTodayCategory(row.section);
     const supportDays = row.days !== undefined ? Math.round(row.days) : undefined;
@@ -351,10 +353,57 @@ export function TodayWorkspace({
           )}
         </div>
 
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <h3 className="text-base leading-snug font-semibold text-foreground">{row.title}</h3>
-          <p className="text-sm leading-relaxed text-muted-foreground">{summaryText}</p>
+          {whyText && (
+            <p className="text-sm leading-relaxed text-foreground/85" data-today-why>
+              {whyText}
+            </p>
+          )}
+          {showSummary && (
+            <p className="text-sm leading-relaxed text-muted-foreground">{summaryText}</p>
+          )}
         </div>
+
+        {options.length > 0 && (
+          <div className="flex flex-col gap-1.5" data-today-options>
+            {options.map((option) => (
+              <button
+                key={`${option.label}-${option.action ?? ""}-${option.detail ?? ""}`}
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (option.action) {
+                    void handleAction(activeMode, option.action, row);
+                  } else {
+                    const detailsEl = detailsRefs.current.get(row.id);
+                    if (detailsEl) detailsEl.open = true;
+                  }
+                }}
+                className={cn(
+                  "flex w-full items-start justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors disabled:opacity-50",
+                  option.recommended
+                    ? "border-primary/35 bg-primary/[0.06] text-foreground hover:border-primary/50 hover:bg-primary/[0.1]"
+                    : "border-border/70 bg-muted/25 text-foreground/90 hover:border-border hover:bg-muted/50",
+                )}
+              >
+                <span className="min-w-0 flex-1 space-y-0.5">
+                  <span className="block font-medium text-foreground">{option.label}</span>
+                  {option.detail && (
+                    <span className="block leading-snug text-muted-foreground">
+                      {option.detail}
+                    </span>
+                  )}
+                </span>
+                {option.recommended && (
+                  <Badge variant="secondary" size="sm" className="shrink-0">
+                    {gt`Recommended`}
+                  </Badge>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
           {sorting ? (
@@ -410,7 +459,13 @@ export function TodayWorkspace({
           )}
         </div>
 
-        <details className="group border-t border-border/60 pt-2 text-sm">
+        <details
+          ref={(el) => {
+            if (el) detailsRefs.current.set(row.id, el);
+            else detailsRefs.current.delete(row.id);
+          }}
+          className="group border-t border-border/60 pt-2 text-sm"
+        >
           <summary className="cursor-pointer list-none text-xs font-medium text-muted-foreground hover:text-foreground">
             {gt`Details and chat`}
           </summary>

@@ -1,4 +1,5 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useEffect, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import { Loader2Icon, PlayIcon, Volume2Icon } from "lucide-react";
@@ -8,7 +9,7 @@ import {
 } from "@t3tools/client-runtime/read-aloud";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useEnvironments } from "../../state/environments";
-import { readAloudController, warmReadAloud } from "../../speech/readAloud";
+import { readAloudController, setReadAloudOrigin, warmReadAloud } from "../../speech/readAloud";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
@@ -24,10 +25,12 @@ export function ReadAloudButton({
   id,
   text,
   environmentId,
+  threadRef,
 }: {
   id: string;
   text: string;
   environmentId?: EnvironmentId | null | undefined;
+  threadRef?: ScopedThreadRef | null | undefined;
 }) {
   const settings = useClientSettings((value) => value.readAloud);
   const { environments } = useEnvironments();
@@ -73,6 +76,12 @@ export function ReadAloudButton({
             aria-label={label}
             aria-pressed={active}
             onClick={async () => {
+              if (threadRef) {
+                setReadAloudOrigin(id, {
+                  threadRef,
+                  routeThreadKey: scopedThreadKey(threadRef),
+                });
+              }
               await readAloudController.toggle(id, text, effectiveSettings);
               toastReadAloudError(id, gt`Could not read aloud`);
             }}

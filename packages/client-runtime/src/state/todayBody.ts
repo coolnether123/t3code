@@ -1,10 +1,18 @@
 import * as DateTime from "effect/DateTime";
-import type { BodySnapshot } from "@t3tools/contracts";
+import type { BodySnapshot, BodySource } from "@t3tools/contracts";
 
 type Entry = BodySnapshot["observations"][number];
-export type BodyDay = { day: string; window?: number; start?: number } & Partial<
-  Record<Entry["field"], number>
->;
+export type BodyField = Entry["field"];
+export type BodyDay = {
+  day: string;
+  window?: number;
+  start?: number;
+  sources?: Partial<Record<BodyField, BodySource>>;
+  sleepSource?: BodySource;
+  sleepConfidence?: number;
+  sleepBasis?: string;
+} & Partial<Record<BodyField, number>>;
+
 const dayMs = 86400000;
 
 // Do calendar arithmetic on date labels. Elapsed sleep windows, unlike day
@@ -12,9 +20,25 @@ const dayMs = 86400000;
 export function bodyDays(snapshot: BodySnapshot) {
   const end = Date.parse(snapshot.today);
   const rows = new Map<string, BodyDay>();
+  const metaByDay = new Map<
+    string,
+    { readonly confidence?: number | undefined; readonly basis?: string | undefined }
+  >();
   for (const entry of snapshot.observations) {
     const day: BodyDay = rows.get(entry.day) ?? { day: entry.day };
     day[entry.field] = entry.value;
+    const sources = day.sources ?? {};
+    sources[entry.field] = entry.source ?? "manual";
+    day.sources = sources;
+    if (
+      (entry.field === "wake" || entry.field === "bed" || entry.field === "sleep") &&
+      (entry.confidence !== undefined || entry.basis !== undefined)
+    ) {
+      metaByDay.set(entry.day, {
+        ...(entry.confidence !== undefined ? { confidence: entry.confidence } : {}),
+        ...(entry.basis !== undefined ? { basis: entry.basis } : {}),
+      });
+    }
     rows.set(entry.day, day);
   }
   const first = Math.min(
@@ -23,22 +47,48 @@ export function bodyDays(snapshot: BodySnapshot) {
   );
   const days: BodyDay[] = [];
   let bed: number | undefined;
+  let bedSource: BodySource | undefined;
   for (let time = first; time <= end; time += dayMs) {
     const date = DateTime.formatIso(DateTime.makeUnsafe(time)).slice(0, 10);
     const row: BodyDay = rows.get(date) ?? { day: date };
-    if (row.bed !== undefined && row.bed < (row.wake ?? Infinity)) bed = row.bed;
+    const rowBedSource = row.sources?.bed;
+    const rowWakeSource = row.sources?.wake;
+    const meta = metaByDay.get(date);
+    if (
+      row.bed !== undefined &&
+      row.bed < (row.wake ?? Infinity) &&
+      !(bed !== undefined && bedSource === "manual" && rowBedSource === "inferred")
+    ) {
+      bed = row.bed;
+      bedSource = rowBedSource;
+    }
     if (row.wake !== undefined && bed !== undefined && row.wake > bed && row.wake - bed <= dayMs) {
       row.start = bed;
       row.window = Math.round((row.wake - bed) / 60000);
+      const effectiveSource =
+        rowWakeSource === "inferred" || bedSource === "inferred"
+          ? "inferred"
+          : (rowWakeSource ?? bedSource);
+      if (effectiveSource) row.sleepSource = effectiveSource;
+      if (meta?.confidence !== undefined) row.sleepConfidence = meta.confidence;
+      if (meta?.basis !== undefined) row.sleepBasis = meta.basis;
       bed = undefined;
+      bedSource = undefined;
+    } else if (row.sources?.sleep) {
+      row.sleepSource = row.sources.sleep;
+      if (meta?.confidence !== undefined) row.sleepConfidence = meta.confidence;
+      if (meta?.basis !== undefined) row.sleepBasis = meta.basis;
     }
-    if (row.bed !== undefined && row.bed > (row.wake ?? Infinity)) bed = row.bed;
+    if (row.bed !== undefined && row.bed > (row.wake ?? Infinity)) {
+      bed = row.bed;
+      bedSource = rowBedSource;
+    }
     days.push(row);
   }
   return days;
 }
 
-export type Metric = Exclude<keyof BodyDay, "day">;
+export type Metric = BodyField | "window" | "start";
 export const values = (days: readonly BodyDay[], field: Metric) =>
   days.flatMap((d) => d[field] ?? []);
 export function average(days: readonly BodyDay[], field: Metric) {

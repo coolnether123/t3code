@@ -1,4 +1,5 @@
 import { UsageReportInput, UsageReport } from "./usage.ts";
+import { BodySource } from "./today.ts";
 import { ResetCheckState } from "./resetCheck.ts";
 import { CommunityCheckState } from "./communityCheck.ts";
 import {
@@ -843,14 +844,28 @@ export const BodyRequest = Schema.Union([
     field: Schema.Literals(["bed", "wake", "walk", "protein", "mobility", "back"]),
     value: Schema.NullOr(Schema.Int),
   }),
+  Schema.Struct({
+    kind: Schema.Literal("confirmSleep"),
+    day: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("adjustSleep"),
+    day: Schema.String,
+    bed: Schema.Int,
+    wake: Schema.Int,
+  }),
 ]);
 export type BodyRequest = typeof BodyRequest.Type;
-const BodyObservation = Schema.Struct({
+export const BodyObservation = Schema.Struct({
   day: Schema.String,
   field: Schema.Literals(["bed", "wake", "walk", "protein", "mobility", "back", "steps", "sleep"]),
   value: Schema.Int,
   at: Schema.Int,
+  source: Schema.optional(BodySource),
+  confidence: Schema.optional(Schema.Number),
+  basis: Schema.optional(Schema.String),
 });
+export type BodyObservation = typeof BodyObservation.Type;
 export const BodySnapshot = Schema.Struct({
   today: Schema.String,
   observations: Schema.Array(BodyObservation),

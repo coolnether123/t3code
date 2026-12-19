@@ -11,6 +11,7 @@ import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 
 import {
+  createClipBoundaryTrimmer,
   makeOtisSpeechSynthesis,
   otisSentenceSpans,
   parseOtisSpeechBaseUrl,
@@ -372,4 +373,110 @@ it.effect("sends DELETE for all unfinished Otis jobs when stream is interrupted 
 
     expect(deletedIds.toSorted()).toEqual(["job_a", "job_b"]);
   }),
+);
+
+it("trims excessive (>120ms) leading/trailing PCM16 silence while preserving mid-clip pauses", () => {
+  const rate = 24000;
+  const silence = (ms: number) => Buffer.alloc(Math.round((rate * ms) / 1000) * 2);
+  const tone = makePcmTone(rate, 0.1); // 100ms tone
+
+  const trimmer = createClipBoundaryTrimmer(rate, { trimLeading: true, trimTrailing: true });
+  const raw = Buffer.concat([
+    silence(300), // leading excessive silence -> trimmed to 40ms
+    tone,
+    silence(250), // mid-clip pause -> preserved intact!
+    tone,
+    silence(350), // trailing excessive silence -> trimmed to 40ms
+  ]);
+  const out1 = trimmer.push(raw.subarray(0, 1001));
+  const out2 = trimmer.push(raw.subarray(1001));
+  const out3 = trimmer.flush();
+  const totalOutSamples = (out1.byteLength + out2.byteLength + out3.byteLength) / 2;
+  // Expected: 40ms + 100ms + 250ms + 100ms + 40ms = 530ms = 12720 samples
+  // (sample 0 of the sine wave is 0, so ±1 sample tolerance).
+  expect(totalOutSamples).toBeGreaterThanOrEqual(Math.round((rate * 530) / 1000) - 2);
+  expect(totalOutSamples).toBeLessThanOrEqual(Math.round((rate * 530) / 1000) + 2);
+});
+
+it.effect(
+  "pipelines up to 2 read-ahead /stream requests concurrently while preserving strict clip order",
+  () =>
+    Effect.gen(function* () {
+      const tokenHolder = yield* Effect.promise(() => withTempTokenFile(VALID_TOKEN));
+      yield* Effect.addFinalizer(() => Effect.promise(tokenHolder.cleanup));
+
+      const openedStreams: string[] = [];
+      let concurrentOpens = 0;
+      let maxConcurrentOpens = 0;
+      const pcmTone = makePcmTone(24000, 0.15);
+      const releaseFirst = Promise.withResolvers<void>();
+
+      const server = yield* Effect.promise(() =>
+        withLoopbackServer(async (req, res) => {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) chunks.push(chunk as Buffer);
+          const bodyText = Buffer.concat(chunks).toString("utf8");
+
+          if (req.method === "POST" && req.url === "/v1/speech/jobs") {
+            const parsed = JSON.parse(bodyText) as { lines: unknown[] };
+            res.writeHead(202, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jobs: parsed.lines.map((_, idx) => ({ id: `pipe_${idx + 1}` })),
+              }),
+            );
+            return;
+          }
+
+          const streamMatch = /^\/v1\/speech\/jobs\/([^/]+)\/stream$/.exec(req.url ?? "");
+          if (req.method === "GET" && streamMatch) {
+            const id = streamMatch[1]!;
+            openedStreams.push(id);
+            concurrentOpens += 1;
+            maxConcurrentOpens = Math.max(maxConcurrentOpens, concurrentOpens);
+            // Release clip 1 as soon as clips 2 and 3 have been opened in parallel.
+            if (openedStreams.length >= 3) releaseFirst.resolve();
+
+            res.writeHead(200, {
+              "content-type": "audio/pcm",
+              "x-sample-rate": "24000",
+            });
+            if (id === "pipe_1") {
+              await releaseFirst.promise;
+            }
+            res.end(pcmTone);
+            concurrentOpens -= 1;
+            return;
+          }
+
+          res.writeHead(204);
+          res.end();
+        }),
+      );
+      yield* Effect.addFinalizer(() => Effect.promise(server.close));
+
+      const service = makeOtisSpeechSynthesis({
+        baseUrl: server.baseUrl,
+        tokenFile: tokenHolder.file,
+      });
+      const req: SpeechSynthesisRequest = {
+        ...baseRequest,
+        text: "One. Two. Three. Four.",
+      };
+      const parts = yield* Stream.runCollect(service.stream(req));
+
+      // Clips 1, 2, 3 all opened while clip 1 was still streaming (2-clip read-ahead).
+      expect(openedStreams.slice(0, 3).toSorted()).toEqual(["pipe_1", "pipe_2", "pipe_3"]);
+      expect(maxConcurrentOpens).toBeGreaterThanOrEqual(2);
+      // Strict order of spans preserved in emitted PCM parts.
+      const spanStarts = parts
+        .flatMap((part) => ("pcm" in part && part.span ? [part.span.start] : []))
+        .filter((val, idx, arr) => idx === 0 || arr[idx - 1] !== val);
+      expect(spanStarts).toEqual([
+        0,
+        "One. ".length,
+        "One. Two. ".length,
+        "One. Two. Three. ".length,
+      ]);
+    }),
 );

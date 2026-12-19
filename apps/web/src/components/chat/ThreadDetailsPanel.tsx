@@ -11,15 +11,14 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 
 import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
-import { useT3ProjectFileState } from "../../hooks/useT3ProjectFileScripts";
 import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
 import GitActionsControl from "../GitActionsControl";
-import ProjectScriptsControl, { type ProjectScriptActionResult } from "../ProjectScriptsControl";
-import { T } from "gt-react";
+import type ProjectScriptsControl from "../ProjectScriptsControl";
+import type { ProjectScriptActionResult } from "../ProjectScriptsControl";
+import { T, useGT } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
-import { OpenInPicker } from "./OpenInPicker";
 import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
@@ -43,20 +42,23 @@ import { ThreadDetailsBlocks } from "./ThreadDetailsBlocks";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { useClientSettings } from "../../hooks/useSettings";
-import { useProject } from "../../state/entities";
+import { useProject, useQuietThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { ThreadDetailsThreadIssueRows } from "./ThreadDetailsIssueRows";
 import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
 import { cn } from "../../lib/utils";
-import { SlidersHorizontalIcon } from "lucide-react";
+import { RotateCwIcon, SlidersHorizontalIcon } from "lucide-react";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,
 } from "./threadDetailsPanelStyles";
 import { Menu, MenuPopup } from "../ui/menu";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
@@ -111,14 +113,77 @@ const scratchWorkspaceRootAtomFamily = Atom.family((environmentId: EnvironmentId
   }).pipe(Atom.withLabel(`web-scratch-workspace-root:${environmentId}`)),
 );
 
+function ThreadAutoResumeOnLimitRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const gt = useGT();
+  const thread = useQuietThreadShell({
+    environmentId: props.environmentId,
+    threadId: props.threadId,
+  });
+  const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata);
+  const [saving, setSaving] = useState(false);
+  if (thread === null) return null;
+  const enabled = thread.autoResumeOnLimit === true;
+
+  const toggle = async () => {
+    if (saving) return;
+    setSaving(true);
+    await updateMetadata({
+      environmentId: props.environmentId,
+      input: {
+        threadId: props.threadId,
+        autoResumeOnLimit: !enabled,
+      },
+    });
+    setSaving(false);
+  };
+
+  return (
+    <div className="border-t border-border/60 p-1.5" data-thread-auto-resume-on-limit>
+      <SharedTooltipTrigger
+        render={
+          <ThreadDetailsControl
+            size="sm"
+            variant="ghost"
+            part="row"
+            role="switch"
+            aria-checked={enabled}
+            disabled={saving}
+            onClick={() => void toggle()}
+          />
+        }
+        label={gt`Automatically pick this thread back up when quota resets, even if settled.`}
+        side="left"
+      >
+        <RotateCwIcon
+          aria-hidden
+          className={cn(
+            THREAD_DETAILS_PANEL_ICON_CLASS,
+            enabled ? "text-primary" : "text-muted-foreground",
+          )}
+        />
+        <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate text-left")}>
+          {gt`Auto-resume on quota reset`}
+        </span>
+        <span
+          className={cn(
+            "shrink-0 rounded-full px-1.5 py-0.5 text-2xs font-medium",
+            enabled ? "bg-primary/15 text-primary" : "bg-foreground/[0.06] text-muted-foreground",
+          )}
+        >
+          {enabled ? gt`On` : gt`Off`}
+        </span>
+      </SharedTooltipTrigger>
+    </div>
+  );
+}
+
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const order = useClientSettings(resolveThreadDetailsOrder);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
-  const t3File = useT3ProjectFileState(
-    props.environmentId,
-    props.activeProjectScripts && visible.scripts ? props.gitCwd : null,
-  );
   const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
   const scratchWorkspaceRoot = useAtomValue(scratchWorkspaceRootAtomFamily(props.environmentId));
@@ -201,9 +266,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         // Section flags follow the rows that will render, so no empty section steals the divider rule.
         const show = {
           environment: density === "full" && visible.environment,
-          workspace: density === "full" && visible.workspace,
-          openIn: density !== "essential" && visible.openIn && props.showOpenInPicker,
-          scripts: visible.scripts && props.activeProjectScripts !== undefined,
           branch: offersGit && folderIsRepo && visible.branch,
           // Without a branch selector, linked pull requests and issues still need somewhere to show.
           pullRequests: !(offersGit && folderIsRepo) && visible.branch,
@@ -212,7 +274,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             offersGit &&
             props.activeProjectName !== undefined &&
             (folderIsRepo || (!tracksFolders && taskFolder === null)) &&
-            (visible.gitActions || (visible.changes && folderIsRepo)),
+            visible.gitActions,
           // Also for a project that tracks nothing: a thread can change a submodule.
           repositories: offersGit && density !== "essential" && visible.repositories,
         };
@@ -228,44 +290,8 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         } satisfies ComponentProps<typeof BranchToolbar>;
         const blocks: Record<ThreadDetailsBlockId, ReactNode> = {
           environment: show.environment ? (
-            <BranchToolbar
-              {...runContextProps}
-              panelSection="machine"
-              badgeWorkspaceMode={!show.workspace}
-            />
+            <BranchToolbar {...runContextProps} panelSection="machine" badgeWorkspaceMode={false} />
           ) : null,
-          workspace: show.workspace ? (
-            <BranchToolbar
-              {...runContextProps}
-              panelSection="workspace"
-              machineRowHidden={!show.environment}
-            />
-          ) : null,
-          openIn: show.openIn ? (
-            <OpenInPicker
-              keybindings={props.keybindings}
-              environmentId={props.environmentId}
-              availableEditors={props.availableEditors}
-              openInCwd={props.gitCwd}
-              enableShortcut={props.openInShortcutEnabled}
-              displayMode="panel"
-            />
-          ) : null,
-          scripts:
-            show.scripts && props.activeProjectScripts ? (
-              <ProjectScriptsControl
-                environmentId={props.environmentId}
-                displayMode="panel"
-                scripts={props.activeProjectScripts}
-                fileScripts={t3File.scripts}
-                onActionsMenuOpen={t3File.refresh}
-                preferredScriptId={props.preferredScriptId}
-                onRunScript={props.onRunProjectScript}
-                onAddScript={props.onAddProjectScript}
-                onUpdateScript={props.onUpdateProjectScript}
-                onDeleteScript={props.onDeleteProjectScript}
-              />
-            ) : null,
           branch:
             show.branch || show.pullRequests ? (
               <>
@@ -289,7 +315,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               <GitActionsControl
                 compact={density !== "full"}
                 showActions={visible.gitActions}
-                showChanges={visible.changes}
+                showChanges={false}
                 gitCwd={props.gitCwd}
                 name={props.activeProjectName ?? ""}
                 workspaceMutationId={props.workspaceMutationId}
@@ -351,6 +377,13 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           <>
             <div className="group/details-items">
               <ThreadDetailsBlocks order={order} blocks={blocks} density={density} />
+
+              {density === "full" && props.isServerThread && !props.draftId ? (
+                <ThreadAutoResumeOnLimitRow
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                />
+              ) : null}
 
               {/* Shown only when no section above has content, so an emptied card can be refilled. */}
               <div className="p-2 group-has-[[data-thread-details-block]:not(:empty)]/details-items:hidden">

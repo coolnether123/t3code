@@ -134,6 +134,56 @@ function Stat({
   );
 }
 
+function chicagoLocalToEpochMs(dayIso: string, hhmm: string): number {
+  const [yStr, mStr, dStr] = dayIso.split("-");
+  const [hStr, minStr] = hhmm.split(":");
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const day = Number(dStr);
+  const hour = Number(hStr);
+  const minute = Number(minStr);
+  const targetUtcAsLocal = Date.UTC(year, month - 1, day, hour, minute, 0);
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  let guess = targetUtcAsLocal + 6 * 3_600_000;
+  for (let i = 0; i < 3; i++) {
+    const parts = fmt.formatToParts(guess);
+    let py = 0;
+    let pm = 0;
+    let pd = 0;
+    let ph = 0;
+    let pmin = 0;
+    let ps = 0;
+    for (const part of parts) {
+      if (part.type === "year") py = Number(part.value);
+      else if (part.type === "month") pm = Number(part.value);
+      else if (part.type === "day") pd = Number(part.value);
+      else if (part.type === "hour") ph = Number(part.value) % 24;
+      else if (part.type === "minute") pmin = Number(part.value);
+      else if (part.type === "second") ps = Number(part.value);
+    }
+    const diff = targetUtcAsLocal - Date.UTC(py, pm - 1, pd, ph, pmin, ps);
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
+function hasManualSleepCheckIn(day: BodyDay): boolean {
+  return (
+    (day.bed !== undefined && day.sources?.bed !== "inferred") ||
+    (day.wake !== undefined && day.sources?.wake !== "inferred")
+  );
+}
+
 /** One column per day. Drag, hover or use the arrow keys to read any day's exact value. */
 function Chart({
   days,
@@ -143,6 +193,7 @@ function Chart({
   describe,
   guides = [],
   floating = false,
+  inferred,
 }: {
   days: readonly BodyDay[];
   /** Days in the current week; they are drawn at full strength. */
@@ -152,6 +203,7 @@ function Chart({
   describe: (day: BodyDay) => string | undefined;
   guides?: readonly { at: number; label: string }[];
   floating?: boolean;
+  inferred?: ((day: BodyDay) => boolean) | undefined;
 }) {
   const gt = useGT();
   const format = useFormat();
@@ -189,6 +241,7 @@ function Chart({
       >
         {days.map((day, i) => {
           const m = mark(day);
+          const isEstimated = inferred?.(day) ?? false;
           return (
             <span
               key={day.day}
@@ -200,10 +253,17 @@ function Chart({
             >
               {m ? (
                 <span
+                  data-inferred={isEstimated ? "true" : undefined}
                   className={cn(
                     "absolute inset-x-px origin-bottom motion-safe:animate-bar-rise",
                     floating ? "rounded-sm" : "rounded-t-sm",
-                    i > last - week ? "bg-primary" : "bg-primary/45",
+                    isEstimated
+                      ? i > last - week
+                        ? "border border-dashed border-primary bg-primary/50"
+                        : "border border-dashed border-primary/70 bg-primary/25"
+                      : i > last - week
+                        ? "bg-primary"
+                        : "bg-primary/45",
                   )}
                   style={{
                     bottom: m.bottom + "%",
@@ -437,7 +497,7 @@ export function bodyCheckInProgress(snapshot: BodySnapshot | null | undefined): 
   if (!snapshot) return null;
   const now = bodyDays(snapshot).at(-1);
   if (!now) return null;
-  return [now.bed ?? now.wake, now.protein, now.mobility, now.walk].filter(
+  return [hasManualSleepCheckIn(now) ? 1 : undefined, now.protein, now.mobility, now.walk].filter(
     (value) => value !== undefined,
   ).length;
 }
@@ -458,9 +518,12 @@ export function BodySummaryStrip({
   const steps = now.steps ?? 0;
   const goal = usual(days, "steps");
   const share = goal ? Math.round((steps / goal) * 100) : undefined;
-  const done = [now.bed ?? now.wake, now.protein, now.mobility, now.walk].filter(
-    (value) => value !== undefined,
-  ).length;
+  const done = [
+    hasManualSleepCheckIn(now) ? 1 : undefined,
+    now.protein,
+    now.mobility,
+    now.walk,
+  ].filter((value) => value !== undefined).length;
   const run = streak(days, "steps");
 
   return (
@@ -528,6 +591,9 @@ export function Body({
   const [open, setOpen] = useState(alwaysExpanded);
   const expanded = alwaysExpanded || open;
   const [minutes, setMinutes] = useState("");
+  const [adjustingSleepDay, setAdjustingSleepDay] = useState<string | null>(null);
+  const [adjustBed, setAdjustBed] = useState("03:00");
+  const [adjustWake, setAdjustWake] = useState("10:00");
   const days = snapshot ? bodyDays(snapshot) : [];
   const now = days.at(-1);
   const retry = failed && (
@@ -566,7 +632,9 @@ export function Body({
   const toggle = (field: Field, value: number, label: string, check = true) => {
     const time = now[field];
     const isTime = field === "bed" || field === "wake";
-    const selected = isTime ? time !== undefined : time === value;
+    const selected = isTime
+      ? time !== undefined && now.sources?.[field] !== "inferred"
+      : time === value;
     return (
       <button
         key={field + value}
@@ -600,6 +668,7 @@ export function Body({
     text: (value: number) => string,
     top = 1,
     guides: readonly { at: number; label: string }[] = [],
+    inferred?: (day: BodyDay) => boolean,
   ) => {
     const peak = Math.max(top, ...values(recent, field));
     return (
@@ -608,6 +677,7 @@ export function Body({
         week={current.length}
         label={label}
         guides={guides.map((guide) => ({ ...guide, at: (guide.at / peak) * 100 }))}
+        inferred={inferred}
         mark={(day) => {
           const value = day[field];
           return value === undefined ? undefined : { bottom: 0, height: (value / peak) * 100 };
@@ -637,9 +707,12 @@ export function Body({
   const steps = now.steps ?? 0;
   const goal = usual(days, "steps");
   const share = goal ? Math.round((steps / goal) * 100) : undefined;
-  const done = [now.bed ?? now.wake, now.protein, now.mobility, now.walk].filter(
-    (value) => value !== undefined,
-  ).length;
+  const done = [
+    hasManualSleepCheckIn(now) ? 1 : undefined,
+    now.protein,
+    now.mobility,
+    now.walk,
+  ].filter((value) => value !== undefined).length;
   const run = streak(days, "steps");
   const latest = days.findLast((day) => day.window !== undefined);
   const turnedIn = days.findLast((day) => day.bed !== undefined)?.bed;
@@ -797,12 +870,126 @@ export function Body({
               latest.wake !== undefined &&
               latest.window !== undefined ? (
                 <>
-                  <p className="mt-3 text-3xl font-semibold tabular-nums">
-                    {clockTime(latest.start)} – {clockTime(latest.wake)}
-                  </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <p className="text-3xl font-semibold tabular-nums">
+                      {clockTime(latest.start)} – {clockTime(latest.wake)}
+                    </p>
+                    {latest.sleepSource === "inferred" && (
+                      <span
+                        data-sleep-estimated
+                        className="inline-flex items-center gap-1 rounded-full bg-foreground/[0.07] px-2.5 py-0.5 text-xs font-medium text-muted-foreground"
+                      >
+                        {gt`Estimated`}
+                        {latest.sleepConfidence !== undefined && (
+                          <span className="opacity-75">
+                            ·{" "}
+                            {latest.sleepConfidence >= 0.75
+                              ? gt`High`
+                              : latest.sleepConfidence >= 0.5
+                                ? gt`Med`
+                                : gt`Low`}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-sm text-muted-foreground">
                     {format.date(latest.day)} · {gt`${{ span: format.span(latest.window) }} in bed`}
+                    {latest.sleep !== undefined &&
+                      ` · ${gt`~${{ span: format.span(latest.sleep) }} asleep`}`}
+                    {latest.sleepSource === "inferred" && latest.sleepBasis
+                      ? ` · ${latest.sleepBasis}`
+                      : ""}
                   </p>
+                  {latest.sleepSource === "inferred" && (
+                    <div className="mt-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={failed || busy}
+                          onClick={() => {
+                            setAdjustingSleepDay(null);
+                            send({ kind: "confirmSleep", day: latest.day });
+                          }}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 text-xs font-medium text-foreground transition-colors hover:bg-primary/20 disabled:opacity-60"
+                        >
+                          <CheckIcon aria-hidden className="size-3.5" />
+                          {gt`Confirm`}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={failed || busy}
+                          onClick={() => {
+                            if (adjustingSleepDay === latest.day) {
+                              setAdjustingSleepDay(null);
+                            } else {
+                              setAdjustBed(clockTime(latest.start!));
+                              setAdjustWake(clockTime(latest.wake!));
+                              setAdjustingSleepDay(latest.day);
+                            }
+                          }}
+                          className="inline-flex min-h-9 items-center rounded-lg border px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-60"
+                        >
+                          {gt`Adjust`}
+                        </button>
+                      </div>
+                      {adjustingSleepDay === latest.day && (
+                        <form
+                          className="flex flex-wrap items-end gap-2 rounded-xl border bg-muted/30 p-3"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            const wakeMs = chicagoLocalToEpochMs(latest.day, adjustWake);
+                            let bedMs = chicagoLocalToEpochMs(latest.day, adjustBed);
+                            if (bedMs >= wakeMs) {
+                              const prevDay = new Date(
+                                Date.parse(`${latest.day}T12:00:00Z`) - 86_400_000,
+                              )
+                                .toISOString()
+                                .slice(0, 10);
+                              bedMs = chicagoLocalToEpochMs(prevDay, adjustBed);
+                            }
+                            if (wakeMs > bedMs && wakeMs - bedMs <= 86_400_000) {
+                              send({
+                                kind: "adjustSleep",
+                                day: latest.day,
+                                bed: bedMs,
+                                wake: wakeMs,
+                              });
+                              setAdjustingSleepDay(null);
+                            }
+                          }}
+                        >
+                          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                            <span>{gt`Bedtime`}</span>
+                            <input
+                              type="time"
+                              required
+                              value={adjustBed}
+                              onChange={(event) => setAdjustBed(event.target.value)}
+                              className="min-h-9 rounded-lg border bg-background px-2 text-sm text-foreground tabular-nums"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                            <span>{gt`Wake time`}</span>
+                            <input
+                              type="time"
+                              required
+                              value={adjustWake}
+                              onChange={(event) => setAdjustWake(event.target.value)}
+                              className="min-h-9 rounded-lg border bg-background px-2 text-sm text-foreground tabular-nums"
+                            />
+                          </label>
+                          <button
+                            type="submit"
+                            disabled={failed || busy}
+                            className="inline-flex min-h-9 items-center rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60"
+                          >
+                            {gt`Save`}
+                          </button>
+                        </form>
+                      )}
+                    </div>
+                  )}
                   <div className="mt-3 grid grid-cols-2 gap-2">
                     <Stat label={gt`Bedtime range`} value={spread(current, "start")}>
                       <p className="truncate text-xs text-muted-foreground">
@@ -820,21 +1007,23 @@ export function Body({
                     week={current.length}
                     label={gt`Time in bed`}
                     floating
+                    inferred={(day) => day.sleepSource === "inferred"}
                     guides={[
-                      { at: 200 / 3, label: "00:00" },
-                      { at: 100 / 3, label: "06:00" },
+                      { at: (14 / 18) * 100, label: "00:00" },
+                      { at: (8 / 18) * 100, label: "06:00" },
+                      { at: (2 / 18) * 100, label: "12:00" },
                     ]}
                     mark={(day) => {
                       if (day.start === undefined || day.window === undefined) return undefined;
-                      // The plot runs from 18:00 at the top to 12:00 the next day at the bottom.
-                      const top = Math.min(((clockMinutes(day.start) + 360) % 1440) / 10.8, 97);
+                      // The plot runs from 20:00 at the top to 14:00 the next day at the bottom (18h).
+                      const top = Math.min(((clockMinutes(day.start) + 240) % 1440) / 10.8, 97);
                       const height = Math.min(day.window / 10.8, 100 - top);
                       return { bottom: 100 - top - height, height };
                     }}
                     describe={(day) =>
                       day.start === undefined || day.wake === undefined || day.window === undefined
                         ? undefined
-                        : `${clockTime(day.start)} – ${clockTime(day.wake)} · ${format.span(day.window)}`
+                        : `${clockTime(day.start)} – ${clockTime(day.wake)} · ${format.span(day.window)}${day.sleepSource === "inferred" ? ` (${gt`Est.`})` : ""}`
                     }
                   />
                 </>
@@ -847,10 +1036,22 @@ export function Body({
               )}
               {now.sleep !== undefined && (
                 <p className="mt-3 font-medium">
-                  {gt`Phone · ${{ span: format.span(now.sleep) }} in the last 24 hours`}
+                  {now.sources?.sleep === "inferred"
+                    ? gt`Estimated sleep · ${{ span: format.span(now.sleep) }}`
+                    : gt`Phone · ${{ span: format.span(now.sleep) }} in the last 24 hours`}
                 </p>
               )}
-              {values(recent, "sleep").length > 0 && bars("sleep", gt`Phone sleep`, format.span)}
+              {values(recent, "sleep").length > 0 &&
+                bars(
+                  "sleep",
+                  recent.some((day) => day.sleep !== undefined && day.sources?.sleep === "inferred")
+                    ? gt`Estimated sleep`
+                    : gt`Phone sleep`,
+                  format.span,
+                  1,
+                  [],
+                  (day) => day.sources?.sleep === "inferred",
+                )}
               <p className="mt-3 text-sm text-muted-foreground">{gt`Time in bed can include time awake.`}</p>
               <Journey
                 day={tracked(days, ["bed", "wake"])}

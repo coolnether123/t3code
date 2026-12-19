@@ -85,6 +85,7 @@ it("counts categories, filters cards, and deduplicates detail lines", () => {
   const details = todayCardDetails(
     makeRow({
       next: "Review this bill",
+      why: "Autopay failed yesterday",
       fix: "Review this bill",
       think: "Verify due date",
       unchecked: "None",
@@ -95,6 +96,33 @@ it("counts categories, filters cards, and deduplicates detail lines", () => {
     notes: ["Verify due date"],
     unchecked: null,
   });
+
+  const [withWhyAndOptions] = decodeToday(
+    JSON.stringify([
+      makeRow({
+        id: "e",
+        title: "Lease renewal",
+        why: "Rate increases after Friday",
+        options: [
+          {
+            label: "Sign 12-month term",
+            detail: "Locks current rate",
+            recommended: true,
+            action: "approve",
+          },
+          { label: "Ask about 6-month term", action: "talk" },
+        ],
+      }),
+    ]),
+  );
+  expect(withWhyAndOptions?.why).toBe("Rate increases after Friday");
+  expect(withWhyAndOptions?.options).toHaveLength(2);
+  expect(
+    filterTodayCards(withWhyAndOptions ? [withWhyAndOptions] : [], {
+      sorting: false,
+      query: "locks current rate",
+    }),
+  ).toHaveLength(1);
 });
 
 it("applies optimistic Today and Body mutations cleanly", () => {
@@ -131,6 +159,7 @@ it("applies optimistic Today and Body mutations cleanly", () => {
     field: "protein",
     value: 1,
     at: 500,
+    source: "manual",
   });
   const cleared = applyOptimisticBodyRequest(
     saved,

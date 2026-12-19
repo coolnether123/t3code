@@ -529,7 +529,11 @@ export function createReadAloudController(
     settings: ReadAloudSettings,
     signal: AbortSignal,
     from?: number,
-    options?: { readonly hold?: boolean },
+    options?: {
+      readonly hold?: boolean;
+      readonly id?: string;
+      readonly isFullMessage?: boolean;
+    },
   ) => Promise<SpeechPlayback>,
   getMessages: () => Promise<M> = async () => mSource,
   /** Words for the reply's formulas when replies render them, so they are not read as TeX. */
@@ -730,7 +734,11 @@ export function createReadAloudController(
           currentSettings,
           owner.signal,
           fromOffset > 0 ? fromOffset : undefined,
-          { hold: currentBehavior === "notify" },
+          {
+            hold: currentBehavior === "notify",
+            id,
+            isFullMessage: chunks.length === 1 && leadIn === 0 && fromOffset === 0,
+          },
         );
         if (active !== owner) {
           dispose(next);

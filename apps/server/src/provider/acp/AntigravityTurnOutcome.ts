@@ -68,9 +68,9 @@ const RESET_DELAY =
 // google.rpc.RetryInfo, which plain rate limits carry instead of a quota reset.
 const RETRY_DELAY =
   /\bretryDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]",}])/;
-// Antigravity 1.5 may state the reset only in the message: "... Resets in 4m42s.".
-const RESETS_IN = /\bResets in ((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?!\w|\.\d)/;
-const GO_DURATION_PART = /(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|h|m|s)/g;
+// Antigravity 1.5+ may state the reset only in the message: "... Resets in 4m42s." or "Resets in 1h 26m 21s".
+const RESETS_IN = /\bresets in ((?:\d+(?:\.\d+)?\s*(?:ns|us|µs|μs|ms|h|m|s)\s*)+)(?!\w|\.\d)/i;
+const GO_DURATION_PART = /(\d+(?:\.\d+)?)\s*(ns|us|µs|μs|ms|h|m|s)/gi;
 const GO_DURATION_UNIT_MS: Record<string, number> = {
   ns: 1e-6,
   us: 1e-3,
@@ -191,7 +191,10 @@ const lastStepAfter =
     };
   };
 
-function resetAtFrom(text: string, now: DateTime.Utc | undefined): string | undefined {
+export function parseAntigravityResetAt(
+  text: string,
+  now: DateTime.Utc | undefined,
+): string | undefined {
   // makeProviderFailure drops a timestamp that does not parse, so fall back to the delay.
   const timestamp = RESET_TIMESTAMP.exec(text)?.[1];
   if (timestamp !== undefined && Option.isSome(DateTime.make(timestamp))) return timestamp;
@@ -200,9 +203,54 @@ function resetAtFrom(text: string, now: DateTime.Utc | undefined): string | unde
   if (delay === undefined || now === undefined) return undefined;
   let delayMs = 0;
   for (const [, amount, unit] of delay.matchAll(GO_DURATION_PART)) {
-    delayMs += Number(amount) * (GO_DURATION_UNIT_MS[unit!] ?? 0);
+    delayMs += Number(amount) * (GO_DURATION_UNIT_MS[unit!.toLowerCase()] ?? 0);
   }
   return delayMs > 0 ? DateTime.formatIso(DateTime.add(now, { milliseconds: delayMs })) : undefined;
+}
+
+const resetAtFrom = parseAntigravityResetAt;
+
+const ANTIGRAVITY_QUOTA_MESSAGE =
+  /\b(?:QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|quota\s+(?:exceeded|exhausted|limit|reached)|usage\s+limit|rate\s+limit)\b/i;
+
+/** Classifies direct ACP JSON-RPC prompt errors from Antigravity so quota errors carry `resetAt`. */
+export function classifyAntigravityPromptFailure(
+  error: unknown,
+  now: DateTime.Utc = DateTime.nowUnsafe(),
+): OrchestrationV2ProviderFailure | undefined {
+  const parts: string[] = [];
+  if (error instanceof Error) parts.push(error.message);
+  if (typeof error === "object" && error !== null) {
+    const rec = error as Record<string, unknown>;
+    if (typeof rec.errorMessage === "string") parts.push(rec.errorMessage);
+    if (typeof rec.detail === "string") parts.push(rec.detail);
+    if (rec.data !== undefined) {
+      try {
+        parts.push(typeof rec.data === "string" ? rec.data : JSON.stringify(rec.data));
+      } catch {
+        // Ignore unserializable error data.
+      }
+    }
+  } else if (typeof error === "string") {
+    parts.push(error);
+  }
+  const combined = parts.join("\n").trim();
+  if (!combined) return undefined;
+  const resetAt = parseAntigravityResetAt(combined, now) ?? null;
+  if (
+    QUOTA_EXHAUSTED.test(combined) ||
+    ANTIGRAVITY_QUOTA_MESSAGE.test(combined) ||
+    resetAt !== null
+  ) {
+    return makeProviderFailure({
+      class: "usage_limit",
+      message: parts[0]?.trim() || "You have reached your Antigravity quota for this period.",
+      code: QUOTA_EXHAUSTED.test(combined) ? "QUOTA_EXHAUSTED" : "RESOURCE_EXHAUSTED",
+      retryable: true,
+      resetAt,
+    });
+  }
+  return undefined;
 }
 
 // Reorders STATUS_ERROR's groups to API_ERROR's: HTTP status, message, status name.

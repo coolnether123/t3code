@@ -306,6 +306,7 @@ function AssistantMessageMeta({
           id={`${ctx.routeThreadKey}:${message.id}`}
           text={message.text}
           environmentId={ctx.threadRef?.environmentId}
+          threadRef={ctx.threadRef}
         />
       )}
       {!message.streaming && (

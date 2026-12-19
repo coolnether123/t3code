@@ -66,6 +66,8 @@ const matchesQuery = (row: TodayCard, query: string): boolean => {
     row.band ?? "",
     row.state,
     row.next,
+    row.why ?? "",
+    ...(row.options?.flatMap((option) => [option.label, option.detail ?? ""]) ?? []),
     row.changed,
     row.proof ?? "",
     row.latest ?? "",

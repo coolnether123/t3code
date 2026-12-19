@@ -8,9 +8,11 @@ import {
   type EnvironmentId,
   type TodayAction,
   type TodayCard,
+  type TodayCardOption,
   type TodayCategoryCount,
   type TodayMode,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 export * from "./todayBody.ts";
 export {
@@ -18,6 +20,7 @@ export {
   TODAY_CATEGORY_LABELS,
   type TodayAction,
   type TodayCard,
+  type TodayCardOption,
   type TodayCategoryCount,
   type TodayMode,
 };
@@ -92,6 +95,8 @@ export function todayCardDetails(
   };
   const displayed = displayedSummary.trim().toLowerCase();
   if (displayed) seen.add(displayed);
+  const displayedWhy = row.why?.trim().toLowerCase();
+  if (displayedWhy) seen.add(displayedWhy);
 
   const notes: string[] = [];
   add(row.next, notes);
@@ -140,6 +145,8 @@ export function filterTodayCards(
       row.band ?? "",
       row.state,
       row.next,
+      row.why ?? "",
+      ...(row.options?.flatMap((option) => [option.label, option.detail ?? ""]) ?? []),
       row.changed,
       row.proof ?? "",
       row.latest ?? "",
@@ -179,7 +186,68 @@ export function applyOptimisticBodyRequest(
   request: BodyRequest,
   nowMs: number,
 ): BodySnapshot | null {
-  if (!snapshot || request.kind !== "save") return snapshot;
+  if (!snapshot || request.kind === "read") return snapshot;
+  if (request.kind === "confirmSleep") {
+    const prevDay = DateTime.formatIso(
+      DateTime.makeUnsafe(Date.parse(`${request.day}T12:00:00Z`) - 86_400_000),
+    ).slice(0, 10);
+    const hasDayBed = snapshot.observations.some(
+      (entry) => entry.day === request.day && entry.field === "bed",
+    );
+    return {
+      ...snapshot,
+      observations: snapshot.observations.map((entry) => {
+        const isDaySleep =
+          entry.day === request.day &&
+          (entry.field === "bed" || entry.field === "wake" || entry.field === "sleep") &&
+          entry.source === "inferred";
+        const isPrevBed =
+          !hasDayBed &&
+          entry.day === prevDay &&
+          entry.field === "bed" &&
+          entry.source === "inferred";
+        if (!isDaySleep && !isPrevBed) return entry;
+        return {
+          day: entry.day,
+          field: entry.field,
+          value: entry.value,
+          at: entry.at,
+          source: "manual",
+        };
+      }),
+    };
+  }
+  if (request.kind === "adjustSleep") {
+    const remaining = snapshot.observations.filter(
+      (entry) =>
+        !(
+          entry.day === request.day &&
+          (entry.field === "bed" ||
+            entry.field === "wake" ||
+            (entry.field === "sleep" && entry.source === "inferred"))
+        ),
+    );
+    return {
+      ...snapshot,
+      observations: [
+        ...remaining,
+        {
+          day: request.day,
+          field: "bed" as const,
+          value: request.bed,
+          at: nowMs,
+          source: "manual" as const,
+        },
+        {
+          day: request.day,
+          field: "wake" as const,
+          value: request.wake,
+          at: nowMs,
+          source: "manual" as const,
+        },
+      ].sort((a, b) => a.day.localeCompare(b.day) || a.field.localeCompare(b.field)),
+    };
+  }
   const remaining = snapshot.observations.filter(
     (entry) => !(entry.day === request.day && entry.field === request.field),
   );
@@ -189,9 +257,10 @@ export function applyOptimisticBodyRequest(
   const value = request.field === "bed" || request.field === "wake" ? nowMs : request.value;
   return {
     ...snapshot,
-    observations: [...remaining, { day: request.day, field: request.field, value, at: nowMs }].sort(
-      (a, b) => a.day.localeCompare(b.day) || a.field.localeCompare(b.field),
-    ),
+    observations: [
+      ...remaining,
+      { day: request.day, field: request.field, value, at: nowMs, source: "manual" as const },
+    ].sort((a, b) => a.day.localeCompare(b.day) || a.field.localeCompare(b.field)),
   };
 }
 

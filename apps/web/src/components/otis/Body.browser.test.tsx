@@ -58,3 +58,77 @@ it("surfaces Body strip in Personal, opens full Body tab, saves check-ins, and s
   await expect.element(page.getByText("Locked", { exact: true })).not.toBeInTheDocument();
   await expect.element(strip).not.toBeInTheDocument();
 });
+
+it("renders inferred sleep with Estimated badge, 20:00->14:00 axis, and 1-tap Confirm", async () => {
+  await page.viewport(1440, 844);
+  const requests: BodyRequest[] = [];
+  const bed = Date.parse("2026-12-17T03:35:00-06:00");
+  const wake = Date.parse("2026-12-17T10:46:00-06:00");
+  let observations: BodySnapshot["observations"][number][] = [
+    {
+      day: "2026-12-17",
+      field: "bed",
+      value: bed,
+      at: wake,
+      source: "inferred",
+      confidence: 0.96,
+      basis: "phone+charger+home · 1 check (1m)",
+    },
+    {
+      day: "2026-12-17",
+      field: "wake",
+      value: wake,
+      at: wake,
+      source: "inferred",
+      confidence: 0.96,
+      basis: "phone+charger+home · 1 check (1m)",
+    },
+    {
+      day: "2026-12-17",
+      field: "sleep",
+      value: 420,
+      at: wake,
+      source: "inferred",
+      confidence: 0.96,
+      basis: "phone+charger+home · 1 check (1m)",
+    },
+  ];
+
+  await using screen = await render(
+    <SidebarProvider>
+      <TodayWorkspace
+        environmentId={EnvironmentId.make("test")}
+        initialSpace="Body"
+        onOpen={() => undefined}
+        read={(_, input) => {
+          if (input.body) requests.push(input.body);
+          if (input.body?.kind === "confirmSleep") {
+            observations = observations.map((o) => ({
+              day: o.day,
+              field: o.field,
+              value: o.value,
+              at: o.at,
+              source: "manual",
+            }));
+          }
+          return Promise.resolve({
+            rows: "[]",
+            body: { today: "2026-12-17", observations: [...observations] },
+            fetchedAt: wake,
+          });
+        }}
+      />
+    </SidebarProvider>,
+  );
+
+  await expect.element(page.getByText("03:35 – 10:46")).toBeVisible();
+  expect(screen.container.querySelector("[data-sleep-estimated]")).not.toBeNull();
+  // Chart uses 20:00 -> 14:00 axis with 00:00, 06:00, and 12:00 guide lines.
+  await expect.element(page.getByText("12:00", { exact: true })).toBeVisible();
+  // Passive estimate does not inflate manual daily check-ins count.
+  await expect.element(page.getByText("0 of 4 check-ins")).toBeVisible();
+
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  expect(requests.at(-1)).toEqual({ kind: "confirmSleep", day: "2026-12-17" });
+  expect(screen.container.querySelector("[data-sleep-estimated]")).toBeNull();
+});

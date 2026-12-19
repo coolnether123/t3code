@@ -118,7 +118,33 @@ export function Today({ environmentId }: { environmentId: EnvironmentId }) {
                   <Text className="text-muted-foreground">
                     {sorting ? r.state : r.band} · {r.section} · {r.title} {r.latest}
                   </Text>
+                  {r.why ? <Text className="text-foreground">{r.why}</Text> : null}
                   <Text className="text-lg font-semibold text-foreground">{r.proof || r.next}</Text>
+                  {r.options && r.options.length > 0 ? (
+                    <View className="gap-1.5">
+                      {r.options.map((option) => (
+                        <Pressable
+                          key={`${option.label}-${option.action ?? ""}-${option.detail ?? ""}`}
+                          accessibilityRole="button"
+                          disabled={busy}
+                          className={
+                            option.recommended
+                              ? "rounded-xl border border-blue-500/40 bg-blue-500/10 p-2.5"
+                              : "rounded-xl border border-border bg-muted/50 p-2.5"
+                          }
+                          onPress={() => void load(mode, option.action ?? "talk", r)}
+                        >
+                          <Text className="font-semibold text-foreground">
+                            {option.label}
+                            {option.recommended ? ` · ${gt`Recommended`}` : ""}
+                          </Text>
+                          {option.detail ? (
+                            <Text className="text-muted-foreground">{option.detail}</Text>
+                          ) : null}
+                        </Pressable>
+                      ))}
+                    </View>
+                  ) : null}
                   <Text className="text-foreground">{r.changed}</Text>
                   {r.move ? <Text className="text-foreground">{ticketLine(r)}</Text> : null}
                   <Text className="text-foreground">{r.fix}</Text>

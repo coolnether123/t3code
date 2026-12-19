@@ -28,6 +28,10 @@ export const OTIS_DEFAULT_MODEL = "breeze-tts-2";
 export const OTIS_DEFAULT_VOICE = "otis";
 const OTIS_DEFAULT_URL = "http://127.0.0.1:8798";
 const OTIS_MAX_SPAN_CHARS = 1600;
+const PIPELINE_READ_AHEAD = 2;
+const SILENCE_AMPLITUDE = 256; // ~-42 dBFS in PCM16
+const MAX_BOUNDARY_SILENCE_MS = 120;
+const KEPT_BOUNDARY_SILENCE_MS = 40;
 const CONTROL_TIMEOUT_MS = 5_000;
 const CANCEL_TIMEOUT_MS = 2_000;
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
@@ -255,6 +259,205 @@ export function otisSentenceSpans(text: string, maxChars = OTIS_MAX_SPAN_CHARS) 
     pushSub(span.text, span.start);
   }
   return result;
+}
+
+/**
+ * Streaming PCM16LE mono boundary silence trimmer for inter-clip joins.
+ * Trims leading/trailing near-zero runs exceeding `MAX_BOUNDARY_SILENCE_MS` (~120 ms)
+ * down to `KEPT_BOUNDARY_SILENCE_MS` (~40 ms) while preserving mid-clip pauses intact.
+ */
+export function createClipBoundaryTrimmer(
+  sampleRate: number,
+  options: { readonly trimLeading: boolean; readonly trimTrailing: boolean },
+) {
+  const maxSilenceSamples = Math.max(1, Math.round((sampleRate * MAX_BOUNDARY_SILENCE_MS) / 1000));
+  const keptSilenceSamples = Math.max(
+    0,
+    Math.min(maxSilenceSamples, Math.round((sampleRate * KEPT_BOUNDARY_SILENCE_MS) / 1000)),
+  );
+  let carryByte: number | null = null;
+  let seenSpeech = !options.trimLeading;
+  let leadingSilenceChunks: Uint8Array[] = [];
+  let leadingSilenceSamples = 0;
+  let trailingSilenceChunks: Uint8Array[] = [];
+  let trailingSilenceSamples = 0;
+
+  const concatBytes = (chunks: readonly Uint8Array[], totalBytes: number): Uint8Array => {
+    if (chunks.length === 0 || totalBytes <= 0) return new Uint8Array(0);
+    if (chunks.length === 1 && chunks[0]!.byteLength === totalBytes) return chunks[0]!;
+    const out = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      const remaining = totalBytes - offset;
+      if (remaining <= 0) break;
+      const slice = chunk.byteLength <= remaining ? chunk : chunk.subarray(0, remaining);
+      out.set(slice, offset);
+      offset += slice.byteLength;
+    }
+    return out;
+  };
+
+  const sliceTailBytes = (chunks: readonly Uint8Array[], keepBytes: number): Uint8Array => {
+    if (keepBytes <= 0 || chunks.length === 0) return new Uint8Array(0);
+    const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+    const startByte = Math.max(0, total - keepBytes);
+    const out = new Uint8Array(Math.min(total, keepBytes));
+    let seen = 0;
+    let written = 0;
+    for (const chunk of chunks) {
+      const chunkEnd = seen + chunk.byteLength;
+      if (chunkEnd > startByte) {
+        const localStart = Math.max(0, startByte - seen);
+        const slice = chunk.subarray(localStart);
+        out.set(slice, written);
+        written += slice.byteLength;
+      }
+      seen = chunkEnd;
+    }
+    return out;
+  };
+
+  const isLoud = (buf: Uint8Array, sampleIndex: number) => {
+    const offset = sampleIndex * 2;
+    const raw = buf[offset]! | (buf[offset + 1]! << 8);
+    const signed = raw >= 0x8000 ? raw - 0x10000 : raw;
+    return Math.abs(signed) > SILENCE_AMPLITUDE;
+  };
+
+  const alignChunk = (chunk: Uint8Array): Uint8Array => {
+    if (chunk.byteLength === 0) return chunk;
+    let combined = chunk;
+    if (carryByte !== null) {
+      combined = new Uint8Array(chunk.byteLength + 1);
+      combined[0] = carryByte;
+      combined.set(chunk, 1);
+      carryByte = null;
+    }
+    if (combined.byteLength % 2 === 1) {
+      carryByte = combined[combined.byteLength - 1]!;
+      return combined.subarray(0, combined.byteLength - 1);
+    }
+    return combined;
+  };
+
+  const push = (rawChunk: Uint8Array): Uint8Array => {
+    const aligned = alignChunk(rawChunk);
+    if (aligned.byteLength === 0) return new Uint8Array(0);
+    if (!options.trimLeading && !options.trimTrailing) return aligned;
+
+    const sampleCount = aligned.byteLength / 2;
+    let activeStartSample = 0;
+    const outputParts: Uint8Array[] = [];
+    let outputBytes = 0;
+
+    if (!seenSpeech) {
+      let firstLoud = -1;
+      for (let i = 0; i < sampleCount; i++) {
+        if (isLoud(aligned, i)) {
+          firstLoud = i;
+          break;
+        }
+      }
+      if (firstLoud === -1) {
+        leadingSilenceChunks.push(aligned.slice());
+        leadingSilenceSamples += sampleCount;
+        // Keep memory bounded while trimming very long leading silence.
+        if (leadingSilenceSamples > maxSilenceSamples * 2 && keptSilenceSamples > 0) {
+          const tail = sliceTailBytes(leadingSilenceChunks, keptSilenceSamples * 2);
+          leadingSilenceChunks = [tail];
+          // Keep leadingSilenceSamples > maxSilenceSamples so we remember it exceeded threshold.
+          leadingSilenceSamples = maxSilenceSamples + 1;
+        }
+        return new Uint8Array(0);
+      }
+
+      seenSpeech = true;
+      const totalLeading = leadingSilenceSamples + firstLoud;
+      if (firstLoud > 0) {
+        leadingSilenceChunks.push(aligned.subarray(0, firstLoud * 2).slice());
+      }
+      const keepCount = totalLeading > maxSilenceSamples ? keptSilenceSamples : totalLeading;
+      if (keepCount > 0) {
+        const kept = sliceTailBytes(leadingSilenceChunks, keepCount * 2);
+        if (kept.byteLength > 0) {
+          outputParts.push(kept);
+          outputBytes += kept.byteLength;
+        }
+      }
+      leadingSilenceChunks = [];
+      leadingSilenceSamples = 0;
+      activeStartSample = firstLoud;
+    }
+
+    const active = aligned.subarray(activeStartSample * 2);
+    if (!options.trimTrailing) {
+      if (active.byteLength > 0) {
+        outputParts.push(active);
+        outputBytes += active.byteLength;
+      }
+      return concatBytes(outputParts, outputBytes);
+    }
+
+    const activeSamples = active.byteLength / 2;
+    let lastLoud = -1;
+    for (let i = activeSamples - 1; i >= 0; i--) {
+      if (isLoud(active, i)) {
+        lastLoud = i;
+        break;
+      }
+    }
+
+    if (lastLoud === -1) {
+      trailingSilenceChunks.push(active.slice());
+      trailingSilenceSamples += activeSamples;
+      return concatBytes(outputParts, outputBytes);
+    }
+
+    // Speech resumed after a mid-clip silence run: flush the held mid-clip silence intact.
+    if (trailingSilenceChunks.length > 0) {
+      for (const held of trailingSilenceChunks) {
+        outputParts.push(held);
+        outputBytes += held.byteLength;
+      }
+      trailingSilenceChunks = [];
+      trailingSilenceSamples = 0;
+    }
+
+    const loudEndByte = (lastLoud + 1) * 2;
+    const loudPart = active.subarray(0, loudEndByte);
+    if (loudPart.byteLength > 0) {
+      outputParts.push(loudPart);
+      outputBytes += loudPart.byteLength;
+    }
+
+    const tailSilence = active.subarray(loudEndByte);
+    if (tailSilence.byteLength > 0) {
+      trailingSilenceChunks.push(tailSilence.slice());
+      trailingSilenceSamples = tailSilence.byteLength / 2;
+    }
+
+    return concatBytes(outputParts, outputBytes);
+  };
+
+  const flush = (): Uint8Array => {
+    if (!seenSpeech) {
+      // Clip was entirely near-silent: emit a brief capped silence slice so audio stays non-empty.
+      const keep = Math.min(leadingSilenceSamples, Math.max(1, keptSilenceSamples));
+      const out = sliceTailBytes(leadingSilenceChunks, keep * 2);
+      leadingSilenceChunks = [];
+      leadingSilenceSamples = 0;
+      return out;
+    }
+    if (!options.trimTrailing || trailingSilenceSamples === 0) return new Uint8Array(0);
+    const keepSamples =
+      trailingSilenceSamples > maxSilenceSamples ? keptSilenceSamples : trailingSilenceSamples;
+    const out = concatBytes(trailingSilenceChunks, keepSamples * 2);
+    trailingSilenceChunks = [];
+    trailingSilenceSamples = 0;
+    return out;
+  };
+
+  return { push, flush };
 }
 
 function formatVoiceDisplayName(name: string, speaksFor?: unknown): string {
@@ -562,56 +765,159 @@ export function makeOtisSpeechSynthesis(config?: OtisSpeechConfig) {
             let encoder: Awaited<ReturnType<typeof streamingMp3Encoder>> | null = null;
             let encoderRate = 0;
             let seconds = 0;
+            let ackChain = Promise.resolve();
 
-            for (let index = 0; index < jobIds.length; index++) {
-              const jobId = jobIds[index]!;
-              const span = spans[index]!;
-              const streamRes = await openLoopbackRequest({
-                origin,
-                method: "GET",
-                path: `/v1/speech/jobs/${encodeURIComponent(jobId)}/stream`,
-                token,
-                signal: abort.signal,
-              });
-              const contentType = String(streamRes.headers["content-type"] ?? "").toLowerCase();
-              const rate = Number(streamRes.headers["x-sample-rate"]);
-              if (
-                streamRes.statusCode !== 200 ||
-                !contentType.startsWith("audio/pcm") ||
-                !isEncodableFormat(rate, 1)
-              ) {
-                await drainResponse(streamRes.response);
-                throw new Error("Otis speech stream returned invalid audio format.");
-              }
+            interface PipelinedClip {
+              readonly jobId: string;
+              readonly ready: Promise<{
+                readonly rate: number;
+                readonly deliveryToken: string;
+              }>;
+              readonly nextChunk: () => Promise<Uint8Array | null>;
+              readonly getTotalBytes: () => number;
+              readonly destroy: () => void;
+            }
 
-              const deliveryHeader = streamRes.headers["x-speech-delivery-token"];
-              const deliveryToken = typeof deliveryHeader === "string" ? deliveryHeader.trim() : "";
+            const activeClips = new Map<number, PipelinedClip>();
 
-              if (!encoder || encoderRate !== rate) {
-                if (encoder) {
-                  const flushed = encoder.flush();
-                  if (flushed.length) Queue.offerUnsafe(queue, flushed);
+            const startPipelinedClip = (clipIndex: number): PipelinedClip => {
+              const jobId = jobIds[clipIndex]!;
+              const buffered: Uint8Array[] = [];
+              let done = false;
+              let streamError: Error | null = null;
+              let totalBytes = 0;
+              let waiter: (() => void) | null = null;
+              let activeResponse: NodeHttp.IncomingMessage | null = null;
+
+              const wake = () => {
+                const notify = waiter;
+                waiter = null;
+                notify?.();
+              };
+
+              const destroy = () => {
+                activeResponse?.destroy();
+              };
+
+              const ready = (async () => {
+                const streamRes = await openLoopbackRequest({
+                  origin,
+                  method: "GET",
+                  path: `/v1/speech/jobs/${encodeURIComponent(jobId)}/stream`,
+                  token,
+                  signal: abort.signal,
+                });
+                activeResponse = streamRes.response;
+                const contentType = String(streamRes.headers["content-type"] ?? "").toLowerCase();
+                const rate = Number(streamRes.headers["x-sample-rate"]);
+                if (
+                  streamRes.statusCode !== 200 ||
+                  !contentType.startsWith("audio/pcm") ||
+                  !isEncodableFormat(rate, 1)
+                ) {
+                  await drainResponse(streamRes.response);
+                  throw new Error("Otis speech stream returned invalid audio format.");
                 }
-                encoder = await streamingMp3Encoder(rate, 1);
-                encoderRate = rate;
-              }
 
-              let bytes = 0;
-              const onAbort = () => streamRes.response.destroy();
-              abort.signal.addEventListener("abort", onAbort, { once: true });
-              try {
-                for await (const rawChunk of streamRes.response) {
-                  if (abort.signal.aborted) break;
-                  const chunk =
-                    rawChunk instanceof Uint8Array
-                      ? new Uint8Array(rawChunk.buffer, rawChunk.byteOffset, rawChunk.byteLength)
-                      : Buffer.from(rawChunk as string);
-                  bytes += chunk.byteLength;
-                  if (bytes > MAX_SYNTHESIS_BYTES) {
-                    streamRes.response.destroy();
-                    throw new Error("Otis speech chunk exceeded maximum audio size.");
+                const deliveryHeader = streamRes.headers["x-speech-delivery-token"];
+                const deliveryToken =
+                  typeof deliveryHeader === "string" ? deliveryHeader.trim() : "";
+
+                const onAbort = () => streamRes.response.destroy();
+                abort.signal.addEventListener("abort", onAbort, { once: true });
+                void (async () => {
+                  try {
+                    for await (const rawChunk of streamRes.response) {
+                      if (abort.signal.aborted) break;
+                      const chunk =
+                        rawChunk instanceof Uint8Array
+                          ? new Uint8Array(
+                              rawChunk.buffer,
+                              rawChunk.byteOffset,
+                              rawChunk.byteLength,
+                            )
+                          : Buffer.from(rawChunk as string);
+                      totalBytes += chunk.byteLength;
+                      if (totalBytes > MAX_SYNTHESIS_BYTES) {
+                        streamRes.response.destroy();
+                        throw new Error("Otis speech chunk exceeded maximum audio size.");
+                      }
+                      buffered.push(chunk);
+                      wake();
+                    }
+                  } catch (error) {
+                    if (!abort.signal.aborted) {
+                      streamError =
+                        error instanceof Error ? error : new Error("Otis speech stream failed.");
+                    }
+                  } finally {
+                    abort.signal.removeEventListener("abort", onAbort);
+                    done = true;
+                    wake();
                   }
-                  const { pcm, mp3 } = encoder.push(chunk);
+                })();
+
+                return { rate, deliveryToken };
+              })();
+              // Prevent unhandled rejection if an earlier clip fails or aborts before we await this one.
+              void ready.catch(() => {});
+
+              const nextChunk = async (): Promise<Uint8Array | null> => {
+                while (buffered.length === 0) {
+                  if (streamError) throw streamError;
+                  if (done || abort.signal.aborted) return null;
+                  await new Promise<void>((resolve) => {
+                    waiter = resolve;
+                  });
+                }
+                return buffered.shift()!;
+              };
+
+              return {
+                jobId,
+                ready,
+                nextChunk,
+                getTotalBytes: () => totalBytes,
+                destroy,
+              };
+            };
+
+            const schedulePrefetch = (fromIndex: number) => {
+              const limit = Math.min(jobIds.length - 1, fromIndex + PIPELINE_READ_AHEAD);
+              for (let i = fromIndex; i <= limit; i++) {
+                if (!activeClips.has(i) && !abort.signal.aborted) {
+                  activeClips.set(i, startPipelinedClip(i));
+                }
+              }
+            };
+
+            try {
+              schedulePrefetch(0);
+
+              for (let index = 0; index < jobIds.length; index++) {
+                schedulePrefetch(index);
+                const jobId = jobIds[index]!;
+                const span = spans[index]!;
+                const clip = activeClips.get(index)!;
+                const { rate, deliveryToken } = await clip.ready;
+
+                if (!encoder || encoderRate !== rate) {
+                  if (encoder) {
+                    const flushed = encoder.flush();
+                    if (flushed.length) Queue.offerUnsafe(queue, flushed);
+                  }
+                  encoder = await streamingMp3Encoder(rate, 1);
+                  encoderRate = rate;
+                }
+
+                const trimmer = createClipBoundaryTrimmer(rate, {
+                  trimLeading: index > 0,
+                  trimTrailing: index < jobIds.length - 1,
+                });
+
+                const pushEncoded = (pcmBytes: Uint8Array) => {
+                  if (pcmBytes.byteLength === 0 || !encoder) return;
+                  const { pcm, mp3 } = encoder.push(pcmBytes);
                   if (pcm.length) {
                     Queue.offerUnsafe(queue, {
                       pcm,
@@ -622,26 +928,39 @@ export function makeOtisSpeechSynthesis(config?: OtisSpeechConfig) {
                     seconds += pcm.length / rate;
                   }
                   if (mp3.length) Queue.offerUnsafe(queue, mp3);
+                };
+
+                for (;;) {
+                  const chunk = await clip.nextChunk();
+                  if (chunk === null) break;
+                  if (abort.signal.aborted) break;
+                  pushEncoded(trimmer.push(chunk));
                 }
-              } finally {
-                abort.signal.removeEventListener("abort", onAbort);
-              }
 
-              if (abort.signal.aborted) {
-                await cancelUnfinished();
-                return;
-              }
-              if (bytes === 0 || bytes % 2 !== 0) {
-                throw new Error("Otis speech stream ended with incomplete PCM audio.");
-              }
+                if (abort.signal.aborted) {
+                  await cancelUnfinished();
+                  return;
+                }
+                const totalBytes = clip.getTotalBytes();
+                if (totalBytes === 0 || totalBytes % 2 !== 0) {
+                  throw new Error("Otis speech stream ended with incomplete PCM audio.");
+                }
+                pushEncoded(trimmer.flush());
 
-              unfinishedJobIds.delete(jobId);
-              Queue.offerUnsafe(queue, {
-                progress: { totalChunks: spans.length, completedChunks: index + 1 },
-              });
-              if (deliveryToken) {
-                void ackOtisJob(origin, token, jobId, deliveryToken);
+                activeClips.delete(index);
+                unfinishedJobIds.delete(jobId);
+                Queue.offerUnsafe(queue, {
+                  progress: { totalChunks: spans.length, completedChunks: index + 1 },
+                });
+                if (deliveryToken) {
+                  ackChain = ackChain.then(() => ackOtisJob(origin, token, jobId, deliveryToken));
+                }
               }
+            } finally {
+              for (const clip of activeClips.values()) {
+                clip.destroy();
+              }
+              activeClips.clear();
             }
 
             if (encoder) {

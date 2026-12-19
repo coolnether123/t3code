@@ -1,5 +1,8 @@
 import * as Schema from "effect/Schema";
 
+export const BodySource = Schema.Literals(["manual", "sensor", "inferred"]);
+export type BodySource = typeof BodySource.Type;
+
 export const TodayMode = Schema.Literals(["Personal", "Work"]);
 export type TodayMode = typeof TodayMode.Type;
 
@@ -25,6 +28,14 @@ export const TodayActAction = Schema.Literals([
 ]);
 export type TodayActAction = typeof TodayActAction.Type;
 
+export const TodayCardOption = Schema.Struct({
+  label: Schema.String,
+  detail: Schema.optional(Schema.String),
+  recommended: Schema.optional(Schema.Boolean),
+  action: Schema.optional(TodayAction),
+});
+export type TodayCardOption = typeof TodayCardOption.Type;
+
 export const TodayCard = Schema.Struct({
   id: Schema.String,
   version: Schema.Int,
@@ -33,6 +44,8 @@ export const TodayCard = Schema.Struct({
   title: Schema.String,
   state: Schema.String,
   next: Schema.String,
+  why: Schema.optional(Schema.NullOr(Schema.String)),
+  options: Schema.optional(Schema.Array(TodayCardOption)),
   changed: Schema.String,
   fix: Schema.String,
   think: Schema.String,

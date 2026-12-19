@@ -217,6 +217,15 @@ it("auto-hides disabled providers from WeeklyLimits and returns null when none a
     expect(visibleLabels[0]).toContain("Codex");
     expect(visibleLabels[1]).toContain("Gemini");
     expect(screen.container.textContent).not.toContain("Claude");
+
+    const outlookMarkup = renderLocalizedMarkup(
+      <RegistryContext.Provider value={scope.registry}>
+        <PlanOutlook environmentId={id} summary={null} />
+      </RegistryContext.Provider>,
+    );
+    expect(outlookMarkup).toContain("Codex");
+    expect(outlookMarkup).toContain("Gemini");
+    expect(outlookMarkup).not.toContain("Claude");
   }
 
   // Re-enabling Claude brings it back automatically.

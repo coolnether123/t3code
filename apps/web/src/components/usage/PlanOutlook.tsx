@@ -386,11 +386,13 @@ export function PlanOutlook({
     return () => observer.disconnect();
   }, []);
   const { active, now, plans } = usePlanReadings(environmentId, summary, onScreen);
+  const visiblePlans = plans.filter(({ tracked }) => tracked);
+  if (visiblePlans.length === 0) return null;
   const lastReading = Math.max(
     0,
-    ...plans.map(({ outlook }) => ("observed" in outlook ? outlook.observed : 0)),
+    ...visiblePlans.map(({ outlook }) => ("observed" in outlook ? outlook.observed : 0)),
   );
-  const callout = moveWorkCallout(plans);
+  const callout = moveWorkCallout(visiblePlans);
   return (
     <section
       id="plans"
@@ -417,7 +419,7 @@ export function PlanOutlook({
         </p>
       )}
       <div className="grid gap-3 @min-[620px]/plans:[grid-template-columns:repeat(auto-fit,minmax(18rem,1fr))]">
-        {plans.map(({ plan, outlook, live }) => (
+        {visiblePlans.map(({ plan, outlook, live }) => (
           <PlanCard
             key={plan.id}
             plan={plan}
