@@ -1,3 +1,4 @@
+import { usageSourceRevision } from "./usage.ts";
 import {
   errorI18nMessage,
   type MarkedText,
@@ -18,7 +19,6 @@ import {
   applyWorkflowRunsUpdate,
   type ServerSelfUpdateProgressEvent,
   type ServerSelfUpdateResult,
-  resolveProviderInstanceEnabled,
   shouldRecommendDatabaseCompaction,
   USAGE_CONTRACT_VERSION,
   UsageSummary,
@@ -975,6 +975,7 @@ const usageSummaryPersistence: QueryPersistence<UsageSummary> = {
           ),
   save: (environmentId, key, value) =>
     isHourlyUsagePersistenceKey(key) ||
+    value.rebuilding ||
     value.notModified === true ||
     value.sources.some((source) => source.refreshing === true)
       ? Effect.void
@@ -1218,20 +1219,12 @@ export function createServerEnvironmentAtoms<R, E>(
     Atom.make((get) => {
       const settings = get(settingsValueAtom(environmentId));
       const aliases = settings?.usageModelAliases ?? {};
-      const instances = settings?.providerInstances ?? {};
       return JSON.stringify([
         get(usagePricesAtom(environmentId)),
         Object.keys(aliases)
           .sort()
           .map((model) => [model, aliases[model]]),
-        // The server scans only enabled instances whose usage access is allowed.
-        Object.entries(instances)
-          .map(([id, instance]) => [
-            id,
-            resolveProviderInstanceEnabled(instance),
-            instance.usageAccess,
-          ])
-          .sort(([a], [b]) => String(a).localeCompare(String(b))),
+        usageSourceRevision(get(configValueAtom(environmentId))),
       ]);
     }).pipe(Atom.withLabel(`environment-data:server:usage-scan-settings:${environmentId}`)),
   );
@@ -1745,14 +1738,15 @@ export function createServerEnvironmentAtoms<R, E>(
       refreshTrigger: ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
         usageScanSettingsAtom(environmentId),
       execute: Effect.fn("serverEnvironment.usageSummary")(function* (
-        input: UsageSummaryInput,
+        query: UsageSummaryInput & { readonly usageSourceRevision?: string },
         emit: (value: UsageSummary) => Effect.Effect<void>,
         previous: Option.Option<UsageSummary>,
       ) {
         const { target } = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+        const { usageSourceRevision: _revision, ...input } = query;
         const hold = usageRefreshes
           .get(yield* AtomRegistry.AtomRegistry)
-          ?.get(usageRefreshKey(target.environmentId, input));
+          ?.get(usageRefreshKey(target.environmentId, query));
         const forced = hold === undefined ? false : yield* Deferred.await(hold.ready);
         const { maxStaleMs: requestedMaxStaleMs, ...baseInput } = input;
         const readBaseInput: UsageSummaryInput = forced
@@ -1766,9 +1760,9 @@ export function createServerEnvironmentAtoms<R, E>(
               maxStaleMs: requestedMaxStaleMs ?? USAGE_MAX_STALE_MS,
             };
         const settled = (summary: UsageSummary) =>
-          !summary.sources.some((source) => source.refreshing === true);
+          !summary.rebuilding && !summary.sources.some((source) => source.refreshing === true);
         let base: UsageSummary | null = Option.getOrNull(previous);
-        if (base === null && !forced) {
+        if (base === null && !forced && !input.refresh) {
           const provisional = yield* request(WS_METHODS.serverGetUsageSummary, {
             ...input,
             provisional: true,
@@ -1784,7 +1778,10 @@ export function createServerEnvironmentAtoms<R, E>(
             ? readBaseInput
             : { ...readBaseInput, ifRevision: base.revision };
         const summary = hydrateUsageSummary(
-          yield* request(WS_METHODS.serverGetUsageSummary, readInput),
+          yield* request(
+            WS_METHODS.serverGetUsageSummary,
+            base?.rebuilding ? { ...readInput, awaitRefresh: true } : readInput,
+          ),
           base,
         );
         if (settled(summary)) return summary;
@@ -1843,6 +1840,7 @@ export function createServerEnvironmentAtoms<R, E>(
     usageReport: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:usage-report",
       tag: WS_METHODS.serverGetUsageReport,
+      refreshTrigger: ({ environmentId }) => usageScanSettingsAtom(environmentId),
       staleTimeMs: 60_000,
     }),
     resetCheck: createEnvironmentRpcQueryAtomFamily(runtime, {

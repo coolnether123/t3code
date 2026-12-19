@@ -1,3 +1,4 @@
+import { usageSourceRevision } from "@t3tools/client-runtime/state/usage";
 import { useAtomValue } from "@effect/atom-react";
 import {
   refreshUsage,
@@ -60,6 +61,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
           input: usageSummaryInput(
             input,
             get(serverEnvironment.usageModelFilterAtom(environmentId)),
+            usageSourceRevision(presentation.serverConfig),
           ),
         }),
       );

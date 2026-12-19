@@ -1,9 +1,26 @@
 import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import { page } from "vite-plus/test/browser";
+// oxlint-disable t3code/no-mock-soup-in-tests -- Drive the existing browser fixture with deterministic RPC responses and no external status requests.
 vi.mock("./PlanOutlook", () => ({ PlanOutlook: () => null }));
 
-import { UsageResetPage } from "./UsageResetPage";
+import { UsageLimitsMonitor } from "./UsageResetPage";
+import { useUsage } from "../../state/usage";
+import { makeWindow } from "@t3tools/shared/usageFormat";
+
+function UsageResetPage() {
+  const historyInput = { ...makeWindow(1), quotaHistoryOnly: true };
+  const history = useUsage(historyInput);
+  return (
+    <UsageLimitsMonitor
+      historyInput={historyInput}
+      history={history}
+      hiddenProviders={new Set()}
+      refreshRef={null}
+      onShowOnly={() => {}}
+    />
+  );
+}
 import type { UsageSummaryInput } from "@t3tools/contracts";
 import "~/index.css";
 const state = vi.hoisted(() => ({
@@ -32,16 +49,7 @@ vi.mock("@t3tools/client-runtime/publicResetHistory", async (importOriginal) => 
     return { refresh: state.publicRefresh, stop: vi.fn() };
   },
 }));
-vi.mock("@tanstack/react-router", async (original) => ({
-  ...(await original<typeof import("@tanstack/react-router")>()),
-  Link: "a",
-}));
-vi.mock("../ui/scroll-area", async (original) => ({
-  ...(await original<typeof import("../ui/scroll-area")>()),
-  ScrollArea: "div",
-}));
-vi.mock("../WorkspacePageContainer", () => ({ WorkspacePageContainer: "main" }));
-
+// oxlint-enable t3code/no-mock-soup-in-tests
 it.each([390, 1440])("shows paid value and starts backfill at width %s", async (width) => {
   await page.viewport(width, 900);
   state.publicHistory = { announcements: [], checkedAt: 0, status: "ready" };
@@ -92,7 +100,8 @@ it.each([390, 1440])("shows paid value and starts backfill at width %s", async (
     refresh: state.refresh,
   }));
   await using _screen = await render(<UsageResetPage />);
-  await expect.element(page.getByRole("dialog", { name: "Limits" })).toBeVisible();
+  expect(state.useUsage.mock.calls.some(([input]) => input.quotaIntervals?.length)).toBe(false);
+  await page.getByRole("tab", { name: "Cycles & history" }).click();
   await expect.element(page.getByText(/paid.*\$123.00 estimated API value/)).toBeVisible();
   await expect
     .element(page.getByText(/paid.*estimated API value.*Incomplete transcript history/))
@@ -182,6 +191,7 @@ it.each([false, true])(
       refresh: state.refresh,
     }));
     await using _screen = await render(<UsageResetPage />);
+    await page.getByRole("tab", { name: "Cycles & history" }).click();
     await expect.element(page.getByText(/paid.*\$123.00 estimated API value/)).toBeVisible();
     await expect
       .element(

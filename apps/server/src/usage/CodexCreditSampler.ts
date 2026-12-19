@@ -1,4 +1,6 @@
-import { CodexSettings } from "@t3tools/contracts";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { CodexSettings, resolveProviderInstanceEnabled } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -66,14 +68,23 @@ export const make = Effect.gen(function* () {
         }
         stage = "provider-settings";
         const instance = Object.values(settings.providerInstances).find(
-          (entry) => String(entry.driver) === "codex",
+          (entry) =>
+            entry.driver === "codex" &&
+            resolveProviderInstanceEnabled(entry) &&
+            entry.usageAccess === "allowed",
         );
-        const codex = yield* decodeSettings(instance?.config ?? {});
+        if (!instance) return true;
+        const environment = yield* mergeProviderInstanceEnvironment(
+          instance.environment,
+          yield* HostProcess.Environment,
+        );
+        const codex = yield* decodeSettings(instance.config ?? {});
         const response = yield* Effect.gen(function* () {
           stage = "app-server-initialize";
           const { client } = yield* withCodexAppServerClient({
             binaryPath: codex.binaryPath,
-            homePath: codex.homePath,
+            environment,
+            homePath: codex.homePath.trim() || environment.CODEX_HOME,
             launchArgs: codex.launchArgs,
             cwd: config.cwd,
           });

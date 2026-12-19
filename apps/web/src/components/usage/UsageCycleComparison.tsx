@@ -19,6 +19,7 @@ const pointDifference = (difference: number) =>
     ? "Same quota use"
     : `${Math.abs(difference).toFixed(1)} points ${difference > 0 ? "more" : "less"} quota used`;
 
+// oxlint-disable t3code/no-untranslated-copy -- Existing English cycle comparison labels predate GT. Keep new messages in the locale catalogs.
 export function UsageCycleComparison({
   period,
   periods,
@@ -215,7 +216,7 @@ function ComparisonCosts({
   const input = (() =>
     quotaCostWindow([comparison.baseline.interval, comparison.selected.interval]) ??
     makeWindow(1))();
-  const usage = useUsage(input);
+  const usage = useUsage(input, selectedIds === null ? null : new Set(selectedIds));
   const environments = usage.environments.filter(
     (environment) => selectedIds === null || selectedIds.includes(environment.environmentId),
   );
@@ -351,3 +352,4 @@ function ComparisonCosts({
     </div>
   );
 }
+// oxlint-enable t3code/no-untranslated-copy

@@ -1,4 +1,4 @@
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderLocalizedMarkup } from "../../../test/renderLocalizedMarkup";
 import { describe, expect, it } from "vite-plus/test";
 import { quotaForecast } from "@t3tools/shared/usageQuotaForecast";
 import { apiCostPace, type ApiPaceInput } from "./usageApiPace";
@@ -43,7 +43,7 @@ const input: ApiPaceInput = {
 describe("usage runway planner", () => {
   it("explains the quiet window, target burn and verified banked credits", () => {
     const pace = apiCostPace(quotaForecast(samples, now)!, input, now)!;
-    const markup = renderToStaticMarkup(
+    const markup = renderLocalizedMarkup(
       <UsageRunwayPlanner
         pace={pace}
         scheduledResetAt="2026-09-06T12:00:00.000Z"
@@ -66,14 +66,14 @@ describe("usage runway planner", () => {
   });
 
   it("states when priced history is not available", () => {
-    const markup = renderToStaticMarkup(
+    const markup = renderLocalizedMarkup(
       <UsageRunwayPlanner pace={null} scheduledResetAt="2026-09-06T12:00:00.000Z" now={now} />,
     );
     expect(markup).toContain("Waiting for a fresh, fully priced API-cost reading");
   });
   it("labels an old verified snapshot and missing expiry as conditional", () => {
     const pace = apiCostPace(quotaForecast(samples, now)!, input, now)!;
-    const markup = renderToStaticMarkup(
+    const markup = renderLocalizedMarkup(
       <UsageRunwayPlanner
         pace={pace}
         scheduledResetAt="2026-09-06T12:00:00.000Z"

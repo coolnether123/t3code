@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   news: vi.fn(),
   useUsage: vi.fn(),
 }));
+// oxlint-disable t3code/no-mock-soup-in-tests -- Drive the existing browser fixture with deterministic RPC responses and no external status requests.
 vi.mock("../../state/usage", () => ({
   useUsage: (...args: unknown[]) => state.useUsage(...args),
 }));
@@ -28,23 +29,33 @@ vi.mock("@t3tools/client-runtime/publicResetHistory", async (importOriginal) => 
     return { refresh: state.publicRefresh, stop: vi.fn() };
   },
 }));
-vi.mock("@tanstack/react-router", async (original) => ({
-  ...(await original<typeof import("@tanstack/react-router")>()),
-  Link: "a",
+vi.mock("./PlanOutlook", () => ({
+  PlanOutlook: ({ controls }: { controls: React.ReactNode }) => controls,
 }));
-vi.mock("../ui/scroll-area", async (original) => ({
-  ...(await original<typeof import("../ui/scroll-area")>()),
-  ScrollArea: "div",
-}));
-vi.mock("../AppRouteModal", () => ({
-  AppRouteModal: "div",
-  AppRouteModalClose: () => null,
-}));
-vi.mock("../WorkspacePageContainer", () => ({ WorkspacePageContainer: "main" }));
 
-vi.mock("./PlanOutlook", () => ({ PlanOutlook: () => null }));
+// oxlint-enable t3code/no-mock-soup-in-tests
+import { UsageLimitsMonitor } from "./UsageResetPage";
+import { useRef, useState } from "react";
+import { makeWindow } from "@t3tools/shared/usageFormat";
+import { useUsage } from "../../state/usage";
+import { readLimitsView } from "./usagePagePreferences";
 
-import { UsageResetPage } from "./UsageResetPage";
+function UsageResetPage({ collapsed = false }: { collapsed?: boolean }) {
+  const [historyInput] = useState(() => ({ ...makeWindow(1), quotaHistoryOnly: true }));
+  const refreshRef = useRef<() => Promise<void>>(null);
+  const history = useUsage(historyInput);
+  const view = readLimitsView();
+  return (
+    <UsageLimitsMonitor
+      history={history}
+      historyInput={historyInput}
+      refreshRef={refreshRef}
+      hiddenProviders={new Set(view.provider === "claude" ? ["codex"] : [])}
+      onShowOnly={() => {}}
+      {...(collapsed ? {} : { initialTab: view.tab })}
+    />
+  );
+}
 
 const LIMITS_VIEW_KEY = "t3code:usage-limits-view:v1";
 /** Opens the page on a tab, as a returning viewer's saved preference would. */
@@ -68,10 +79,11 @@ function setup() {
 }
 
 describe("Limits page", () => {
-  it("uses separate history, cycle, public, pace, chart, and full-cycle model reads", () => {
+  it("only subscribes to history before a cycle or detail is available", () => {
     using _now = setup();
-    renderLocalizedMarkup(<UsageResetPage />);
-    expect(state.useUsage).toHaveBeenCalledTimes(6);
+    const html = renderLocalizedMarkup(<UsageResetPage collapsed />);
+    expect(state.useUsage.mock.calls.filter((args) => args[3] !== false)).toHaveLength(1);
+    expect(html).not.toContain('role="tabpanel"');
   });
 
   it("releases independent calculation reads when the cycle scan settles partially", async () => {
@@ -215,11 +227,11 @@ describe("Limits page", () => {
       },
     ]);
     const costRefresh = vi.fn().mockResolvedValue([]);
-    let hookCalls = 0;
     state.useUsage.mockImplementation(() => ({
       environments: [],
       isPending: false,
-      refresh: ++hookCalls % 6 === 1 ? historyRefresh : costRefresh,
+      refresh: (next: { quotaHistoryOnly?: boolean }) =>
+        next?.quotaHistoryOnly ? historyRefresh(next) : costRefresh(next),
     }));
     // The modal and links are mocked; no router timers are needed here.
     await using _screen = await render(<UsageResetPage />, { router: false });
@@ -233,6 +245,11 @@ describe("Limits page", () => {
         untilTime: "2026-08-30T21:55:00Z",
       },
     ]);
+    _visibility.mockReturnValue("hidden");
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    await act(async () => vi.advanceTimersByTimeAsync(120_000));
+    expect(historyRefresh).toHaveBeenCalledTimes(1);
+    _visibility.mockReturnValue("visible");
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     expect(historyRefresh).toHaveBeenCalledTimes(2);
     expect(costRefresh).toHaveBeenCalledTimes(2);
@@ -273,11 +290,11 @@ describe("Limits page", () => {
       },
     ]);
     const costRefresh = vi.fn().mockReturnValueOnce(firstCostScan).mockResolvedValue([]);
-    let hookCalls = 0;
     state.useUsage.mockImplementation(() => ({
       environments: [],
       isPending: false,
-      refresh: ++hookCalls % 6 === 1 ? historyRefresh : costRefresh,
+      refresh: (next: { quotaHistoryOnly?: boolean }) =>
+        next?.quotaHistoryOnly ? historyRefresh(next) : costRefresh(next),
     }));
     // The modal and links are mocked; no router timers are needed here.
     await using _screen = await render(<UsageResetPage />, { router: false });
@@ -298,39 +315,11 @@ describe("Limits page", () => {
     }
   });
 
-  it("shows progress, ignores repeated taps, then enables retry after failure", async () => {
-    using _now = setup();
-    let reject!: (reason: Error) => void;
-    state.refresh.mockReturnValue(
-      new Promise<readonly unknown[]>((_resolve, rejectPromise) => {
-        reject = rejectPromise;
-      }),
-    );
-    // The modal and links are mocked; no router timers are needed here.
-    await using screen = await render(<UsageResetPage />, { router: false });
-    const container = screen.container;
-    const button = container.querySelector<HTMLButtonElement>('[aria-label="Refresh limits"]')!;
-    await act(async () => {
-      button.click();
-      button.click();
-    });
-    expect(button.disabled).toBe(true);
-    expect(button.getAttribute("aria-busy")).toBe("true");
-    expect(container.textContent).toContain("Refreshing readings");
-    expect(state.refresh).toHaveBeenCalledTimes(1);
-    expect(state.news).toHaveBeenCalledTimes(1);
-    expect(state.publicRefresh).toHaveBeenCalledTimes(1);
-    await act(async () => reject(new Error("disconnected")));
-    expect(button.disabled).toBe(false);
-    expect(button.getAttribute("aria-busy")).toBe("false");
-    expect(container.textContent).toContain("Refresh did not finish");
-  });
   it("does not show zero balance or dollars when no tracker data exists", () => {
     using _now = setup();
     const markup = renderLocalizedMarkup(<UsageResetPage />);
     expect(markup).toContain("No saved limit readings yet");
-    expect(markup).toContain('to="/usage"');
-    expect(markup).toContain('aria-label="Refresh limits"');
+    expect(markup).not.toContain('aria-label="Refresh limits"');
     expect(markup).not.toContain("$0.00");
   });
 
@@ -388,6 +377,7 @@ describe("Limits page", () => {
 
   it("backdates public reset estimates without local quota observations", async () => {
     using _now = setup();
+    openTab("public");
     const fingerprint = {
       hostId: "desktop",
       provider: "codex",
@@ -536,9 +526,9 @@ describe("Limits page", () => {
     expect(markup).toContain("12% left");
     expect(markup).toContain("Window changed across an observation gap");
     expect(markup).not.toContain("Unexpected usage return");
-    expect(markup).toContain('aria-label="Monitor settings"');
+
     expect(markup).not.toContain("Luna");
-    for (const tab of ["Cycles", "Models", "Planner", "Public resets"]) {
+    for (const tab of ["Cycles &amp; history", "Models", "Planner", "Public resets"]) {
       expect(markup).toContain(`>${tab}</button>`);
     }
   });

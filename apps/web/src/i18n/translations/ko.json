@@ -21101,6 +21101,7 @@
       }
     }
   ],
+  "1ae689d15cdb0e75": "┄ API 비용 증가 속도",
   "982fab1ffc4881b4": [["label"], "(", ["shortcut"], ")"],
   "8b0f4fd2fc72dc41": [["start"], "~", ["end"]],
   "40093c0b46900f0d": "사용량 이동 경로",
@@ -21108,6 +21109,7 @@
   "8751a5e7387b6e20": "사용량 지표",
   "5261e23d30fab800": "한도 새로 고침",
   "956bbf714c7aa12a": "사용량 새로 고침",
+  "816501922080ab49": "프롬프트 및 단어 수",
   "d2da9b34a4ad54f6": "한도를 보려면 환경을 연결하세요.",
   "7c77c69eb7aa0d05": "사용량을 보려면 환경을 연결하세요.",
   "748868c96e771b99": "한도를 보려면 환경을 선택하세요.",
@@ -21156,6 +21158,7 @@
   "05df841368f3c7ec": "일부 환경에서 사용량을 보고할 수 없습니다",
   "d66fb5526257009b": "스캔 중…",
   "9e0cde6ba449c59f": "준비됨",
+  "c7f5b5951c634a57": [["age"], " 업데이트"],
   "cd31d4062208981f": "모든 제공자",
   "8a34e6f68c332c58": "제공자 없음",
   "ad11c55af6f82c01": [
@@ -21167,6 +21170,7 @@
       }
     ]
   ],
+  "8c12639b2d655c8e": "비활성 공급자 표시",
   "19ace67a44293eba": "사용량",
   "735721dc1728e03f": [
     "API 추정치에는 가격 없는 기록 ",
@@ -21247,6 +21251,7 @@
   "d1d1a52cef61e4ec": "표준",
   "713e62905a105d79": "빠름",
   "b451c62a2d45932a": "초고속",
+  "928944821b43199b": [["name"], " · Thibault · ", ["time"]],
   "f8bfe6b9e3a7d662": [
     ["target"],
     "이(가) 이 모델을 매핑합니다. \"적용 대상\"에서 제거하거나 먼저 매핑을 지우세요."
@@ -22712,6 +22717,7 @@
   "57176d695011997e": "Used since yesterday",
   "aeec7179a43abe8f": "Reading usage…",
   "afc393901f94bbe6": "No priced usage available.",
+  "763c1fca577ca52a": "Thibault",
   "dc2dba10a4ff852d": [["percent"], "% left"],
   "58745aad3bed1f1f": "of the week",
   "6a3cdae7292cad2d": ["Resets ", ["time"], " · in ", ["countdown"]],
@@ -22732,7 +22738,6 @@
   "31beb34e8b4594e8": "Banked resets",
   "52f8de09e70f1a69": ["first expires ", ["time"]],
   "8c1e9eab4726fd83": "Plans",
-  "7f6a051a4322762c": ["Read ", ["time"], " · refreshes every 5 min"],
   "a93d0fa5e8c950b4": [["plan"], " runs out about ", ["time"], ", ", ["gap"], " before its reset."],
   "625838703d9dada8": [
     ["to"],
@@ -22757,24 +22762,9 @@
   "4bd91f38f087c511": "Copied limit",
   "21d8ebf99a3ebfc5": "Could not copy the limit",
   "2471decd34c62ee0": "Subscription limits",
-  "408579d106c2d486": [["points"], " pts ", ["verdict"]],
+  "6b48e0ca3c98fe60": ["Thibault · ", ["time"]],
+  "50b2c3120185b284": "기록 없음",
   "e5e8ba5c8b18773d": ["Resets in ", ["duration"]],
-  "32a81494f62fb6a0": ["Stale since ", ["time"]],
-  "aca0cd873569d70d": "Waiting for the first reading.",
-  "3ff81a3f874ebb4b": "left",
-  "6f81012855daff47": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " pts",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "1bb41442855f458d": "Not recorded",
   "c0fffec00384a585": "Behind pace",
   "5d2cd9137b7cbfa9": [["points"], " points"],
   "2e9c99dc792c373c": [["rate"], "% left per hour"],
@@ -22797,12 +22787,10 @@
   "1d020c7ea679f4b1": "Tokens by account",
   "a38b969e28f58ca9": "Cost by account",
   "bde251dfc6333d7f": "Unlabeled",
-  "8c546aba5b424328": "Limits & resets",
   "70d91358ed51a1d8": "Codex Fast Mode",
   "c64bb46aeb118fd2": "ChatGPT archive",
   "f550d5c3d58b7e9a": "AI Studio archive",
-  "243e019a108d13de": "Reset history",
-  "d6d620a7fe7dcd92": "Cycles",
+  "da8fcf5476ae51fe": "주기 및 기록",
   "02a71092f364ea98": "Planner",
   "6a6e4c93fafaa7a0": "Public resets",
   "79500dce1bdd081b": "Saved readings are taking longer than expected. Check this computer's connection or reload the page.",
@@ -22832,7 +22820,6 @@
   "51b7a4502718bb66": "Unlimited",
   "262bf0546305562b": "No credit reading yet",
   "cc04d484fe11aa56": [["change"], " credits since ", ["date"], ". "],
-  "e64c57147abde281": "Change available after two balance readings. ",
   "e435f135816dd37a": [["window"], " limit"],
   "54a8a70d7dd7fda1": "Learning",
   "31416dae1e6f48bd": "Limit details",
@@ -22855,18 +22842,8 @@
     " once in a terminal; readings appear within a few minutes."
   ],
   "9f131c94567c4032": "Codex readings come from the Codex Limits tracker running on this computer.",
-  "25adc12314cdb81f": "Limits",
-  "57a7de0c46b5aeee": "Both",
   "2d4e263a245c06ab": "No saved limit readings yet. They appear once a connected computer records them.",
   "8830a32adf1d52f9": "Codex credits",
-  "9ebcf102fe0561d9": [
-    "Last reading ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "."
-  ],
   "9b27a5b32bc32fec": "API value",
   "fcb44924dde5e5fb": "API-equivalent value of the recorded transcript usage this cycle. An estimate, not a bill.",
   "767beab42c17b6eb": "Left at API prices",
@@ -22878,6 +22855,10 @@
       "v": "v"
     }
   ],
+  "380929feadd30477": "초기화 전 사용 불가 시간",
+  "214f6485ba9876bb": "가상 사용 속도",
+  "22272b4e91f5f494": [["amount"], "/시간"],
+  "7f0e9502d3d4c2f1": "이 속도에서 예상되는 사용 불가 시간",
   "a84b32dd9d01820e": "120 days",
   "6ec4b1012d829a5a": "1 year",
   "f1fffd52911b91a2": ["Day ", ["day"]],

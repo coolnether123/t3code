@@ -6,6 +6,7 @@
  *
  * @module state/usage
  */
+import { usageSourceRevision } from "@t3tools/client-runtime/state/usage";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
@@ -29,7 +30,8 @@ import {
 } from "@t3tools/client-runtime/state/usage-access";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { getDocumentActivity, subscribeDocumentActivity } from "../lib/documentActivity";
+import { useSyncExternalStore, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStableCallback } from "../hooks/useStableCallback";
 
 import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@t3tools/shared/usageMerge";
@@ -53,6 +55,7 @@ export interface EnvironmentUsageStatus {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly pinned: boolean;
+  readonly sourceRevision?: string | undefined;
   readonly connection: EnvironmentConnectionPresentation;
   readonly canReadDiagnostics: boolean;
   /** Agents still waiting for a usage access answer that this session may save. */
@@ -65,7 +68,7 @@ export interface EnvironmentUsageStatus {
 }
 
 /**
- * Reads every environment's summary for one window.
+ * Keep every environment in the selector, but only query selected environments.
  *
  * Keyed by the serialised window so switching ranges does not thrash the atom
  * cache, and so each environment's query is shared with any other reader of the
@@ -73,7 +76,11 @@ export interface EnvironmentUsageStatus {
  */
 const usageByWindowAtom = Atom.family((windowKey: string) =>
   Atom.make((get): readonly EnvironmentUsageStatus[] => {
-    const input = JSON.parse(windowKey) as UsageSummaryInput;
+    const [input, ids, enabled] = JSON.parse(windowKey) as [
+      UsageSummaryInput,
+      string[] | null,
+      boolean,
+    ];
     const presentations = get(environmentPresentations.presentationsAtom);
 
     const statuses: EnvironmentUsageStatus[] = [];
@@ -88,7 +95,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
         },
         m,
       );
-      if (!access.canReadDiagnostics) {
+      if (!enabled || (ids && !ids.includes(environmentId)) || !access.canReadDiagnostics) {
         statuses.push({
           environmentId,
           label: presentation.entry.target.label,
@@ -108,6 +115,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
           input: usageSummaryInput(
             input,
             get(serverEnvironment.usageModelFilterAtom(environmentId)),
+            usageSourceRevision(presentation.serverConfig),
           ),
         }),
       );
@@ -118,6 +126,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
         pinned: presentation.entry.pinned === true,
         connection: presentation.connection,
         isPending: result.waiting,
+        sourceRevision: usageSourceRevision(presentation.serverConfig),
         canReadDiagnostics: true,
         accessRequests:
           (summary?.accessRequests?.length ?? 0) === 0
@@ -163,12 +172,28 @@ export interface UsageView {
 
 export function useUsage(
   input: UsageSummaryInput,
-  selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null = null,
+  selectedEnvironmentIds: ReadonlySet<string> | null = null,
   hiddenProviders: ReadonlySet<UsageProviderKind> = NO_HIDDEN_PROVIDERS,
+  enabled = true,
 ): UsageView {
-  const windowKey = (() => JSON.stringify(usageQueryInput(input, USAGE_CONTRACT_VERSION)))();
-  const atom = usageByWindowAtom(windowKey);
+  const { visible } = useSyncExternalStore(
+    subscribeDocumentActivity,
+    getDocumentActivity,
+    getDocumentActivity,
+  );
+  const normalized = usageQueryInput(input, USAGE_CONTRACT_VERSION);
+  const ids = selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds].sort();
+  const atom = usageByWindowAtom(JSON.stringify([normalized, ids, enabled]));
   const observedEnvironments = useAtomValue(atom);
+  const scope = JSON.stringify([
+    ids,
+    enabled,
+    observedEnvironments
+      .filter((e) => selectedEnvironmentIds === null || selectedEnvironmentIds.has(e.environmentId))
+      .map((e) => [e.environmentId, e.sourceRevision])
+      .sort(),
+  ]);
+  const windowKey = JSON.stringify([normalized, scope]);
   const [refreshed, setRefreshed] = useState<{
     readonly windowKey: string;
     readonly generation: number;
@@ -229,10 +254,8 @@ export function useUsage(
   // queries within their stale window and change nothing. Refresh each
   // environment's query so the button always rescans.
   const refresh = useStableCallback(async (nextInput?: UsageSummaryInput) => {
-    const input = nextInput
-      ? usageQueryInput(nextInput, USAGE_CONTRACT_VERSION)
-      : (JSON.parse(windowKey) as UsageSummaryInput);
-    const requestWindowKey = JSON.stringify(input);
+    const input = nextInput ? usageQueryInput(nextInput, USAGE_CONTRACT_VERSION) : normalized;
+    const requestWindowKey = JSON.stringify([input, scope]);
     const inFlight = refreshInFlight.current;
     if (inFlight?.requestWindowKey === requestWindowKey) {
       return inFlight.promise;
@@ -243,7 +266,7 @@ export function useUsage(
     const baselineReadAt = new Map(
       environments.map((environment) => [environment.environmentId, environment.summary?.readAt]),
     );
-    const requestStatuses = environments.map((environment) =>
+    const requestStatuses = selectedEnvironments.map((environment) =>
       !environment.canReadDiagnostics
         ? environment
         : requestWindowKey === windowKey
@@ -258,7 +281,7 @@ export function useUsage(
     });
     const promise = (async () => {
       const statuses = await Promise.all(
-        environments.map(async (environment) => {
+        selectedEnvironments.map(async (environment) => {
           if (
             !environment.canReadDiagnostics ||
             !readEnvironmentScope(environment.environmentId, AuthDiagnosticsReadScope)
@@ -275,7 +298,11 @@ export function useUsage(
             appAtomRegistry,
             serverEnvironment.usageSummary({
               environmentId: environment.environmentId,
-              input: requestInput,
+              input: usageSummaryInput(
+                requestInput,
+                requestInput.modelFilter,
+                environment.sourceRevision,
+              ),
             }),
             { refresh: true, reportFailure: false, reportDefect: false },
           );
@@ -333,7 +360,14 @@ export function useUsage(
   // users do not need to reload the whole browser tab.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Retry external environment requests after reconnects.
   useEffect(() => {
-    const failedIds = environments
+    if (!enabled || !visible) {
+      for (const timer of delayedRetryTimers.current.values()) globalThis.clearTimeout(timer);
+      delayedRetryTimers.current.clear();
+      retriedFailures.current.clear();
+      delayedRetries.current.clear();
+      return;
+    }
+    const failedIds = selectedEnvironments
       .filter((environment) => environment.error !== null && !environment.isPending)
       .map((environment) => environment.environmentId)
       .sort();
@@ -341,7 +375,7 @@ export function useUsage(
       // A refresh keeps a prior error on its pending overlay so the delayed
       // reconnect retry survives until the request settles. Do not clear its
       // budget or timer merely because that overlay is pending.
-      if (environments.some((environment) => environment.error !== null)) return;
+      if (selectedEnvironments.some((environment) => environment.error !== null)) return;
       // A successful reading closes the previous reconnect episode; a later
       // disconnect must be eligible for its own recovery retry.
       retriedFailures.current.clear();
@@ -378,7 +412,7 @@ export function useUsage(
       void refresh();
     }, 3_000);
     delayedRetryTimers.current.set(retryKey, timer);
-  }, [environments, refresh, windowKey]);
+  }, [enabled, visible, selectedEnvironments, refresh, windowKey]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Cancel external retry timers when the query window changes.
   useEffect(() => {
@@ -402,7 +436,7 @@ export function useUsage(
 
   const hiddenProviderKey = JSON.stringify([...hiddenProviders].sort());
   const selectionKey = JSON.stringify([
-    selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds].sort(),
+    scope,
     observedEnvironments
       .filter(
         (environment) =>
@@ -417,11 +451,16 @@ export function useUsage(
   const merged = (() =>
     mergeAnsweredUsage(withoutProviders(selectedEnvironments, hiddenProviders)))();
 
-  const hasDeferredTranscripts = selectedEnvironments.some(
-    (environment) =>
-      environment.isConnected &&
-      (environment.error !== null || environment.summary?.sources.some(isDeferredTranscriptSource)),
-  );
+  const hasDeferredTranscripts =
+    enabled &&
+    visible &&
+    selectedEnvironments.some(
+      (environment) =>
+        environment.isConnected &&
+        (environment.error !== null ||
+          environment.summary?.rebuilding ||
+          environment.summary?.sources.some(isDeferredTranscriptSource)),
+    );
 
   // A bounded server scan intentionally returns partial data while its cache is
   // cold. Keep advancing that cache while the Usage page is mounted so totals
@@ -482,11 +521,11 @@ export function useUsage(
       retry.stalledAttempts += 1;
       if (failed) retry.failedAttempts += 1;
       void refresh({
-        ...(JSON.parse(windowKey) as UsageSummaryInput),
+        ...normalized,
         refresh: false,
       });
     }, delay);
-  }, [selectedEnvironments, hasDeferredTranscripts, refresh, windowKey]);
+  }, [selectedEnvironments, hasDeferredTranscripts, refresh, windowKey, normalized]);
 
   const answeredCount = selectedEnvironments.filter(
     (environment) => environment.summary !== null,

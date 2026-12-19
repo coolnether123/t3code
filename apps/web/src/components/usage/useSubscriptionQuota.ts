@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { subscribeDocumentActivity, getDocumentActivity } from "~/lib/documentActivity";
+import { useSyncExternalStore, useEffect, useRef } from "react";
 import { UsageDay, type EnvironmentId } from "@t3tools/contracts";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -34,14 +35,24 @@ export function useSubscriptionQuota(
           },
         }),
   );
-  const last = useRef({ minute, refreshAt });
+  const { visible } = useSyncExternalStore(
+    subscribeDocumentActivity,
+    getDocumentActivity,
+    getDocumentActivity,
+  );
+  const last = useRef({ minute, refreshAt, visible });
   const { refresh } = query;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-read saved quota as windows age and on manual refresh
   useEffect(() => {
-    if (last.current.minute === minute && last.current.refreshAt === refreshAt) return;
-    last.current = { minute, refreshAt };
+    const previous = last.current;
+    last.current = { minute, refreshAt, visible };
+    if (
+      !visible ||
+      (previous.visible && previous.minute === minute && previous.refreshAt === refreshAt)
+    )
+      return;
     if (environmentId !== null) refresh();
-  }, [environmentId, minute, refresh, refreshAt]);
+  }, [environmentId, minute, refresh, refreshAt, visible]);
   return {
     ...query,
     quota: query.error === null && query.data?.mode === "quota" ? query.data : null,

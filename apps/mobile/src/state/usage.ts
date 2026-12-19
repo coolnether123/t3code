@@ -1,3 +1,4 @@
+import { usageSourceRevision } from "@t3tools/client-runtime/state/usage";
 import {
   AuthProvidersManageScope,
   AuthDiagnosticsReadScope,
@@ -75,6 +76,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
           input: usageSummaryInput(
             input,
             get(serverEnvironment.usageModelFilterAtom(environmentId)),
+            usageSourceRevision(presentation.serverConfig),
           ),
         }),
       );

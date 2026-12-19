@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- Calendar formatting takes explicit timestamps and a fixed time zone.
+// oxlint-disable effecttsgo/global-date -- Calendar formatting takes explicit timestamps and a fixed time zone.
 import type { ServerProviderUsageLimits, UsageQuotaSample, UsageSummary } from "@t3tools/contracts";
 import { quotaMonitoringSamples, quotaPeriods } from "./usageQuota.ts";
 import { QUOTA_STALE_MS } from "./usageQuotaForecast.ts";
@@ -132,15 +132,17 @@ export function planOutlook(
   samples: readonly UsageQuotaSample[] | undefined,
   now: number,
   provider: PlanId,
+  targetReset?: number,
 ) {
   if (samples === undefined) return { status: "loading" } as const;
   const monitored = quotaMonitoringSamples(samples);
   const latest = monitored.at(-1);
   if (!latest) return { status: "missing" } as const;
   const observed = observedAt(latest);
-  const reset = Date.parse(latest.resetsAt);
+  const natural = Date.parse(latest.resetsAt);
+  const reset = targetReset && targetReset > now ? Math.min(targetReset, natural) : natural;
   const cycle = monitored.filter(
-    (sample) => Math.abs(Date.parse(sample.resetsAt) - reset) <= RESET_JITTER,
+    (sample) => Math.abs(Date.parse(sample.resetsAt) - natural) <= RESET_JITTER,
   );
   // Exclude earlier cycles while allowing small balance jitter in Gemini's readings.
   let previous = 100;
@@ -208,6 +210,7 @@ export function weeklyPlanOutlook(
   plan: Plan,
   live: ServerProviderUsageLimits | undefined,
   now: number,
+  targetReset?: number,
 ) {
   const saved = planSamples(summary, plan);
   const weekly = live?.windows.find(
@@ -215,7 +218,7 @@ export function weeklyPlanOutlook(
       window.kind === "weekly" && window.id === plan.liveWeekly && !window.modelIds?.length,
   );
   if (!live || !weekly?.resetsAt || live.unavailable || live.needsUsageAccess) {
-    const outlook = planOutlook(saved, now, plan.id);
+    const outlook = planOutlook(saved, now, plan.id, targetReset);
     // Older Antigravity versions recorded model balances under the account's weekly ID.
     if (plan.id === "gemini" && "observed" in outlook)
       return { ...outlook, status: "stale", reason: "unconfirmed" } as const;
@@ -237,6 +240,7 @@ export function weeklyPlanOutlook(
     ],
     now,
     plan.id,
+    targetReset,
   );
 }
 

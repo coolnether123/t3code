@@ -55,7 +55,7 @@ export function limitWindows(
     },
   ];
   for (const history of summary?.providerQuotaHistories ?? []) {
-    if (history.provider !== "claude") continue;
+    if (history.provider !== "claude" && history.provider !== "antigravity") continue;
     windows.push({
       key: `${history.provider}:${history.windowId}`,
       provider: history.provider,
@@ -83,7 +83,10 @@ export function limitWindows(
   if (!summary?.quotaWindows) return windows;
   return windows.map((limit) => {
     const canonical = summary.quotaWindows?.find(
-      (row) => row.provider === limit.provider && row.windowId === limit.windowId,
+      (row) =>
+        (row.provider === limit.provider ||
+          (row.provider === "gemini" && limit.provider === "antigravity")) &&
+        row.windowId === limit.windowId,
     );
     return canonical === undefined ? limit : { ...limit, canonical };
   });

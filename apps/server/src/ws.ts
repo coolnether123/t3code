@@ -4440,7 +4440,8 @@ const layerWsRpc = (
               const summary = yield* usage.readSummary(input);
               const quotaWindows =
                 input.quotaHistoryOnly && summary.quotaHistory !== undefined
-                  ? (yield* canonicalQuota({
+                  ? yield* canonicalQuota({
+                      accounts: [usageAccountForEnvironment(hostEnvironment)],
                       quotaHistory: summary.quotaHistory,
                       ...(summary.providerQuotaHistories === undefined
                         ? {}
@@ -4448,20 +4449,28 @@ const layerWsRpc = (
                       ...(summary.antigravityQuota === undefined
                         ? {}
                         : { antigravityQuota: summary.antigravityQuota }),
-                    })).quotaWindows
+                    })
                   : undefined;
               return {
                 ...summary,
-                ...(quotaWindows === undefined ? {} : { quotaWindows }),
+                ...quotaWindows,
               };
             },
           ),
           [WS_METHODS.serverGetUsageReport]: Effect.fn("server.getUsageReport")(function* (input) {
             if (input.mode !== "quota") return yield* usage.readReport(input);
+            if (input.refresh) {
+              yield* Effect.all(
+                [
+                  usageLimitSources.refresh,
+                  providerRegistry.refreshUsageLimits(undefined, { fresh: true }),
+                ],
+                { concurrency: "unbounded", discard: true },
+              );
+            }
             const { quotaIntervals, ...quotaInput } = input;
             const report = yield* usage.readReport({
               ...quotaInput,
-              refresh: false,
               accounts: input.accounts ?? [usageAccountForEnvironment(hostEnvironment)],
               ...(input.quotaSnapshotOnly
                 ? { limit: 512 }

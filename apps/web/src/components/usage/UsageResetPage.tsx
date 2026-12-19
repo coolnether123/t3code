@@ -1,4 +1,5 @@
 import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { DEFAULT_SERVER_SETTINGS, type EnvironmentId } from "@t3tools/contracts";
@@ -17,7 +18,7 @@ import {
 } from "@t3tools/client-runtime/publicResetHistory";
 import { refreshCodexMonitor } from "@t3tools/client-runtime/usageRefresh";
 import type { UsageSummaryInput } from "@t3tools/contracts";
-import { formatUsd, makeWindow } from "@t3tools/shared/usageFormat";
+import { formatUsd } from "@t3tools/shared/usageFormat";
 import {
   quotaMonitoringSamples,
   quotaCostWindow,
@@ -29,18 +30,21 @@ import {
   retainQuotaValueSnapshots,
   type QuotaValueSnapshot,
 } from "@t3tools/shared/usageQuota";
-import { Link } from "@tanstack/react-router";
-import { RefreshCwIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import type { UsageProviderKind } from "@t3tools/contracts";
+import { subscribeDocumentActivity, getDocumentActivity } from "~/lib/documentActivity";
+import {
+  useSyncExternalStore,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  useImperativeHandle,
+  type Ref,
+} from "react";
 
 import { cn } from "~/lib/utils";
-import { useUsage } from "../../state/usage";
-import { Button } from "../ui/button";
-import { ScrollArea } from "../ui/scroll-area";
-import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { useUsage, type UsageView } from "../../state/usage";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { WorkspacePageContainer } from "../WorkspacePageContainer";
 
 import { chartActivityIntervals } from "./usageChartActivity";
 import { apiPaceInterval, type PriorApiPaceInput } from "./usageApiPace";
@@ -81,8 +85,7 @@ const TABS: readonly {
   readonly label: string;
   readonly codexOnly?: true;
 }[] = [
-  { id: "history", label: msg("Reset history"), codexOnly: true },
-  { id: "cycles", label: msg("Cycles") },
+  { id: "cycles", label: msg("Cycles & history") },
   { id: "models", label: msg("Models") },
   { id: "planner", label: msg("Planner"), codexOnly: true },
   { id: "public", label: msg("Public resets"), codexOnly: true },
@@ -133,19 +136,34 @@ function LimitNotRecorded({ limit }: { readonly limit: LimitWindow }) {
   );
 }
 
-export function UsageResetPage() {
-  return <UsageLimitsMonitor />;
-}
-
 export function UsageLimitsMonitor({
-  embedded = false,
+  history,
+  historyInput,
+  refreshRef,
+  hiddenProviders,
+  onShowOnly,
+  initialTab,
 }: {
-  readonly embedded?: boolean;
-} = {}) {
+  readonly history: UsageView;
+  readonly historyInput: UsageSummaryInput;
+  readonly refreshRef: Ref<() => Promise<void>>;
+  readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
+  readonly onShowOnly: (provider: UsageProviderKind) => void;
+  readonly initialTab?: MonitorTab;
+}) {
   const gt = useGT();
   const m = useMessages();
-  const [historyInput] = useState(() => ({ ...makeWindow(1), quotaHistoryOnly: true }));
-  const [view, setView] = useState(readLimitsView);
+  const [opened, setOpened] = useState(initialTab !== undefined);
+  const [view, setView] = useState(() => ({
+    ...readLimitsView(),
+    ...(initialTab ? { tab: initialTab } : {}),
+  }));
+  const { visible } = useSyncExternalStore(
+    subscribeDocumentActivity,
+    getDocumentActivity,
+    getDocumentActivity,
+  );
+  const wantsPublicHistory = opened && ["public", "history", "cycles"].includes(view.tab);
   const updateView = (next: Partial<LimitsView>) =>
     setView((previous) => {
       const merged = { ...previous, ...next };
@@ -166,33 +184,37 @@ export function UsageLimitsMonitor({
   const publicHistoryWatcher = useRef<ReturnType<typeof watchPublicResetHistory> | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to reset announcements while this page is mounted.
   useEffect(() => {
+    if (!visible) return;
     const watcher = watchResetAnnouncements(setNews);
     newsWatcher.current = watcher;
     return () => {
       watcher.stop();
       newsWatcher.current = null;
     };
-  }, []);
+  }, [visible]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to public reset history while this page is mounted.
   useEffect(() => {
+    if (!visible || !wantsPublicHistory) return;
     const watcher = watchPublicResetHistory(setPublicHistory);
     publicHistoryWatcher.current = watcher;
     return () => {
       watcher.stop();
       publicHistoryWatcher.current = null;
     };
-  }, []);
+  }, [visible, wantsPublicHistory]);
   const refreshActive = useRef(false);
-  const [refreshing, setRefreshing] = useState(false);
+
   const [refreshMessage, setRefreshMessage] = useState("");
-  const history = useUsage(historyInput);
+
   const [sourceId, setSourceId] = useState("");
   const [selectedIds, setSelectedIds] = useState<readonly string[] | null>(null);
 
   // The computer whose saved readings are charted, and every limit it reports.
   const sources = (() =>
     history.environments.filter((environment) =>
-      limitWindows(environment.summary, m).some(hasReadings),
+      limitWindows(environment.summary, m).some(
+        (limit) => !hiddenProviders.has(limit.provider) && hasReadings(limit),
+      ),
     ))();
   const source =
     sources.find((environment) => environment.environmentId === sourceId) ?? sources[0];
@@ -202,12 +224,7 @@ export function UsageLimitsMonitor({
         history.environments.find((environment) => environment.summary !== null)?.summary,
       m,
     ))();
-  const visibleWindows = (() =>
-    allWindows.filter(
-      (limit): limit is LimitWindow & { provider: "codex" | "claude" } =>
-        limit.provider !== "antigravity" &&
-        (view.provider === "both" || limit.provider === view.provider),
-    ))();
+  const visibleWindows = allWindows.filter((limit) => !hiddenProviders.has(limit.provider));
   const selectedWindow = (() =>
     visibleWindows.find((limit) => limit.key === view.windowKey) ??
     visibleWindows.find(hasReadings) ??
@@ -232,7 +249,10 @@ export function UsageLimitsMonitor({
   );
 
   const effectiveSelectedIds = ((): readonly string[] | null =>
-    selectedIds ?? (sourceEnvironmentId === undefined ? null : [sourceEnvironmentId]))();
+    selectedIds?.filter((id) => history.environments.some((e) => e.environmentId === id)) ??
+    (sourceEnvironmentId === undefined
+      ? history.environments.map((e) => e.environmentId)
+      : [sourceEnvironmentId]))();
   const rawSamples = (() =>
     selectedWindow && hasReadings(selectedWindow) ? selectedWindow.samples : undefined)();
   const samples = (() => quotaMonitoringSamples(rawSamples ?? []))();
@@ -260,7 +280,11 @@ export function UsageLimitsMonitor({
     const window = quotaCostWindow(intervals);
     return window ? forProvider(window) : historyInput;
   })();
-  const costs = useUsage(costInput);
+  const scope =
+    effectiveSelectedIds === null
+      ? new Set(history.environments.map((e) => e.environmentId))
+      : new Set(effectiveSelectedIds);
+  const costs = useUsage(costInput, scope, undefined, costInput !== historyInput);
 
   // Background refresh: saved readings every minute while visible, then costs
   // for whatever interval the new readings imply. Uses the server's caches.
@@ -312,8 +336,17 @@ export function UsageLimitsMonitor({
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh the monitor on a timer and when the document becomes visible.
   useEffect(() => {
-    const timer = window.setInterval(() => void refreshVisibleMonitor(), 60_000);
-    const onVisible = () => void refreshVisibleMonitor();
+    let timer: number | undefined;
+    const schedule = () => {
+      window.clearInterval(timer);
+      if (document.visibilityState === "visible")
+        timer = window.setInterval(() => void refreshVisibleMonitor(), 60_000);
+    };
+    schedule();
+    const onVisible = () => {
+      schedule();
+      void refreshVisibleMonitor();
+    };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearInterval(timer);
@@ -349,7 +382,7 @@ export function UsageLimitsMonitor({
     cycleCostsSettled && paceInterval
       ? forProvider(quotaCostWindow([paceInterval])!)
       : historyInput)();
-  const paceCosts = useUsage(paceInput);
+  const paceCosts = useUsage(paceInput, scope, undefined, paceInput !== historyInput);
   const [requestedActivityIntervals, setRequestedActivityIntervals] = useState(activityIntervals);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce activity requests while the chart range changes.
   useEffect(() => {
@@ -360,12 +393,20 @@ export function UsageLimitsMonitor({
     const window = cycleCostsSettled ? quotaCostWindow(requestedActivityIntervals) : null;
     return window ? forProvider(window) : historyInput;
   })();
-  const activityCosts = useUsage(activityInput);
+  const activityCosts = useUsage(activityInput, scope, undefined, activityInput !== historyInput);
   const modelActivityInput = (() => {
-    const window = cycleCostsSettled ? quotaCostWindow(modelActivityIntervals) : null;
+    const window =
+      opened && view.tab === "models" && cycleCostsSettled
+        ? quotaCostWindow(modelActivityIntervals)
+        : null;
     return window ? forProvider(window) : historyInput;
   })();
-  const modelActivityCosts = useUsage(modelActivityInput);
+  const modelActivityCosts = useUsage(
+    modelActivityInput,
+    scope,
+    undefined,
+    modelActivityInput !== historyInput,
+  );
   const isSelected = (environmentId: string) =>
     effectiveSelectedIds === null || effectiveSelectedIds.includes(environmentId);
   const chartActivity = (() => {
@@ -502,34 +543,25 @@ export function UsageLimitsMonitor({
   const trackedManualResetCheckedAt = codexHistory?.bankedResetCheckedAt;
   // Nothing but Public resets can be shown before a limit has readings.
   const hasCycle = Boolean(source && selectedWindow && rawSamples && last && current);
+  const codexVisible = !hiddenProviders.has("codex");
   const tabs = TABS.filter(
     (tab) =>
-      (!tab.codexOnly || quotaProvider === "codex") &&
-      (hasCycle || tab.id === "public" || tab.id === "history"),
+      (!tab.codexOnly || codexVisible) &&
+      (hasCycle || tab.id === "public" || (tab.id === "cycles" && codexVisible)),
   );
-  const activeTab = tabs.some((tab) => tab.id === view.tab)
-    ? view.tab
-    : ((!hasCycle ? tabs.find((tab) => tab.id === "public")?.id : undefined) ?? tabs[0]?.id);
+  const activeTab = opened
+    ? view.tab === "history"
+      ? "cycles"
+      : tabs.find((tab) => tab.id === view.tab)?.id
+    : undefined;
   // Until some computer answers, a missing reading means "not read yet", not "not recorded".
   const historyAnswered = history.environments.some(
     (environment) => environment.summary !== null || environment.error !== null,
   );
-  // Public-reset estimates are a Codex view, read only while their tab is open.
-  const showPublic = activeTab === "public";
-  const publicIntervals = (() => publicResetIntervals(publicHistory.announcements))();
-  const publicCostInput = (() =>
-    showPublic ? (quotaCostWindow(publicIntervals) ?? historyInput) : historyInput)();
-  const publicCosts = useUsage(publicCostInput);
-  const selectedPublicCosts = (() =>
-    publicCosts.environments.filter((environment) => isSelected(environment.environmentId)))();
-  const publicEstimates = (() =>
-    publicResetCostEstimates(publicHistory.announcements, selectedPublicCosts))();
-  const publicCostsReady =
-    publicCostInput !== historyInput && !publicCosts.isPending && !publicCosts.isPartial;
-  const refreshMonitor = async () => {
+  const refreshMonitor = useStableCallback(async () => {
     if (refreshActive.current) return;
     refreshActive.current = true;
-    setRefreshing(true);
+
     setRefreshMessage(gt`Refreshing readings and API costs…`);
     try {
       setRefreshMessage(
@@ -544,14 +576,18 @@ export function UsageLimitsMonitor({
             const recentInput = recentInterval
               ? forProvider(quotaCostWindow([recentInterval])!)
               : null;
+            // Only the cycle read scans transcripts. Other projections share its index.
+            const result = await costs.refresh(input);
             const replies = await Promise.all([
-              costs.refresh(input),
-              recentInput ? paceCosts.refresh(recentInput) : Promise.resolve([]),
-              showPublic ? publicCosts.refresh(publicCostInput) : Promise.resolve([]),
-              activityCosts.refresh(activityInput),
+              result,
+              recentInput ? paceCosts.refresh({ ...recentInput, refresh: false }) : [],
+              activityInput !== historyInput
+                ? activityCosts.refresh({ ...activityInput, refresh: false })
+                : [],
+              modelActivityInput === historyInput ||
               JSON.stringify(modelActivityInput) === JSON.stringify(activityInput)
-                ? Promise.resolve([])
-                : modelActivityCosts.refresh(modelActivityInput),
+                ? []
+                : modelActivityCosts.refresh({ ...modelActivityInput, refresh: false }),
             ]);
             return replies.flat();
           },
@@ -569,8 +605,8 @@ export function UsageLimitsMonitor({
       setRefreshMessage(gt`Refresh did not finish. Check your connection and try again.`);
     }
     refreshActive.current = false;
-    setRefreshing(false);
-  };
+  });
+  useImperativeHandle(refreshRef, () => refreshMonitor, [refreshMonitor]);
 
   const priorApiPace = ((): PriorApiPaceInput | null => {
     if (!calibrationPeriod || !calibrationInterval || !current) return null;
@@ -616,76 +652,35 @@ export function UsageLimitsMonitor({
           : current.value.reason
     : null;
 
-  const providerToggle = (
-    <ToggleGroup
-      aria-label={gt`Providers`}
-      variant="segmented"
-      value={[view.provider]}
-      onValueChange={(value) => {
-        const next = value[0];
-        if (next === "codex" || next === "claude" || next === "both") {
-          updateView({ provider: next });
-        }
-      }}
-    >
-      <Toggle value="codex">Codex</Toggle>
-      <Toggle value="claude">Claude</Toggle>
-      <Toggle value="both">
-        <T>Both</T>
-      </Toggle>
-    </ToggleGroup>
-  );
-
   const monitorControls = (
-    <>
-      <UsageMonitorSettings
-        sources={sources.map((environment) => ({
-          id: environment.environmentId,
-          label: environment.label,
-        }))}
-        sourceId={source?.environmentId}
-        onSourceChange={setSourceId}
-        computers={costs.environments.map((environment) => ({
-          id: environment.environmentId,
-          label: environment.label,
-        }))}
-        includedIds={effectiveSelectedIds}
-        onIncludedChange={setSelectedIds}
-        monitoringSince={samples[0]?.observedAt ?? null}
-        readingCount={samples.length}
-        subscription={subscription}
-        canEditSubscription={canEditSubscription}
-        onSubscriptionChange={(usageSubscription) => {
-          if (settingsEnvironmentId)
-            void updateSettings({
-              environmentId: settingsEnvironmentId as EnvironmentId,
-              input: { patch: { usageSubscription } },
-            });
-        }}
-      />
-      <Button
-        className="size-9"
-        variant="ghost"
-        size="icon-sm"
-        aria-label={gt`Refresh limits`}
-        title={gt`Refresh limits`}
-        aria-busy={refreshing}
-        disabled={refreshing}
-        onClick={() => void refreshMonitor()}
-      >
-        <RefreshCwIcon className={`size-4 ${refreshing ? "motion-safe:animate-spin" : ""}`} />
-      </Button>
-    </>
+    <UsageMonitorSettings
+      sources={sources.map((environment) => ({
+        id: environment.environmentId,
+        label: environment.label,
+      }))}
+      sourceId={source?.environmentId}
+      onSourceChange={setSourceId}
+      computers={history.environments.map((environment) => ({
+        id: environment.environmentId,
+        label: environment.label,
+      }))}
+      includedIds={effectiveSelectedIds}
+      onIncludedChange={setSelectedIds}
+      monitoringSince={samples[0]?.observedAt ?? null}
+      readingCount={samples.length}
+      subscription={subscription}
+      canEditSubscription={canEditSubscription}
+      onSubscriptionChange={(usageSubscription) => {
+        if (settingsEnvironmentId)
+          void updateSettings({
+            environmentId: settingsEnvironmentId as EnvironmentId,
+            input: { patch: { usageSubscription } },
+          });
+      }}
+    />
   );
-
-  const monitorBody = (
-    <>
-      {embedded ? (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {providerToggle}
-          <div className="flex items-center gap-1">{monitorControls}</div>
-        </div>
-      ) : null}
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
       {refreshMessage || sourceMessage ? (
         <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
           {[refreshMessage, sourceMessage].filter(Boolean).join(" ")}
@@ -700,6 +695,9 @@ export function UsageLimitsMonitor({
         </p>
       ) : null}
       <PlanOutlook
+        hiddenProviders={hiddenProviders}
+        onRedeemed={() => void refreshMonitor()}
+        controls={monitorControls}
         summary={
           source?.summary ??
           history.environments.find((environment) => environment.summary !== null)?.summary ??
@@ -710,43 +708,34 @@ export function UsageLimitsMonitor({
           history.environments.find((environment) => environment.summary !== null)?.environmentId
         }
       />
-      {historyAnswered && visibleWindows.length > 0 ? (
-        <UsageLimitCards
-          windows={visibleWindows}
-          selectedKey={windowKey}
-          onSelect={(key) => updateView({ windowKey: key })}
-          onShowOnly={(provider) => {
-            if (provider !== "antigravity") updateView({ provider });
-          }}
-        />
-      ) : null}
-      {view.provider !== "claude" ? (
-        <section
-          aria-label={gt`Codex credit balance`}
-          className="rounded-xl border border-border p-4 text-sm"
-        >
-          <p className="font-medium">
-            <T>Codex credits</T>
-          </p>
-          <p className="mt-1 text-xl tabular-nums">
-            {creditReading?.credits?.unlimited
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {historyAnswered && visibleWindows.length > 0 ? (
+          <UsageLimitCards
+            windows={visibleWindows}
+            selectedKey={windowKey}
+            onSelect={(key) => updateView({ windowKey: key })}
+            onShowOnly={onShowOnly}
+          />
+        ) : null}
+        {codexVisible && creditReading && (
+          <span
+            aria-label={gt`Codex credit balance`}
+            className="ms-auto inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs tabular-nums"
+            aria-description={
+              creditChange !== null && previousCreditReading
+                ? gt`${{ change: (creditChange > 0 ? "+" : "") + formatCredits(creditChange) }} credits since ${{ date: dateTime(previousCreditReading.observedAt) }}. `
+                : dateTime(creditReading.observedAt)
+            }
+          >
+            <T>Codex credits</T>{" "}
+            {creditReading.credits?.unlimited
               ? gt`Unlimited`
               : creditBalance != null
                 ? formatCredits(Number(creditBalance))
                 : gt`No credit reading yet`}
-          </p>
-          {creditReading ? (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {creditChange !== null && previousCreditReading
-                ? gt`${{ change: (creditChange > 0 ? "+" : "") + formatCredits(creditChange) }} credits since ${{ date: dateTime(previousCreditReading.observedAt) }}. `
-                : gt`Change available after two balance readings. `}
-              <T>
-                Last reading <Var>{dateTime(creditReading.observedAt)}</Var>.
-              </T>
-            </p>
-          ) : null}
-        </section>
-      ) : null}
+          </span>
+        )}
+      </div>
       {historyAnswered && selectedWindow && !hasReadings(selectedWindow) ? (
         <LimitNotRecorded limit={selectedWindow} />
       ) : null}
@@ -846,17 +835,7 @@ export function UsageLimitsMonitor({
           </p>
         </div>
       ) : null}
-      {historyAnswered && quotaProvider === "codex" ? (
-        <UsageValueHistory
-          history={history.environments}
-          publicHistory={publicHistory}
-          selectedIds={effectiveSelectedIds}
-          subscription={subscription}
-          historyInput={historyInput}
-          showWindows={activeTab === "history" || activeTab === "cycles"}
-        />
-      ) : null}
-      {historyAnswered && activeTab !== undefined ? (
+      {historyAnswered && tabs.length > 0 ? (
         <section aria-label={gt`Limit details`} className="min-w-0">
           <div
             role="tablist"
@@ -871,7 +850,10 @@ export function UsageLimitsMonitor({
                 id={`limits-tab-${tab.id}`}
                 aria-selected={activeTab === tab.id}
                 aria-controls={`limits-panel-${tab.id}`}
-                onClick={() => updateView({ tab: tab.id })}
+                onClick={() => {
+                  setOpened(activeTab !== tab.id);
+                  updateView({ tab: tab.id });
+                }}
                 className={cn(
                   "-mb-px shrink-0 border-b-2 px-0.5 pb-2 text-sm focus-visible:outline-2 focus-visible:outline-ring",
                   activeTab === tab.id
@@ -883,109 +865,121 @@ export function UsageLimitsMonitor({
               </button>
             ))}
           </div>
-          <div
-            role="tabpanel"
-            id={`limits-panel-${activeTab}`}
-            aria-labelledby={`limits-tab-${activeTab}`}
-            className="space-y-5 pt-4"
-          >
-            {activeTab === "history" ? null : activeTab === "public" ? (
-              <UsagePublicResets
-                history={publicHistory}
-                estimates={publicEstimates}
-                costsReady={publicCostsReady}
-                scope={costScope}
-              />
-            ) : !source || !rawSamples || !current ? null : activeTab === "cycles" ? (
-              <>
-                {quotaProvider !== "codex" || publicHistory.status !== "ready" ? (
-                  <UsageResetHistory
-                    periods={historicalPeriods}
-                    values={valueByPeriod}
-                    environments={selectedWithSavedCosts}
-                    provider={quotaProvider}
-                    selectedCycle={selectedCycle}
-                    monitoringSince={samples[0]!.observedAt}
-                    onSelectCycle={(cycleId) => {
-                      setSelectedCycle(cycleId);
-                      chartRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
-                    }}
+          {activeTab && (
+            <div
+              role="tabpanel"
+              id={`limits-panel-${activeTab}`}
+              aria-labelledby={`limits-tab-${activeTab}`}
+              className="space-y-5 pt-4"
+            >
+              {activeTab === "public" ? (
+                <PublicResetsPanel
+                  publicHistory={publicHistory}
+                  scope={scope}
+                  historyInput={historyInput}
+                  costScope={costScope}
+                />
+              ) : activeTab === "cycles" ? (
+                <>
+                  {codexVisible && quotaProvider === "codex" && (
+                    <UsageValueHistory
+                      history={history.environments}
+                      publicHistory={publicHistory}
+                      selectedIds={effectiveSelectedIds}
+                      subscription={subscription}
+                      historyInput={historyInput}
+                      showWindows
+                    />
+                  )}
+                  {source && rawSamples && current && (
+                    <>
+                      {quotaProvider !== "codex" || publicHistory.status !== "ready" ? (
+                        <UsageResetHistory
+                          periods={historicalPeriods}
+                          values={valueByPeriod}
+                          environments={selectedWithSavedCosts}
+                          provider={quotaProvider}
+                          selectedCycle={selectedCycle}
+                          monitoringSince={samples[0]!.observedAt}
+                          onSelectCycle={(cycleId) => {
+                            setSelectedCycle(cycleId);
+                            chartRef.current?.scrollIntoView({
+                              block: "start",
+                              behavior: "smooth",
+                            });
+                          }}
+                        />
+                      ) : null}
+                      <UsageCycleComparison
+                        key={`${source.environmentId}:${windowKey}`}
+                        period={current.period}
+                        periods={historicalPeriods}
+                        samples={rawSamples}
+                        selectedIds={effectiveSelectedIds}
+                      />
+                    </>
+                  )}
+                </>
+              ) : !source || !rawSamples || !current ? null : activeTab === "models" ? (
+                <>
+                  <UsageModelTracker
+                    key={`${source.environmentId}:${windowKey}:${current.period.id}`}
+                    period={current.period}
+                    samples={rawSamples}
+                    models={currentModels}
+                    activity={modelChartActivity}
+                    scope={costScope}
                   />
-                ) : null}
-                <UsageCycleComparison
-                  key={`${source.environmentId}:${windowKey}`}
-                  period={current.period}
-                  periods={historicalPeriods}
-                  samples={rawSamples}
-                  selectedIds={effectiveSelectedIds}
+                </>
+              ) : (
+                <TokenBudgetPanel
+                  budgetUsd={current.value.remainingValueUsd}
+                  models={models}
+                  observedAt={current.period.last.observedAt}
+                  provisional={current.value.historicalCalibration !== undefined}
+                  {...(current.value.costObservedUntil && !current.value.historicalCalibration
+                    ? { currentPrefixThrough: current.value.costObservedUntil }
+                    : {})}
+                  priorModelMix={
+                    currentModels === null && current.value.historicalCalibration !== undefined
+                  }
+                  {...(current.value.historicalCalibration
+                    ? { calibration: current.value.historicalCalibration }
+                    : {})}
                 />
-              </>
-            ) : activeTab === "models" ? (
-              <>
-                <UsageModelTracker
-                  key={`${source.environmentId}:${windowKey}:${current.period.id}`}
-                  period={current.period}
-                  samples={rawSamples}
-                  models={currentModels}
-                  activity={modelChartActivity}
-                  scope={costScope}
-                />
-              </>
-            ) : (
-              <TokenBudgetPanel
-                budgetUsd={current.value.remainingValueUsd}
-                models={models}
-                observedAt={current.period.last.observedAt}
-                provisional={current.value.historicalCalibration !== undefined}
-                {...(current.value.costObservedUntil && !current.value.historicalCalibration
-                  ? { currentPrefixThrough: current.value.costObservedUntil }
-                  : {})}
-                priorModelMix={
-                  currentModels === null && current.value.historicalCalibration !== undefined
-                }
-                {...(current.value.historicalCalibration
-                  ? { calibration: current.value.historicalCalibration }
-                  : {})}
-              />
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </section>
       ) : null}
-    </>
+    </div>
   );
+}
 
-  if (embedded) {
-    return <div className="flex min-w-0 flex-col gap-4">{monitorBody}</div>;
-  }
-
+function PublicResetsPanel({
+  publicHistory,
+  scope,
+  historyInput,
+  costScope,
+}: {
+  publicHistory: PublicResetHistory;
+  scope: ReadonlySet<string>;
+  historyInput: UsageSummaryInput;
+  costScope: string;
+}) {
+  const intervals = publicResetIntervals(publicHistory.announcements);
+  const input = quotaCostWindow(intervals);
+  const costs = useUsage(input ?? historyInput, scope, undefined, !!input);
+  const estimates = publicResetCostEstimates(
+    publicHistory.announcements,
+    costs.environments.filter((e) => scope.has(e.environmentId)),
+  );
   return (
-    <AppRouteModal label={gt`Limits`}>
-      <header className="flex min-h-12 shrink-0 items-center border-b px-3 py-1.5 sm:ps-5 sm:pe-2">
-        <div className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-          <Link
-            to="/usage"
-            className="inline-flex min-h-11 items-center rounded-md text-sm text-muted-foreground hover:text-foreground"
-          >
-            <T>Usage</T>
-          </Link>
-          <span aria-hidden className="text-muted-foreground">
-            /
-          </span>
-          <h1 className="truncate text-sm font-medium">
-            <T>Limits</T>
-          </h1>
-          <div className="order-last w-full sm:order-none sm:ms-2 sm:w-auto">{providerToggle}</div>
-          <div className="ms-auto flex items-center gap-1">
-            {monitorControls}
-            <AppRouteModalClose />
-          </div>
-        </div>
-      </header>
-      <ScrollArea className="min-h-0 flex-1">
-        <WorkspacePageContainer width="expanded" className="max-w-none gap-4 px-3 pt-3 sm:px-5">
-          {monitorBody}
-        </WorkspacePageContainer>
-      </ScrollArea>
-    </AppRouteModal>
+    <UsagePublicResets
+      history={publicHistory}
+      estimates={estimates}
+      costsReady={!!input && !costs.isPending && !costs.isPartial}
+      scope={costScope}
+    />
   );
 }

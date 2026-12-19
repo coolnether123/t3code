@@ -1,7 +1,10 @@
 import type { ContextMenuItem } from "@t3tools/contracts";
-import { T, useGT, Var } from "gt-react";
+import { activeScheduledCodexReset } from "@t3tools/client-runtime/publicResetHistory";
+import { useScheduledPublicReset } from "./useScheduledPublicReset";
+import { useGT } from "gt-react";
 import { quotaDuration } from "@t3tools/shared/usageQuotaForecast";
-import { useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useNowMinute } from "../../hooks/useNowMinute";
+import { type MouseEvent as ReactMouseEvent } from "react";
 
 import { namedClipboardTarget, writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { readLocalApi } from "~/localApi";
@@ -38,12 +41,16 @@ export function UsageLimitCards({
   readonly onShowOnly: (provider: LimitProvider) => void;
 }) {
   const gt = useGT();
-  const [now, setNow] = useState(Date.now);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep displayed limit times in step with the clock.
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const scheduled = useScheduledPublicReset();
+  const now = Date.parse(useNowMinute() + ":00Z");
+  const target = (limit: LimitWindow) =>
+    limit.provider === "codex"
+      ? activeScheduledCodexReset(
+          scheduled,
+          Date.parse(limit.canonical?.resetAt ?? limit.samples.at(-1)?.resetsAt ?? ""),
+          now,
+        )
+      : null;
   if (windows.length === 0) return null;
 
   const openMenu = async (event: ReactMouseEvent, limit: LimitWindow) => {
@@ -53,12 +60,15 @@ export function UsageLimitCards({
     const row = limit.canonical;
     const summary = row === undefined ? limitWindowSummary(limit, now) : null;
     const name = `${LIMIT_PROVIDER_NAMES[limit.provider]} ${limit.label.toLowerCase()}`;
+    const planned = target(limit);
     const copyText =
-      row?.percentLeft != null
-        ? `${name}: ${row.percentLeft}% left, resets ${row.resetCentral ?? "at an unknown time"}`
-        : summary && !summary.stale
-          ? `${name}: ${summary.remainingPercent}% left, resets in ${quotaDuration(summary.resetInMs)} (${new Date(summary.resetsAt).toLocaleString()})`
-          : null;
+      planned && (row?.percentLeft ?? summary?.remainingPercent) != null
+        ? gt`${{ name }} · Thibault · ${{ time: dateTime(planned.reset.scheduledFor) }}`
+        : row?.percentLeft != null
+          ? `${name}: ${row.percentLeft}% left, resets ${row.resetCentral ?? "at an unknown time"}`
+          : summary && !summary.stale
+            ? `${name}: ${summary.remainingPercent}% left, resets in ${quotaDuration(summary.resetInMs)} (${new Date(summary.resetsAt).toLocaleString()})`
+            : null;
     type Action = "copy" | "chart" | "only";
     const items: ContextMenuItem<Action>[] = [
       { id: "chart", label: gt`Chart this limit`, disabled: !hasReadings(limit) },
@@ -94,13 +104,18 @@ export function UsageLimitCards({
     <div
       role="radiogroup"
       aria-label={gt`Subscription limits`}
-      className="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(11rem,1fr))]"
+      className="flex min-w-0 flex-wrap gap-1"
     >
       {windows.map((limit) => {
         const row = limit.canonical;
         const summary = row === undefined ? limitWindowSummary(limit, now) : null;
         const selected = limit.key === selectedKey;
-        const behind = (summary?.paceDelta ?? 0) > 0;
+        const planned = target(limit);
+        const remaining = row
+          ? row.percentLeft
+          : summary && !summary.stale
+            ? summary.remainingPercent
+            : null;
         return (
           <button
             key={limit.key}
@@ -110,68 +125,25 @@ export function UsageLimitCards({
             onClick={() => onSelect(limit.key)}
             onContextMenu={(event) => void openMenu(event, limit)}
             className={cn(
-              "flex min-h-24 flex-col items-start gap-1 rounded-lg border bg-card/20 p-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring",
-              selected ? "border-foreground/40 bg-muted/30" : "border-border/60",
+              "inline-flex min-h-10 flex-wrap items-center gap-1.5 rounded-md border px-2 text-xs text-left focus-visible:outline-2 focus-visible:outline-ring",
+              selected
+                ? "border-foreground/30 bg-muted font-medium"
+                : "border-transparent text-muted-foreground hover:bg-muted/50",
             )}
+            aria-description={
+              planned
+                ? gt`Thibault · ${{ time: dateTime(planned.reset.scheduledFor) }}`
+                : (row?.resetCentral ?? limit.message ?? undefined)
+            }
           >
-            <span className="flex w-full items-baseline justify-between gap-2 text-2xs text-muted-foreground">
-              <span>{LIMIT_PROVIDER_NAMES[limit.provider]}</span>
-              <span className="truncate">{limit.label}</span>
+            <span>
+              {LIMIT_PROVIDER_NAMES[limit.provider]} {limit.label}
             </span>
-            {row ? (
-              <>
-                <span className="text-base tabular-nums">
-                  {row.percentLeft === null
-                    ? row.message
-                    : gt`${{ percent: row.percentLeft }}% left`}
-                </span>
-                {row.resetCentral && (
-                  <span className="text-2xs text-muted-foreground">
-                    {gt`Resets ${{ time: row.resetCentral }}`}
-                  </span>
-                )}
-                {row.pace?.pointsFromPace != null && (
-                  <span className="text-2xs tabular-nums">
-                    {gt`${{ points: Math.abs(row.pace.pointsFromPace).toFixed(1) }} pts ${{ verdict: row.pace.verdict }}`}
-                  </span>
-                )}
-              </>
-            ) : summary && !summary.stale ? (
-              <>
-                <span className="text-2xl font-medium tabular-nums tracking-tight">
-                  {summary.remainingPercent}%
-                  <span className="ms-1 text-xs font-normal text-muted-foreground">
-                    <T>left</T>
-                  </span>
-                </span>
-                <span className="text-2xs text-muted-foreground tabular-nums">
-                  {gt`Resets in ${{ duration: quotaDuration(summary.resetInMs) }}`}
-                </span>
-                <span
-                  className={cn(
-                    "rounded px-1.5 py-0.5 text-3xs tabular-nums",
-                    behind
-                      ? "bg-error/10 text-error-foreground"
-                      : "bg-success/10 text-success-foreground",
-                  )}
-                >
-                  <T>
-                    <Var>{Math.abs(summary.paceDelta).toFixed(1)}</Var> pts{" "}
-                    <Var>{behind ? "behind" : "ahead"}</Var>
-                  </T>
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="text-base text-muted-foreground">
-                  <T>Not recorded</T>
-                </span>
-                <span className="line-clamp-2 text-2xs text-muted-foreground">
-                  {summary?.stale
-                    ? gt`Stale since ${{ time: dateTime(summary.observedAt) }}`
-                    : (limit.message ?? gt`Waiting for the first reading.`)}
-                </span>
-              </>
+            <span className="tabular-nums">
+              {remaining != null ? gt`${{ percent: remaining }}% left` : gt`Not recorded`}
+            </span>
+            {planned && (
+              <span>{gt`Resets in ${{ duration: quotaDuration(planned.ms - now) }}`}</span>
             )}
           </button>
         );

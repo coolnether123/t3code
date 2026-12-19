@@ -1,4 +1,4 @@
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderLocalizedMarkup as renderToStaticMarkup } from "../../../test/renderLocalizedMarkup";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { act, fakeTimers, render } from "../../../test/render";
 import { UsagePaceChart } from "./UsagePaceChart";
@@ -236,6 +236,15 @@ describe("weekly pace chart", () => {
       expect(container.querySelector('[aria-label="API cost projection"]')).not.toBeNull();
       expect(container.textContent).toContain("$10.00/hour over the last 6.0 hours");
       expect(container.textContent).toContain("Empty in 5h 0m");
+      const slider = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Simulated usage rate"]',
+      )!;
+      await act(async () => {
+        slider.valueAsNumber = 50;
+        slider.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(slider.parentElement?.textContent).toContain("50% · $5.00/hour");
+      expect(container.textContent).toContain("$10.00/hour over the last 6.0 hours");
       expect(container.textContent).toContain("81%");
       expect(container.textContent).toContain("Banked manual resets");
       expect(container.textContent).toContain("3 available");
@@ -282,11 +291,17 @@ describe("weekly pace chart", () => {
         y: 0,
         toJSON: () => ({}),
       });
-      await act(async () =>
-        plot.dispatchEvent(new PointerEvent("pointermove", { clientX: 95, bubbles: true })),
-      );
+      const path = plot.querySelector('[aria-label="Recorded usage ahead of pace"]');
+      const before = path?.getAttribute("d");
+      await act(async () => {
+        for (let x = 1; x <= 95; x++)
+          plot.dispatchEvent(new PointerEvent("pointermove", { clientX: x, bubbles: true }));
+      });
       const tooltip = container.querySelector('[role="status"].pointer-events-none')!;
-      expect(tooltip.textContent).toContain("Projection");
+      await vi.waitFor(() => expect(tooltip.textContent).toContain("Projection"));
+      expect(plot.querySelector('[aria-label="Recorded usage ahead of pace"]')).toBe(path);
+      expect(path?.getAttribute("d")).toBe(before);
+      expect(_rect).toHaveBeenCalledTimes(1);
       expect(container.textContent).toContain("target");
       await act(async () =>
         plot.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })),

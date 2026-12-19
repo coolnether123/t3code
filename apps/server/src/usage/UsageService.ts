@@ -14,7 +14,7 @@ import {
   CodexSettings,
   ClaudeSettings,
   type WeeklyPlanReadings,
-  type UsageProviderKind,
+  UsageProviderKind,
   type UsageRepeatedInputCoverageGap,
   type UsageRepeatedInputCatalogItem,
   type UsageRepeatedInputSummary,
@@ -159,6 +159,8 @@ import {
 } from "./codexServiceTier.ts";
 import {
   QuotaCostAccumulator,
+  cachedQuotaFile,
+  quotaHistoryPath,
   readQuotaHistory,
   validQuotaIntervals,
 } from "./usageQuotaHistory.ts";
@@ -716,7 +718,36 @@ export const make = Effect.gen(function* () {
   let transcriptIndexRevision = "";
   const staleTranscriptIndexes = new Set<string>();
   const dedupeKeys = new DedupeKeyRegistry();
+  // Old quota files have no account column. After an in-process home switch
+  // their prior balances and resets must never become the new home's readings.
+  let codexSource: string | undefined;
+  let codexSourceSince: number | undefined;
   const readSettings = settingsService.getSettings.pipe(
+    Effect.tap((settings) =>
+      Clock.currentTimeMillis.pipe(
+        Effect.map((now) => {
+          const selected = Object.entries(settings.providerInstances).find(
+            ([, instance]) =>
+              instance.driver === "codex" &&
+              resolveProviderInstanceEnabled(instance) &&
+              instance.usageAccess === "allowed",
+          );
+          const revision = selected
+            ? hashCacheDiscriminator(
+                encodeBatchKey([
+                  selected[0],
+                  selected[1].config,
+                  selected[1].environment?.filter((entry) =>
+                    ["CODEX_HOME", "HOME", "USERPROFILE"].includes(entry.name.toUpperCase()),
+                  ),
+                ]),
+              )
+            : "";
+          if (codexSource !== undefined && codexSource !== revision) codexSourceSince = now;
+          codexSource = revision;
+        }),
+      ),
+    ),
     Effect.catchCause(
       (cause) =>
         new UsageReadError({
@@ -731,12 +762,78 @@ export const make = Effect.gen(function* () {
   const legacyScanCachePath = path.join(config.stateDir, "usage-scan-cache.json");
   const claudeQuotaHistoryPath = path.join(config.stateDir, CLAUDE_QUOTA_HISTORY_FILE);
   const antigravityQuotaHistoryPath = path.join(config.stateDir, ANTIGRAVITY_QUOTA_HISTORY_FILE);
+  const codexPath = path.join(config.stateDir, CODEX_CREDIT_HISTORY_FILE);
+  const legacyPath = quotaHistoryPath(path, hostEnvironment, hostPlatform, homeDirectory);
+  const codexFile = (file: string | null) =>
+    cachedQuotaFile(
+      fileSystem,
+      path,
+      file,
+      Effect.suspend(() => readQuotaHistory(file)),
+      true,
+    );
+  const readLegacy = codexFile(legacyPath);
+  const readCurrent = codexFile(codexPath);
+  type History = NonNullable<UsageSummary["quotaHistory"]>;
+  let mergedHistory:
+    | { legacy: History; current: History; since: number | undefined; history: History }
+    | undefined;
+  function mergeHistory(legacy: History, current: History): History {
+    const since = codexSourceSince;
+    if (
+      mergedHistory &&
+      mergedHistory.legacy === legacy &&
+      mergedHistory.current === current &&
+      mergedHistory.since === since
+    )
+      return mergedHistory.history;
+    let history = legacy;
+    if (since !== undefined) {
+      // Only the local sampler observes the configured home. An external
+      // Codex Limits import may still be sampling the previous account.
+      history = {
+        ...current,
+        samples: current.samples.filter((sample) => Date.parse(sample.observedAt) >= since),
+      };
+    } else if (current.status === "ready") {
+      if (legacy.samples.length === 0) history = { ...legacy, ...current };
+      else {
+        const samples = new Map(legacy.samples.map((sample) => [sample.observedAt, sample]));
+        for (const sample of current.samples) samples.set(sample.observedAt, sample);
+        history = {
+          ...legacy,
+          status: "ready",
+          message: null,
+          samples: [...samples.values()].sort((a, b) => a.observedAt.localeCompare(b.observedAt)),
+        };
+      }
+    }
+    mergedHistory = { legacy, current, since, history };
+    return history;
+  }
+  const providerFile = <A>(
+    file: string,
+    project: (document: ReturnType<typeof decodeClaudeQuotaHistory>) => A,
+  ) =>
+    cachedQuotaFile(
+      fileSystem,
+      path,
+      file,
+      Effect.suspend(() => fileSystem.readFileString(file)).pipe(
+        Effect.flatMap((text) => decodeScanCacheFile(text)),
+        Effect.map(decodeClaudeQuotaHistory),
+        Effect.orElseSucceed(() => emptyClaudeQuotaHistory),
+        Effect.map(project),
+      ),
+    );
+  const readClaude = providerFile(claudeQuotaHistoryPath, (history) =>
+    claudeQuotaHistories(history),
+  );
+  const readAntigravity = providerFile(antigravityQuotaHistoryPath, (history) =>
+    claudeQuotaHistories(history, "antigravity"),
+  );
   const readAntigravityQuota = (latestOnly: boolean) =>
-    fileSystem.readFileString(antigravityQuotaHistoryPath).pipe(
-      Effect.flatMap((text) => decodeScanCacheFile(text)),
-      Effect.map(decodeClaudeQuotaHistory),
-      Effect.orElseSucceed(() => emptyClaudeQuotaHistory),
-      Effect.map((history) => claudeQuotaHistories(history, "antigravity")),
+    readAntigravity.pipe(
       Effect.map((histories) =>
         latestOnly
           ? histories.map((history) => ({ ...history, samples: history.samples.slice(-1) }))
@@ -1620,21 +1717,9 @@ export const make = Effect.gen(function* () {
       input.includeQuotaHistory || input.quotaHistoryOnly || input.quotaIntervals !== undefined
         ? (progress?.quotaHistory ??
           (yield* Effect.gen(function* () {
-            const legacy = yield* readQuotaHistory(undefined);
-            const current = yield* readQuotaHistory(
-              path.join(config.stateDir, CODEX_CREDIT_HISTORY_FILE),
-            );
-            if (current.status !== "ready") return legacy;
-            const samples = new Map(legacy.samples.map((sample) => [sample.observedAt, sample]));
-            for (const sample of current.samples) samples.set(sample.observedAt, sample);
-            return {
-              ...legacy,
-              status: "ready" as const,
-              message: null,
-              samples: [...samples.values()].sort((a, b) =>
-                a.observedAt.localeCompare(b.observedAt),
-              ),
-            };
+            const legacy = yield* readLegacy;
+            const current = yield* readCurrent;
+            return mergeHistory(legacy, current);
           }).pipe(
             Effect.provideService(Digest.Digest, crypto),
             Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -1645,12 +1730,7 @@ export const make = Effect.gen(function* () {
     const providerQuotaHistories =
       input.includeQuotaHistory || input.quotaHistoryOnly || input.quotaIntervals !== undefined
         ? (progress?.providerQuotaHistories ?? [
-            ...(yield* fileSystem.readFileString(claudeQuotaHistoryPath).pipe(
-              Effect.flatMap((text) => decodeScanCacheFile(text)),
-              Effect.map(decodeClaudeQuotaHistory),
-              Effect.orElseSucceed(() => emptyClaudeQuotaHistory),
-              Effect.map((document) => claudeQuotaHistories(document)),
-            )),
+            ...(yield* readClaude),
             ...(yield* readAntigravityQuota(false)),
           ])
         : undefined;
@@ -3095,7 +3175,7 @@ export const make = Effect.gen(function* () {
             }),
           ],
     });
-    const summary = yield* Effect.gen(function* () {
+    const runRead = Effect.gen(function* () {
       const read = Effect.gen(function* () {
         if (input.sinceDay > input.untilDay) {
           return yield* new UsageReadError({
@@ -3103,23 +3183,18 @@ export const make = Effect.gen(function* () {
             detail: `sinceDay '${input.sinceDay}' is after untilDay '${input.untilDay}'`,
           });
         }
-        if (input.quotaHistoryOnly) return yield* readSummaryUnlocked(input, undefined, progress);
+        if (input.quotaHistoryOnly) {
+          if (input.refresh) yield* readSettings;
+          return yield* readSummaryUnlocked(input, undefined, progress);
+        }
         yield* ensureCachedRates;
         const context = yield* resolveReadContext();
         const allowLegacyQuotaCosts = [...context.ownership.workerAccounts.values()].every(
           (account) => account === localAccount,
         );
         resolvedDirs = context.dirs;
-        const permissions = Object.entries(context.settings.providerInstances).map(
-          ([id, instance]) => [
-            id,
-            instance.driver,
-            resolveProviderInstanceEnabled(instance),
-            instance.usageAccess,
-          ],
-        );
         const key = encodeBatchKey([
-          permissions,
+          usageAccessRevision(context.settings, hostPlatform),
           context.dirs,
           [...context.ownership.workerAccounts],
           repeatedAwareSummaryCacheKey(
@@ -3226,7 +3301,7 @@ export const make = Effect.gen(function* () {
         const scanInput = { ...selectedInput, provisional: false };
         const batchKey = encodeBatchKey([
           usageReadBatchKey(scanInput),
-          permissions,
+          usageAccessRevision(context.settings, hostPlatform),
           context.settings.usagePriceOverrides,
           context.settings.usageModelAliases,
           ratesRevision,
@@ -3345,7 +3420,7 @@ export const make = Effect.gen(function* () {
         ),
       );
     });
-    return withUsageSummaryRevision(requested, summary);
+    return withUsageSummaryRevision(requested, yield* runRead);
   });
 
   const scanSummaryWithQuota = Effect.fn("UsageService.scanSummaryWithQuota")(function* ({
@@ -3356,6 +3431,61 @@ export const make = Effect.gen(function* () {
     return includeAntigravityQuota
       ? { ...summary, antigravityQuota: yield* readAntigravityQuota(true) }
       : summary;
+  });
+
+  // A periodic scan can already be filling the very index a reader needs.
+  // Join that writer on a blocking read and leave it alone on a cached read.
+  let activeHistoryRevision: string | undefined;
+  const refreshHistory = Effect.fn("UsageService.refreshHistory")(function* (
+    providers?: readonly UsageProviderKind[],
+    settleMs = 0,
+  ) {
+    yield* ensureCachedRates;
+    const context = yield* resolveReadContext();
+    const today = DateTime.formatIsoDate(yield* DateTime.now);
+    yield* scanSemaphore.withPermits(1)(
+      Effect.suspend(() => {
+        activeHistoryRevision = usageAccessRevision(context.settings, hostPlatform);
+        return readSummaryAttempt(
+          {
+            sinceDay: UsageDay.make(today),
+            untilDay: UsageDay.make(today),
+            timeZone: "UTC",
+            awaitRefresh: true,
+            ...(providers === undefined ? {} : { providers }),
+          },
+          context,
+          undefined,
+          "background",
+          false,
+          settleMs,
+        ).pipe(Effect.ensuring(scanStore.release));
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            activeHistoryRevision = undefined;
+          }),
+        ),
+      ),
+    );
+  });
+
+  const rebuilds = new Map<string, Fiber.Fiber<void, UsageReadError>>();
+  const rebuildIndex = Effect.fn("UsageService.rebuildIndex")(function* (revision: string) {
+    const pending = rebuilds.get(revision);
+    if (pending) return pending;
+    const worker = yield* Effect.forkIn(
+      refreshHistory().pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            rebuilds.delete(revision);
+          }),
+        ),
+      ),
+      serviceScope,
+    );
+    rebuilds.set(revision, worker);
+    return worker;
   });
 
   const readHistoryIndex = Effect.fn("UsageService.readHistoryIndex")(function* (
@@ -3376,10 +3506,20 @@ export const make = Effect.gen(function* () {
       });
     }
     const currentSettings = settings ?? (yield* readSettings);
-    const snapshot =
-      historySnapshot?.accessRevision === usageAccessRevision(currentSettings, hostPlatform)
-        ? historySnapshot
-        : undefined;
+    const revision = usageAccessRevision(currentSettings, hostPlatform);
+    const currentIndex = () =>
+      historySnapshot?.accessRevision === revision ? historySnapshot : undefined;
+    let snapshot = currentIndex();
+    const changedSource = !snapshot && historySnapshot !== undefined;
+    if (!snapshot && (!input.quotaHistoryOnly || changedSource)) {
+      if (activeHistoryRevision === revision) {
+        if (input.awaitRefresh) yield* scanSemaphore.withPermits(1)(Effect.void);
+      } else {
+        const worker = yield* rebuildIndex(revision);
+        if (input.awaitRefresh) yield* Fiber.join(worker);
+      }
+      if (input.awaitRefresh) snapshot = currentIndex();
+    }
     const now = yield* Clock.currentTimeMillis;
     const empty: UsageSummary = {
       ...emptyUsageSummary(input),
@@ -3397,7 +3537,7 @@ export const make = Effect.gen(function* () {
           )
         : undefined;
     if (quota === RESTART_READ) return empty;
-    if (input.quotaHistoryOnly) return { ...empty, ...quota };
+    if (input.quotaHistoryOnly && (!changedSource || snapshot)) return { ...empty, ...quota };
 
     const sinceTimeMs = input.sinceTime === undefined ? NaN : Date.parse(input.sinceTime);
     const untilTimeMs = input.untilTime === undefined ? NaN : Date.parse(input.untilTime);
@@ -3411,7 +3551,38 @@ export const make = Effect.gen(function* () {
       });
     }
 
-    if (snapshot === undefined) return { ...empty, ...quota };
+    if (snapshot === undefined) {
+      const providers = new Set(
+        Object.values(currentSettings.providerInstances)
+          .filter(
+            (instance) =>
+              resolveProviderInstanceEnabled(instance) && instance.usageAccess === "allowed",
+          )
+          .map((instance) =>
+            instance.driver === "claudeAgent" ? "claude" : String(instance.driver),
+          ),
+      );
+      const sources: UsageSource[] = [...providers]
+        .filter(Schema.is(UsageProviderKind))
+        .filter((provider) => !input.providers || input.providers.includes(provider))
+        .map((provider) => ({
+          fingerprint: { hostId, provider, resolvedHomePath: "", volumeId: "" },
+          status: "partial",
+          refreshing: true,
+          scannedFiles: 0,
+          skippedFiles: 0,
+          malformedRecords: 0,
+          distinctSessions: 0,
+          message: "Rebuilding usage history.",
+        }));
+      return {
+        ...empty,
+        ...quota,
+        rebuilding: true as const,
+        sources,
+        accessRequests: yield* accessRequests(currentSettings),
+      };
+    }
     const contractVersion = input.clientContractVersion ?? USAGE_CONTRACT_VERSION;
     const wants = (provider: UsageProviderKind) =>
       (input.providers === undefined || input.providers.includes(provider)) &&
@@ -3426,7 +3597,7 @@ export const make = Effect.gen(function* () {
       input,
       snapshot.sources.map((source) => source.fingerprint.provider).filter(wants),
     );
-    if (!result) return { ...empty, ...quota };
+    if (!result) return { ...empty, ...quota, rebuilding: true as const };
     const { bySource } = result;
     const quotaCosts: UsageQuotaCost[] = [];
     const sources = snapshot.sources.flatMap((source): UsageSource[] => {
@@ -3527,7 +3698,7 @@ export const make = Effect.gen(function* () {
       if (input.promptSource !== "t3" && cutover && usableOtisReport(otis))
         return selectPromptReport(input, otis);
       yield* requestLocalPromptIndex;
-      const local = yield* Effect.gen(function* () {
+      const localReport = Effect.gen(function* () {
         const accumulator = new PromptUsageAccumulator(input);
         const projection = yield* Effect.serviceOption(UsageProjection.UsageProjection);
         if (Option.isSome(projection) && projection.value.readPromptWordIndex !== undefined) {
@@ -3604,6 +3775,7 @@ export const make = Effect.gen(function* () {
           accumulator.examinedMessages === 0 && accumulator.reasons.has("projection-read-failed"),
         );
       });
+      const local = yield* localReport;
       return input.promptSource === "t3" ||
         !hostEnvironment.T3_OTIS_USAGE_ORIGIN ||
         hostEnvironment.T3_OTIS_USAGE_MODE === "off"
@@ -3748,31 +3920,6 @@ export const make = Effect.gen(function* () {
     };
   });
 
-  const refreshHistory = Effect.fn("UsageService.refreshHistory")(function* (
-    providers?: readonly UsageProviderKind[],
-    settleMs = 0,
-  ) {
-    yield* ensureCachedRates;
-    const context = yield* resolveReadContext();
-    const today = DateTime.formatIsoDate(yield* DateTime.now);
-    yield* scanSemaphore.withPermits(1)(
-      readSummaryAttempt(
-        {
-          sinceDay: UsageDay.make(today),
-          untilDay: UsageDay.make(today),
-          timeZone: "UTC",
-          awaitRefresh: true,
-          ...(providers === undefined ? {} : { providers }),
-        },
-        context,
-        undefined,
-        "background",
-        false,
-        settleMs,
-      ).pipe(Effect.ensuring(scanStore.release)),
-    );
-  });
-
   const readSummaryWithQuota = Effect.fn("UsageService.readSummaryWithQuota")(function* ({
     includeAntigravityQuota,
     ...input
@@ -3783,7 +3930,8 @@ export const make = Effect.gen(function* () {
       includeRepeatedInput(input)
     )
       return yield* scanSummaryWithQuota({ ...input, includeAntigravityQuota });
-    const summary = withUsageSummaryRevision(input, yield* readHistoryIndex(input));
+    const indexed = yield* readHistoryIndex(input);
+    const summary = indexed.rebuilding ? indexed : withUsageSummaryRevision(input, indexed);
     return includeAntigravityQuota
       ? { ...summary, antigravityQuota: yield* readAntigravityQuota(true) }
       : summary;

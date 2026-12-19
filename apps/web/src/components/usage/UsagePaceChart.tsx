@@ -23,6 +23,9 @@ import { formatUsd } from "@t3tools/shared/usageFormat";
 import {
   useEffect,
   useId,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
   useState,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -33,6 +36,27 @@ import { namedClipboardTarget, writeTextToClipboard } from "~/hooks/useCopyToCli
 import { readLocalApi } from "~/localApi";
 import { toastManager } from "../ui/toast";
 
+import { useScheduledPublicReset } from "./useScheduledPublicReset";
+import { activeScheduledCodexReset } from "@t3tools/client-runtime/publicResetHistory";
+import { subscribeDocumentActivity, getDocumentActivity } from "~/lib/documentActivity";
+import { observeResize } from "~/lib/observeResize";
+import { useGT } from "gt-react";
+
+function nearestObservation(points: readonly { observedAt: string }[], at: number) {
+  let left = 0,
+    right = points.length - 1;
+  while (left < right) {
+    const mid = (left + right) >>> 1;
+    if (Date.parse(points[mid]!.observedAt) < at) left = mid + 1;
+    else right = mid;
+  }
+  return left > 0 &&
+    at - Date.parse(points[left - 1]!.observedAt) <= Date.parse(points[left]!.observedAt) - at
+    ? left - 1
+    : left;
+}
+
+const clampPercent = (value: number) => Math.max(0, Math.min(100, value));
 const date = (value: string) =>
   new Date(value).toLocaleString(undefined, {
     month: "short",
@@ -48,6 +72,7 @@ const time = (value: string) =>
   });
 const NO_ACTIVITY: readonly ChartActivity[] = [];
 
+// oxlint-disable t3code/no-untranslated-copy -- Existing English forecast annotations predate GT. Keep new messages in the locale catalogs.
 export function UsagePaceChart({
   samples,
   news,
@@ -96,77 +121,406 @@ export function UsagePaceChart({
   } | null>(null);
   const [drag, setDrag] = useState<readonly [number, number] | null>(null);
   const id = useId();
-  const cycles = (() => quotaPeriods(samples))();
+  const gt = useGT();
+  const schedule = useScheduledPublicReset();
+  const { visible } = useSyncExternalStore(
+    subscribeDocumentActivity,
+    getDocumentActivity,
+    getDocumentActivity,
+  );
+  const [width, setWidth] = useState(960);
+  const plot = useRef<SVGSVGElement>(null);
+  const frame = useRef<number | null>(null);
+  const hasSamples = samples.length > 0;
+  const cancelMove = () => {
+    if (frame.current !== null) cancelAnimationFrame(frame.current);
+    frame.current = null;
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The rendered SVG width bounds the number of visible vertices.
+  useEffect(() => {
+    const svg = plot.current;
+    if (!hasSamples || !svg) return;
+    const unsubscribe = observeResize(svg, ([entry]) => {
+      if (entry?.contentRect.width) setWidth(Math.ceil(entry.contentRect.width));
+    });
+    return () => {
+      unsubscribe();
+      if (frame.current !== null) cancelAnimationFrame(frame.current);
+    };
+  }, [hasSamples]);
+  // oxlint-disable t3code/no-manual-memo -- Pointer frames must reuse the forecast and static SVG even in uncompiled WebViews.
+  const cycles = useMemo(() => quotaPeriods(samples), [samples]);
   const selectedCycleIndex = cycles.findIndex((cycle) => cycle.id === selectedCycle);
   const cycleIndex = selectedCycleIndex < 0 ? cycles.length - 1 : selectedCycleIndex;
   const cycle = cycles[cycleIndex];
   const historical = cycleIndex < cycles.length - 1;
-  const cycleSamples = (() =>
-    cycle
-      ? samples.filter(
-          (sample) =>
-            sample.observedAt >= cycle.first.observedAt &&
-            (cycle.next === null || sample.observedAt < cycle.next.observedAt),
-        )
-      : [])();
-  const chartSamples = (() => quotaHistoryPoints(cycleSamples))();
+  const cycleSamples = useMemo(
+    () =>
+      cycle
+        ? samples.filter(
+            (sample) =>
+              sample.observedAt >= cycle.first.observedAt &&
+              (cycle.next === null || sample.observedAt < cycle.next.observedAt),
+          )
+        : [],
+    [cycle, samples],
+  );
+  const chartSamples = useMemo(() => quotaHistoryPoints(cycleSamples), [cycleSamples]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Update the chart forecast as the clock advances.
   useEffect(() => {
+    if (!visible) return;
+    const tick = () => setClock(Date.now());
+    tick();
     const timer = window.setInterval(() => setClock(Date.now()), 60_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [visible]);
   const announced = historical ? null : currentResetAnnouncement(news, samples.at(-1), now);
-  const forecast = (() =>
-    quotaForecast(
-      historical ? cycleSamples : samples,
-      historical && cycle ? Date.parse(cycle.last.observedAt) : now,
-      3,
-      announced?.targetAt,
-      windowMs,
-    ))();
-  const activityPoints = (() => quotaActivityPoints(cycleSamples, activity))();
-  const burnComparison = (() => compareUsageBurn(cycleSamples, activity))();
-  const crossings = (() => quotaPercentCrossings(activityPoints))();
-  if (!forecast) return null;
-  // Show the whole saved cycle, including earlier monitoring runs. Measurements
-  // and cost calibration still use the forecast's active monitoring run.
-  const chartStart = Date.parse(chartSamples[0]!.observedAt);
-  const chartEnd = Date.parse(forecast.planningResetAt);
-  const chartX = (at: number) =>
-    Math.max(0, Math.min(1, (at - chartStart) / Math.max(chartEnd - chartStart, 1)));
-  const remapX = (x: number) =>
-    chartX(
-      Date.parse(forecast.first.observedAt) +
-        x * (chartEnd - Date.parse(forecast.first.observedAt)),
+  const scheduled =
+    !historical && providerName === "Codex"
+      ? activeScheduledCodexReset(schedule, Date.parse(samples.at(-1)?.resetsAt ?? ""), now)
+      : null;
+  const target = scheduled?.reset.scheduledFor ?? announced?.targetAt;
+  const forecast = useMemo(
+    () =>
+      quotaForecast(
+        historical ? cycleSamples : samples,
+        historical && cycle ? Date.parse(cycle.last.observedAt) : now,
+        3,
+        target,
+        windowMs,
+      ),
+    [historical, cycleSamples, samples, cycle, now, target, windowMs],
+  );
+  const activityPoints = useMemo(
+    () => quotaActivityPoints(cycleSamples, activity),
+    [cycleSamples, activity],
+  );
+  const burnComparison = useMemo(
+    () => compareUsageBurn(cycleSamples, activity),
+    [cycleSamples, activity],
+  );
+  const crossings = useMemo(() => quotaPercentCrossings(activityPoints), [activityPoints]);
+  const measuredCostPace = useMemo(
+    () => (historical || !forecast ? null : apiCostPace(forecast, apiPace, now, priorApiPace)),
+    [historical, forecast, apiPace, now, priorApiPace],
+  );
+
+  const scheduledAt = scheduled?.ms;
+  const resetLabel = gt`Thibault`;
+  const geometry = useMemo(() => {
+    if (!forecast) return null;
+    // Show the whole saved cycle, including earlier monitoring runs. Measurements
+    // and cost calibration still use the forecast's active monitoring run.
+    const chartStart = Date.parse(chartSamples[0]!.observedAt);
+    const chartEnd = Date.parse(forecast.planningResetAt);
+    const chartX = (at: number) =>
+      Math.max(0, Math.min(1, (at - chartStart) / Math.max(chartEnd - chartStart, 1)));
+    const remapX = (x: number) =>
+      chartX(
+        Date.parse(forecast.first.observedAt) +
+          x * (chartEnd - Date.parse(forecast.first.observedAt)),
+      );
+    const f = {
+      ...forecast,
+      first: chartSamples[0]!,
+      points: activityPoints.map((point) => ({
+        ...point,
+        x: chartX(Date.parse(point.observedAt)),
+      })),
+      observationX: remapX(forecast.observationX),
+      projectionEndX: remapX(forecast.projectionEndX),
+    };
+    const curveBalance = f.points.at(-1)!.remainingPercent;
+
+    const costPace = measuredCostPace
+      ? { ...measuredCostPace, projectionEndX: remapX(measuredCostPace.projectionEndX) }
+      : null;
+    const observed = historical || view === "observed";
+    const ending = historical
+      ? cycle!.next!.observedAt
+      : observed
+        ? f.latest.observedAt
+        : f.planningResetAt;
+    const fullEnd = Math.max(chartStart + 1, Date.parse(ending));
+    const activeZoom = zoom?.cycle === cycle!.id && zoom.view === view ? zoom.range : null;
+    const viewStart = activeZoom
+      ? Math.max(chartStart, Math.min(activeZoom[0], fullEnd - 1))
+      : chartStart;
+    const viewEnd = activeZoom
+      ? Math.min(fullEnd, Math.max(activeZoom[1], viewStart + 1))
+      : fullEnd;
+    const viewX = (at: number) => (at - viewStart) / (viewEnd - viewStart);
+    const pointX = (p: { observedAt: string }) => viewX(Date.parse(p.observedAt));
+    const forecastX = (x: number) => viewX(chartStart + x * (chartEnd - chartStart));
+    const visiblePoints = f.points.filter((point, index) => {
+      const at = Date.parse(point.observedAt);
+      return (
+        (at >= viewStart && at <= viewEnd) ||
+        (at < viewStart &&
+          Date.parse(f.points[index + 1]?.observedAt ?? point.observedAt) >= viewStart) ||
+        (at > viewEnd && Date.parse(f.points[index - 1]?.observedAt ?? point.observedAt) <= viewEnd)
+      );
+    });
+    const yMin =
+      activeZoom && visiblePoints.length
+        ? Math.max(0, Math.floor(Math.min(...visiblePoints.map((p) => p.remainingPercent)) - 3))
+        : 0;
+    const yMax =
+      activeZoom && visiblePoints.length
+        ? Math.min(100, Math.ceil(Math.max(...visiblePoints.map((p) => p.remainingPercent)) + 3))
+        : 100;
+    const y = (percent: number) => 196 - ((percent - yMin) / Math.max(yMax - yMin, 1)) * 192;
+    const tickStep = activeZoom ? (yMax - yMin <= 16 ? 1 : yMax - yMin <= 35 ? 5 : 10) : 25;
+    const firstTick = Math.floor(yMax / tickStep) * tickStep;
+    const yTicks = Array.from(
+      { length: Math.floor((firstTick - yMin) / tickStep) + 1 },
+      (_, i) => firstTick - i * tickStep,
     );
-  const f = {
-    ...forecast,
-    first: chartSamples[0]!,
-    points: activityPoints.map((point) => ({ ...point, x: chartX(Date.parse(point.observedAt)) })),
-    observationX: remapX(forecast.observationX),
-    projectionEndX: remapX(forecast.projectionEndX),
-  };
-  const curveBalance = f.points.at(-1)!.remainingPercent;
-  const measuredCostPace = historical ? null : apiCostPace(forecast, apiPace, now, priorApiPace);
-  const costPace = measuredCostPace
-    ? { ...measuredCostPace, projectionEndX: remapX(measuredCostPace.projectionEndX) }
-    : null;
-  const observed = historical || view === "observed";
-  const ending = historical
-    ? cycle!.next!.observedAt
-    : observed
-      ? f.latest.observedAt
-      : f.planningResetAt;
-  const fullEnd = Math.max(chartStart + 1, Date.parse(ending));
-  const activeZoom = zoom?.cycle === cycle!.id && zoom.view === view ? zoom.range : null;
-  const viewStart = activeZoom
-    ? Math.max(chartStart, Math.min(activeZoom[0], fullEnd - 1))
-    : chartStart;
-  const viewEnd = activeZoom ? Math.min(fullEnd, Math.max(activeZoom[1], viewStart + 1)) : fullEnd;
-  const viewX = (at: number) => (at - viewStart) / (viewEnd - viewStart);
-  const pointX = (p: { observedAt: string }) => viewX(Date.parse(p.observedAt));
-  const forecastX = (x: number) => viewX(chartStart + x * (chartEnd - chartStart));
+    const drawn =
+      visiblePoints.length <= width
+        ? visiblePoints
+        : visiblePoints.filter((p, i, points) => {
+            if (i === 0 || i === points.length - 1 || p.breakBefore || points[i + 1]?.breakBefore)
+              return true;
+            return Math.floor(pointX(p) * width) !== Math.floor(pointX(points[i + 1]!) * width);
+          });
+    const path = drawn
+      .map(
+        (p) =>
+          `${p === drawn[0] || p.breakBefore ? "M" : "L"}${pointX(p) * 960},${y(p.remainingPercent)}`,
+      )
+      .join(" ");
+    const hourly = f.resetInMs < 86_400_000;
+    const plotEnd = fullEnd;
+    const tickCount = 4;
+    const ticks = Array.from({ length: tickCount + 1 }, (_, index) => ({
+      x: index / tickCount,
+      at: new Date(viewStart + ((viewEnd - viewStart) * index) / tickCount),
+    }));
+    const windowStart = Date.parse(f.latest.resetsAt) - windowMs;
+    const paceAt = (at: number) =>
+      historical
+        ? clampPercent(
+            f.first.remainingPercent * (1 - (at - chartStart) / Math.max(plotEnd - chartStart, 1)),
+          )
+        : clampPercent(100 - ((at - windowStart) / windowMs) * 100);
+    const paceStartY = y(paceAt(viewStart));
+    const paceEndY = y(paceAt(viewEnd));
+    const paceDelta = historical
+      ? paceAt(Date.parse(f.latest.observedAt)) - f.latest.remainingPercent
+      : f.paceDelta;
+    const behind = paceDelta > 0;
+    const areaPath = drawn
+      .flatMap((point, index) => {
+        const previous = drawn[index - 1];
+        if (!previous || point.breakBefore) return [];
+        return [
+          `M${pointX(previous) * 960},${y(previous.remainingPercent)} L${pointX(point) * 960},${y(point.remainingPercent)} L${pointX(point) * 960},${y(paceAt(Date.parse(point.observedAt)))} L${pointX(previous) * 960},${y(paceAt(Date.parse(previous.observedAt)))} Z`,
+        ];
+      })
+      .join(" ");
+    const staticPlot = (
+      <>
+        <desc>
+          Solid: fractional estimates between whole-percent changes when costs are available, green
+          ahead of pace and red behind it. Dotted horizontal guides mark whole percentages; markers
+          show estimated crossings. Gray dashed diagonal:
+          {historical
+            ? " even pace to the observed reset."
+            : " even pace across the limit window. Orange: blended projection."}
+          {showApiPace && costPace && !observed ? " Cyan: API cost projection." : ""}
+          {" Missing costs use straight lines across tracking gaps; reset changes remain separate."}
+        </desc>
+        {yTicks.map((percent) => (
+          <line
+            key={percent}
+            aria-label={`${percent}% guide`}
+            x1={0}
+            x2={960}
+            y1={y(percent)}
+            y2={y(percent)}
+            stroke="currentColor"
+            className="text-border/50"
+            strokeDasharray={activeZoom ? "2 5" : undefined}
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+        <defs>
+          <clipPath id={`${id}-ahead`}>
+            <path d={`M0,0 H960 V${paceEndY} L0,${paceStartY} Z`} />
+          </clipPath>
+          <clipPath id={`${id}-behind`}>
+            <path d={`M0,${paceStartY} L960,${paceEndY} V200 H0 Z`} />
+          </clipPath>
+        </defs>
+        {["ahead", "behind"].map((side) => (
+          <path
+            key={`fill-${side}`}
+            aria-label={side === "ahead" ? "Ahead of pace area" : "Behind pace area"}
+            d={areaPath}
+            clipPath={`url(#${id}-${side})`}
+            fill="currentColor"
+            className={side === "ahead" ? "text-success/15" : "text-error/15"}
+          />
+        ))}
+        {ticks.map((tick) => (
+          <line
+            key={tick.x}
+            x1={tick.x * 960}
+            x2={tick.x * 960}
+            y1={4}
+            y2={196}
+            stroke="currentColor"
+            className="text-border/50"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+        <line
+          aria-label={historical ? "Pace to observed reset" : "Even pace"}
+          x1={0}
+          y1={paceStartY}
+          x2={960}
+          y2={paceEndY}
+          stroke="currentColor"
+          className="text-muted-foreground/70"
+          strokeDasharray="3 5"
+          vectorEffect="non-scaling-stroke"
+        />
+        {historical ? (
+          <line
+            aria-label="Observed reset boundary"
+            x1={viewX(fullEnd) * 960}
+            x2={viewX(fullEnd) * 960}
+            y1={4}
+            y2={196}
+            stroke="currentColor"
+            className="text-muted-foreground/60"
+            strokeDasharray="2 4"
+            vectorEffect="non-scaling-stroke"
+          />
+        ) : null}
+        {!observed ? (
+          <>
+            {showApiPace && costPace ? (
+              <path
+                aria-label="API cost projection"
+                d={`M${forecastX(f.observationX) * 960},${y(curveBalance)} L${forecastX(costPace.projectionEndX) * 960},${y(costPace.projectionEndPercent)} L${forecastX(1) * 960},${y(costPace.projectionEndPercent)}`}
+                fill="none"
+                stroke="var(--color-info)"
+                strokeWidth={2}
+                strokeDasharray="3 3"
+                vectorEffect="non-scaling-stroke"
+              />
+            ) : null}
+            <line
+              x1={forecastX(f.observationX) * 960}
+              y1={y(curveBalance)}
+              x2={forecastX(f.projectionEndX) * 960}
+              y2={y(f.projectionEndPercent)}
+              stroke="var(--color-warning)"
+              strokeWidth={2}
+              strokeDasharray="7 4"
+              vectorEffect="non-scaling-stroke"
+            />
+          </>
+        ) : null}
+        {["ahead", "behind"].map((side) => (
+          <path
+            key={side}
+            aria-label={`Recorded usage ${side} of pace`}
+            d={path}
+            fill="none"
+            stroke="currentColor"
+            className={side === "ahead" ? "text-success-foreground" : "text-error-foreground"}
+            clipPath={`url(#${id}-${side})`}
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+
+        {!observed && scheduledAt && (
+          <line
+            aria-label={resetLabel}
+            x1={viewX(scheduledAt) * 960}
+            x2={viewX(scheduledAt) * 960}
+            y1={0}
+            y2={200}
+            stroke="currentColor"
+            className="text-info-foreground"
+            strokeWidth={3}
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
+      </>
+    );
+    return {
+      f,
+      chartStart,
+      chartEnd,
+      chartX,
+      curveBalance,
+      costPace,
+      observed,
+      fullEnd,
+      activeZoom,
+      viewStart,
+      viewEnd,
+      viewX,
+      pointX,
+      visiblePoints,
+      y,
+      yTicks,
+      hourly,
+      ticks,
+      paceDelta,
+      behind,
+      staticPlot,
+    };
+  }, [
+    forecast,
+    chartSamples,
+    activityPoints,
+    measuredCostPace,
+    historical,
+    view,
+    cycle,
+    zoom,
+    windowMs,
+    width,
+    id,
+    showApiPace,
+    scheduledAt,
+    resetLabel,
+  ]);
+  // oxlint-enable t3code/no-manual-memo
+  if (!geometry || !forecast) return null;
+  const {
+    f,
+    chartStart,
+    chartEnd,
+    chartX,
+    curveBalance,
+    costPace,
+    observed,
+    fullEnd,
+    activeZoom,
+    viewStart,
+    viewEnd,
+    viewX,
+    pointX,
+    visiblePoints,
+    y,
+    yTicks,
+    hourly,
+    ticks,
+    paceDelta,
+    behind,
+    staticPlot,
+  } = geometry;
   const setRange = (range: readonly [number, number] | null) => {
+    cancelMove();
     setZoom(range ? { cycle: cycle!.id, view, range } : null);
     setInspected(null);
     setPointerX(null);
@@ -182,43 +536,13 @@ export function UsagePaceChart({
     const start = Math.max(chartStart, Math.min(fullEnd - span, center - span / 2));
     setRange(span >= fullEnd - chartStart ? null : [start, start + span]);
   };
-  const visiblePoints = f.points.filter((point, index) => {
-    const at = Date.parse(point.observedAt);
-    return (
-      (at >= viewStart && at <= viewEnd) ||
-      (at < viewStart &&
-        Date.parse(f.points[index + 1]?.observedAt ?? point.observedAt) >= viewStart) ||
-      (at > viewEnd && Date.parse(f.points[index - 1]?.observedAt ?? point.observedAt) <= viewEnd)
-    );
-  });
-  const yMin =
-    activeZoom && visiblePoints.length
-      ? Math.max(0, Math.floor(Math.min(...visiblePoints.map((p) => p.remainingPercent)) - 3))
-      : 0;
-  const yMax =
-    activeZoom && visiblePoints.length
-      ? Math.min(100, Math.ceil(Math.max(...visiblePoints.map((p) => p.remainingPercent)) + 3))
-      : 100;
-  const y = (percent: number) => 196 - ((percent - yMin) / Math.max(yMax - yMin, 1)) * 192;
-  const tickStep = activeZoom ? (yMax - yMin <= 16 ? 1 : yMax - yMin <= 35 ? 5 : 10) : 25;
-  const firstTick = Math.floor(yMax / tickStep) * tickStep;
-  const yTicks = Array.from(
-    { length: Math.floor((firstTick - yMin) / tickStep) + 1 },
-    (_, i) => firstTick - i * tickStep,
-  );
-  const path = f.points
-    .map((p) => `${p.breakBefore ? "M" : "L"}${pointX(p) * 960},${y(p.remainingPercent)}`)
-    .join(" ");
+
   const inspectedPoint =
     inspected === null
       ? (visiblePoints.at(-1) ?? f.points.at(-1)!)
       : f.points[Math.min(inspected, f.points.length - 1)]!;
-  const inspectedReading = chartSamples.reduce((best, reading) =>
-    Math.abs(Date.parse(reading.observedAt) - Date.parse(inspectedPoint.observedAt)) <
-    Math.abs(Date.parse(best.observedAt) - Date.parse(inspectedPoint.observedAt))
-      ? reading
-      : best,
-  );
+  const inspectedIndex = nearestObservation(chartSamples, Date.parse(inspectedPoint.observedAt));
+  const inspectedReading = chartSamples[inspectedIndex]!;
   const futureFraction =
     pointerX !== null && !observed && pointerX > f.observationX ? pointerX : null;
   const futureAt =
@@ -228,7 +552,7 @@ export function UsagePaceChart({
           Date.parse(f.first.observedAt) +
             futureFraction * (Date.parse(f.planningResetAt) - Date.parse(f.first.observedAt)),
         ).toISOString();
-  const clampPercent = (value: number) => Math.max(0, Math.min(100, value));
+
   const targetAtFuture =
     futureFraction === null
       ? null
@@ -255,35 +579,7 @@ export function UsagePaceChart({
               ((futureFraction - f.observationX) /
                 Math.max(costPace.projectionEndX - f.observationX, 1e-9)),
         );
-  const hourly = f.resetInMs < 86_400_000;
-  const plotEnd = fullEnd;
-  const tickCount = 4;
-  const ticks = Array.from({ length: tickCount + 1 }, (_, index) => ({
-    x: index / tickCount,
-    at: new Date(viewStart + ((viewEnd - viewStart) * index) / tickCount),
-  }));
-  const windowStart = Date.parse(f.latest.resetsAt) - windowMs;
-  const paceAt = (at: number) =>
-    historical
-      ? clampPercent(
-          f.first.remainingPercent * (1 - (at - chartStart) / Math.max(plotEnd - chartStart, 1)),
-        )
-      : clampPercent(100 - ((at - windowStart) / windowMs) * 100);
-  const paceStartY = y(paceAt(viewStart));
-  const paceEndY = y(paceAt(viewEnd));
-  const paceDelta = historical
-    ? paceAt(Date.parse(f.latest.observedAt)) - f.latest.remainingPercent
-    : f.paceDelta;
-  const behind = paceDelta > 0;
-  const areaPath = f.points
-    .flatMap((point, index) => {
-      const previous = f.points[index - 1];
-      if (!previous || point.breakBefore) return [];
-      return [
-        `M${pointX(previous) * 960},${y(previous.remainingPercent)} L${pointX(point) * 960},${y(point.remainingPercent)} L${pointX(point) * 960},${y(paceAt(Date.parse(point.observedAt)))} L${pointX(previous) * 960},${y(paceAt(Date.parse(previous.observedAt)))} Z`,
-      ];
-    })
-    .join(" ");
+
   const selectCycle = (index: number) => {
     const cycleId = index === cycles.length - 1 ? null : cycles[index]!.id;
     setRange(null);
@@ -292,15 +588,16 @@ export function UsagePaceChart({
     setInspected(null);
     setPointerX(null);
   };
-  const nearestPointIndex = (at: number) =>
-    f.points.reduce(
-      (best, point, index) =>
-        Math.abs(Date.parse(point.observedAt) - at) <
-        Math.abs(Date.parse(f.points[best]!.observedAt) - at)
-          ? index
-          : best,
-      0,
-    );
+  const nearestPointIndex = (at: number) => nearestObservation(f.points, at);
+  const inspect = (fraction: number) => {
+    const at = viewStart + fraction * (viewEnd - viewStart);
+    setPointerX(chartX(at));
+    setInspected(nearestPointIndex(at));
+  };
+  const fractionOf = (svg: SVGSVGElement, x: number) => {
+    const rect = svg.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (x - rect.left) / Math.max(1, rect.width)));
+  };
   const copy = (text: string, what: string) =>
     writeTextToClipboard(text, namedClipboardTarget(what)).then(
       () => toastManager.add({ type: "success", title: `Copied ${what}` }),
@@ -474,7 +771,7 @@ export function UsagePaceChart({
           <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 text-3xs lg:grid-cols-1 lg:text-xs">
             <div className="flex items-start justify-between gap-2">
               <dt className="text-muted-foreground">
-                {historical ? "Reset observed" : "Reset in"}
+                {historical ? "Reset observed" : scheduled ? resetLabel : "Reset in"}
               </dt>
               <dd className="text-right tabular-nums">
                 {historical ? date(cycle!.next!.observedAt) : quotaDuration(f.resetInMs)}
@@ -674,7 +971,7 @@ export function UsagePaceChart({
           <div className="mt-2 flex gap-2">
             <div
               aria-hidden
-              className="relative h-28 sm:h-[clamp(7rem,18dvh,9rem)] w-9 shrink-0 text-3xs text-muted-foreground tabular-nums"
+              className="relative h-36 sm:h-[clamp(9rem,24dvh,14rem)] w-9 shrink-0 text-3xs text-muted-foreground tabular-nums"
             >
               {yTicks.map((p) => (
                 <span
@@ -686,8 +983,9 @@ export function UsagePaceChart({
                 </span>
               ))}
             </div>
-            <div className="relative h-28 sm:h-[clamp(7rem,18dvh,9rem)] min-w-0 flex-1 overflow-hidden">
+            <div className="relative h-36 sm:h-[clamp(9rem,24dvh,14rem)] min-w-0 flex-1 overflow-hidden">
               <svg
+                ref={plot}
                 viewBox="0 0 960 200"
                 preserveAspectRatio="none"
                 className="h-full w-full touch-pan-y select-none -outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
@@ -695,55 +993,38 @@ export function UsagePaceChart({
                 tabIndex={0}
                 onPointerDown={(event) => {
                   if (event.button !== 0) return;
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  const fraction = Math.max(
-                    0,
-                    Math.min(1, (event.clientX - rect.left) / rect.width),
-                  );
+                  cancelMove();
+                  const fraction = fractionOf(event.currentTarget, event.clientX);
                   event.currentTarget.setPointerCapture(event.pointerId);
-                  const at = viewStart + fraction * (viewEnd - viewStart);
-                  setPointerX(chartX(at));
-                  setInspected(
-                    f.points.reduce(
-                      (best, point, index) =>
-                        Math.abs(Date.parse(point.observedAt) - at) <
-                        Math.abs(Date.parse(f.points[best]!.observedAt) - at)
-                          ? index
-                          : best,
-                      0,
-                    ),
-                  );
-                  setDrag([fraction, fraction]);
+                  inspect(fraction);
+                  if (event.pointerType !== "touch") setDrag([fraction, fraction]);
                 }}
                 onPointerMove={(event) => {
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  const fraction = Math.max(
-                    0,
-                    Math.min(1, (event.clientX - rect.left) / rect.width),
-                  );
-                  const at = viewStart + fraction * (viewEnd - viewStart);
-                  setPointerX(chartX(at));
-                  if (drag) setDrag([drag[0], fraction]);
-                  setInspected(
-                    f.points.reduce(
-                      (best, point, index) =>
-                        Math.abs(Date.parse(point.observedAt) - at) <
-                        Math.abs(Date.parse(f.points[best]!.observedAt) - at)
-                          ? index
-                          : best,
-                      0,
-                    ),
-                  );
+                  const svg = event.currentTarget,
+                    x = event.clientX;
+                  cancelMove();
+                  frame.current = requestAnimationFrame(() => {
+                    frame.current = null;
+                    const fraction = fractionOf(svg, x);
+                    inspect(fraction);
+                    setDrag((current) => (current ? [current[0], fraction] : null));
+                  });
                 }}
-                onPointerUp={() => {
-                  if (drag && Math.abs(drag[1] - drag[0]) > 0.015) {
-                    const start = viewStart + Math.min(...drag) * (viewEnd - viewStart);
-                    const end = viewStart + Math.max(...drag) * (viewEnd - viewStart);
-                    zoomTo(end - start, (start + end) / 2);
-                  }
+                onPointerUp={(event) => {
+                  cancelMove();
+                  const end = fractionOf(event.currentTarget, event.clientX);
+                  if (drag && Math.abs(end - drag[0]) > 0.015) {
+                    zoomTo(
+                      Math.abs(end - drag[0]) * (viewEnd - viewStart),
+                      viewStart + ((end + drag[0]) / 2) * (viewEnd - viewStart),
+                    );
+                  } else inspect(end);
                   setDrag(null);
                 }}
-                onPointerCancel={() => setDrag(null)}
+                onPointerCancel={() => {
+                  cancelMove();
+                  setDrag(null);
+                }}
                 onDoubleClick={() => setRange(null)}
                 onContextMenu={(event) => void openChartMenu(event)}
                 onKeyDown={(event) => {
@@ -780,128 +1061,7 @@ export function UsagePaceChart({
                     : `${providerName} ${title.toLowerCase()} remaining and pace to next reset`
                 }
               >
-                <desc>
-                  Solid: fractional estimates between whole-percent changes when costs are
-                  available, green ahead of pace and red behind it. Dotted horizontal guides mark
-                  whole percentages; markers show estimated crossings. Gray dashed diagonal:
-                  {historical
-                    ? " even pace to the observed reset."
-                    : " even pace across the limit window. Orange: blended projection."}
-                  {showApiPace && costPace && !observed ? " Cyan: API cost projection." : ""}
-                  {
-                    " Missing costs use straight lines across tracking gaps; reset changes remain separate."
-                  }
-                </desc>
-                {yTicks.map((percent) => (
-                  <line
-                    key={percent}
-                    aria-label={`${percent}% guide`}
-                    x1={0}
-                    x2={960}
-                    y1={y(percent)}
-                    y2={y(percent)}
-                    stroke="currentColor"
-                    className="text-border/50"
-                    strokeDasharray={activeZoom ? "2 5" : undefined}
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ))}
-                <defs>
-                  <clipPath id={`${id}-ahead`}>
-                    <path d={`M0,0 H960 V${paceEndY} L0,${paceStartY} Z`} />
-                  </clipPath>
-                  <clipPath id={`${id}-behind`}>
-                    <path d={`M0,${paceStartY} L960,${paceEndY} V200 H0 Z`} />
-                  </clipPath>
-                </defs>
-                {["ahead", "behind"].map((side) => (
-                  <path
-                    key={`fill-${side}`}
-                    aria-label={side === "ahead" ? "Ahead of pace area" : "Behind pace area"}
-                    d={areaPath}
-                    clipPath={`url(#${id}-${side})`}
-                    fill="currentColor"
-                    className={side === "ahead" ? "text-success/15" : "text-error/15"}
-                  />
-                ))}
-                {ticks.map((tick) => (
-                  <line
-                    key={tick.x}
-                    x1={tick.x * 960}
-                    x2={tick.x * 960}
-                    y1={4}
-                    y2={196}
-                    stroke="currentColor"
-                    className="text-border/50"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ))}
-                <line
-                  aria-label={historical ? "Pace to observed reset" : "Even pace"}
-                  x1={0}
-                  y1={paceStartY}
-                  x2={960}
-                  y2={paceEndY}
-                  stroke="currentColor"
-                  className="text-muted-foreground/70"
-                  strokeDasharray="3 5"
-                  vectorEffect="non-scaling-stroke"
-                />
-                {historical ? (
-                  <line
-                    aria-label="Observed reset boundary"
-                    x1={viewX(fullEnd) * 960}
-                    x2={viewX(fullEnd) * 960}
-                    y1={4}
-                    y2={196}
-                    stroke="currentColor"
-                    className="text-muted-foreground/60"
-                    strokeDasharray="2 4"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-                {!observed ? (
-                  <>
-                    {showApiPace && costPace ? (
-                      <path
-                        aria-label="API cost projection"
-                        d={`M${forecastX(f.observationX) * 960},${y(curveBalance)} L${forecastX(costPace.projectionEndX) * 960},${y(costPace.projectionEndPercent)} L${forecastX(1) * 960},${y(costPace.projectionEndPercent)}`}
-                        fill="none"
-                        stroke="var(--color-usage-observed)"
-                        strokeWidth={2}
-                        strokeDasharray="3 3"
-                        vectorEffect="non-scaling-stroke"
-                      />
-                    ) : null}
-                    <line
-                      x1={forecastX(f.observationX) * 960}
-                      y1={y(curveBalance)}
-                      x2={forecastX(f.projectionEndX) * 960}
-                      y2={y(f.projectionEndPercent)}
-                      stroke="var(--color-usage-forecast)"
-                      strokeWidth={2}
-                      strokeDasharray="7 4"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  </>
-                ) : null}
-                {["ahead", "behind"].map((side) => (
-                  <path
-                    key={side}
-                    aria-label={`Recorded usage ${side} of pace`}
-                    d={path}
-                    fill="none"
-                    stroke="currentColor"
-                    className={
-                      side === "ahead" ? "text-success-foreground" : "text-error-foreground"
-                    }
-                    clipPath={`url(#${id}-${side})`}
-                    strokeWidth={2}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ))}
+                {staticPlot}
                 <line
                   x1={pointX(inspectedPoint) * 960}
                   x2={pointX(inspectedPoint) * 960}
@@ -967,7 +1127,7 @@ export function UsagePaceChart({
                   transform:
                     index === 0
                       ? "none"
-                      : index === tickCount
+                      : index === ticks.length - 1
                         ? "translateX(-100%)"
                         : "translateX(-50%)",
                 }}
@@ -998,6 +1158,14 @@ export function UsagePaceChart({
           />
         </div>
       </div>
+      {!observed && (
+        <UsageRunwayPlanner
+          pace={costPace}
+          scheduledResetAt={f.planningResetAt}
+          manualResets={manualResets}
+          now={now}
+        />
+      )}
       {!activeZoom && burnComparison.checks ? (
         <section
           className="mt-3 border-t border-border/60 pt-3 text-xs"
@@ -1054,12 +1222,11 @@ export function UsagePaceChart({
                 className="min-w-32 flex-1 accent-current"
                 min={0}
                 max={Math.max(0, chartSamples.length - 1)}
-                value={chartSamples.indexOf(inspectedReading)}
+                value={inspectedIndex}
                 onChange={(event) =>
                   setInspected(
-                    f.points.findIndex(
-                      (point) =>
-                        point.observedAt === chartSamples[Number(event.target.value)]!.observedAt,
+                    nearestPointIndex(
+                      Date.parse(chartSamples[Number(event.target.value)]!.observedAt),
                     ),
                   )
                 }
@@ -1077,11 +1244,11 @@ export function UsagePaceChart({
                     <input
                       type="checkbox"
                       aria-label="Show API cost pace"
-                      className="size-4 accent-usage-observed"
+                      className="size-4 accent-info"
                       checked={showApiPace}
                       onChange={(event) => setShowApiPace(event.target.checked)}
                     />
-                    <span style={{ color: "#52b8bf" }}>┄ API cost pace</span>
+                    <span className="text-info-foreground">{gt`┄ API cost pace`}</span>
                   </label>
                   {showApiPace ? (
                     <p role="status" className="text-xs leading-relaxed text-muted-foreground">
@@ -1230,21 +1397,9 @@ export function UsagePaceChart({
             </p>
           )}
         </details>
-        {!observed ? (
-          <details className="mt-2 min-w-0 border-t border-border/60 open:basis-full">
-            <summary className="min-h-8 cursor-pointer content-center text-xs text-muted-foreground hover:text-foreground">
-              Runway plan
-            </summary>
-            <UsageRunwayPlanner
-              pace={costPace}
-              scheduledResetAt={f.latest.resetsAt}
-              manualResets={manualResets}
-              now={now}
-            />
-          </details>
-        ) : null}
         {resetCheck}
       </div>
     </section>
   );
 }
+// oxlint-enable t3code/no-untranslated-copy

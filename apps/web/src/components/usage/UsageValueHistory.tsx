@@ -55,10 +55,19 @@ export function UsageValueHistory({
     sinceTime: window.sinceTime,
     untilTime: window.untilTime,
   }));
-  const costs = useUsage(ready ? (quotaCostWindow(intervals) ?? historyInput) : historyInput);
+  const ids = new Set(selectedHistory.map((e) => e.environmentId));
+  const costs = useUsage(
+    ready ? (quotaCostWindow(intervals) ?? historyInput) : historyInput,
+    ids,
+    undefined,
+    ready && intervals.length > 0,
+  );
   const months = usageMonthIntervals(subscription.startDate, now);
   const monthly = useUsage(
     ready ? (quotaCostWindow(months.slice(-64)) ?? historyInput) : historyInput,
+    ids,
+    undefined,
+    ready && months.length > 0,
   );
   const scannedCosts = costs.environments
     .filter(selected)
@@ -123,6 +132,7 @@ export function UsageValueHistory({
         }
       : null;
   };
+  // oxlint-disable t3code/no-untranslated-copy -- Existing English billing summaries predate GT. Keep new messages in the locale catalogs.
   return (
     <div className="space-y-3">
       <details>
@@ -207,3 +217,4 @@ export function UsageValueHistory({
     </div>
   );
 }
+// oxlint-enable t3code/no-untranslated-copy

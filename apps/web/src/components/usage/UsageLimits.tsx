@@ -1,3 +1,4 @@
+import { PROVIDER_PRESENTATION } from "./usageProviders";
 import { resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
 import {
   AuthProvidersManageScope,
@@ -111,7 +112,7 @@ function ResetCreditDialog({
   );
 }
 
-function ResetCredits({
+export function ResetCredits({
   environmentId,
   input,
   credits,
@@ -197,7 +198,7 @@ export function SubscriptionQuotaList({
   hiddenProviders = NO_HIDDEN_PROVIDERS,
   showUpcomingRefill = false,
 }: {
-  readonly quota: UsageReportQuota;
+  readonly quota: Pick<UsageReportQuota, "quotaWindows" | "quotaSubscriptions" | "readAt">;
   readonly showUpcomingRefill?: boolean;
   readonly driver?: string;
   readonly environmentId: EnvironmentId;
@@ -208,6 +209,13 @@ export function SubscriptionQuotaList({
   const m = useMessages();
   const readTime = Date.parse(quota.readAt);
   const subscriptions = quota.quotaSubscriptions ?? [];
+  const hiddenDriver = (kind: string) =>
+    [...hiddenProviders].some(
+      (provider) =>
+        provider !== "chatgpt" &&
+        provider !== "aistudio" &&
+        PROVIDER_PRESENTATION[provider].driverKind === kind,
+    );
   const windows = (quota.quotaWindows ?? []).filter((row) => {
     const subscription = subscriptions.find(({ id }) => id === row.subscriptionId);
     return (
@@ -215,16 +223,15 @@ export function SubscriptionQuotaList({
         driver === row.provider ||
         driver === subscription?.driver ||
         (driver === "antigravity" && row.provider === "gemini")) &&
-      ![...hiddenProviders].some(
-        (hidden) =>
-          hidden === row.provider || (hidden === "antigravity" && row.provider === "gemini"),
+      !hiddenDriver(
+        subscription?.driver ?? (row.provider === "claude" ? "claudeAgent" : row.provider),
       )
     );
   });
   const shownSubscriptions = subscriptions.filter(
     (subscription) =>
       (driver === undefined || subscription.driver === driver) &&
-      ![...hiddenProviders].some((hidden) => hidden === subscription.driver),
+      !hiddenDriver(subscription.driver),
   );
   return (
     <div className="space-y-2 text-xs">
@@ -330,10 +337,14 @@ export function SubscriptionQuotaList({
 const NO_HIDDEN_PROVIDERS: ReadonlySet<UsageProviderKind> = new Set();
 
 export function UsageLimitsSection({
+  environments,
+  onRedeemed,
   selectedEnvironmentIds,
   hiddenProviders = NO_HIDDEN_PROVIDERS,
   now,
 }: {
+  readonly environments?: readonly import("../../state/usage").EnvironmentUsageStatus[];
+  readonly onRedeemed?: () => void;
   readonly selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null;
   readonly hiddenProviders?: ReadonlySet<UsageProviderKind>;
   readonly now: number;
@@ -344,15 +355,30 @@ export function UsageLimitsSection({
   );
   return selected.map(([id, presentation]) => {
     const account = presentation.serverConfig?.usageAccount ?? "jared";
+    if (presentation.connection.phase !== "connected") return null;
+    const environment = environments?.find((e) => e.environmentId === id);
     if (
-      presentation.connection.phase !== "connected" ||
-      (account !== "jared" && (selectedEnvironmentIds === null || selected.length !== 1))
-    ) {
+      environment &&
+      (!environment.canReadDiagnostics || (environment.isPending && !environment.summary))
+    )
       return null;
+    if (environment?.summary?.quotaSubscriptions && onRedeemed) {
+      return (
+        <section key={id} className="space-y-2">
+          {selected.length > 1 && <h3 className="text-sm font-medium">{environment.label}</h3>}
+          <SubscriptionQuotaList
+            quota={environment.summary}
+            environmentId={id}
+            hiddenProviders={hiddenProviders}
+            onRedeemed={onRedeemed}
+            showUpcomingRefill
+          />
+        </section>
+      );
     }
     return (
       <EnvironmentLimits
-        key={id}
+        key={JSON.stringify([id, account, environment?.sourceRevision])}
         environmentId={id}
         account={account}
         label={selected.length > 1 ? presentation.entry.target.label : null}

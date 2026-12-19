@@ -1,5 +1,6 @@
 import {
   UsageProviderKind,
+  canonicalJsonDigest,
   type EnvironmentId,
   type ServerProvider,
   type UsageModelFilter,
@@ -20,12 +21,28 @@ import type { createServerEnvironmentAtoms } from "./server.ts";
 
 const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
 
+/** Only the digest of the redacted snapshot enters atom labels and persistence keys. */
+export function usageSourceRevision(config: EnvironmentPresentation["serverConfig"] | undefined) {
+  const settings = config?.settings;
+  if (!settings) return undefined;
+  return canonicalJsonDigest([
+    config?.usageAccount,
+    settings.usageHistoryRetentionDays,
+    settings.providerInstances,
+  ]);
+}
+
 /** The Usage tab asks each environment with that environment's configured model filter. */
 export function usageSummaryInput(
   input: UsageSummaryInput,
   modelFilter: UsageModelFilter | undefined,
-): UsageSummaryInput {
-  return modelFilter === undefined ? input : { ...input, modelFilter };
+  revision?: string,
+): UsageSummaryInput & { readonly usageSourceRevision?: string } {
+  return {
+    ...input,
+    ...(modelFilter === undefined ? {} : { modelFilter }),
+    ...(revision === undefined ? {} : { usageSourceRevision: revision }),
+  };
 }
 
 export function needsCursorKeychainAccess(
@@ -163,7 +180,11 @@ export async function refreshUsage({
   presentations: {
     readonly presentationAtom: (
       environmentId: EnvironmentId,
-    ) => Atom.Atom<Pick<EnvironmentPresentation, "connection"> | null>;
+    ) => Atom.Atom<
+      | (Pick<EnvironmentPresentation, "connection"> &
+          Partial<Pick<EnvironmentPresentation, "serverConfig">>)
+      | null
+    >;
   };
   environmentIds: readonly EnvironmentId[];
   input: UsageSummaryInput;
@@ -172,7 +193,13 @@ export async function refreshUsage({
     environmentIds.map((environmentId) => {
       const target = {
         environmentId,
-        input: usageSummaryInput(input, registry.get(server.usageModelFilterAtom(environmentId))),
+        input: usageSummaryInput(
+          input,
+          registry.get(server.usageModelFilterAtom(environmentId)),
+          usageSourceRevision(
+            registry.get(presentations.presentationAtom(environmentId))?.serverConfig,
+          ),
+        ),
       };
       return server.holdUsageSummary(registry, target, async (ready) => {
         const query = server.usageSummary(target);

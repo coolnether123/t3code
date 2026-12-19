@@ -320,7 +320,7 @@ export const UsageSummaryInput = Schema.Struct({
   quotaHistoryOnly: Schema.optional(Schema.Boolean),
   quotaIntervals: Schema.optional(Schema.Array(UsageQuotaInterval).check(Schema.isMaxLength(64))),
   /** Whose subscription the quota intervals measure. Defaults to Codex. */
-  quotaProvider: Schema.optional(Schema.Literals(["codex", "claude"])),
+  quotaProvider: Schema.optional(Schema.Literals(["codex", "claude", "antigravity"])),
   awaitRefresh: Schema.optional(Schema.Boolean),
   /** Accept an immediate answer from the last scan; its sources are marked refreshing. */
   provisional: Schema.optional(Schema.Boolean),
@@ -546,6 +546,8 @@ export const UsageQuotaSubscription = Schema.Struct({
 });
 export type UsageQuotaSubscription = typeof UsageQuotaSubscription.Type;
 export const UsageSummary = Schema.Struct({
+  rebuilding: Schema.optional(Schema.Literal(true)),
+  quotaSubscriptions: Schema.optional(Schema.Array(UsageQuotaSubscription)),
   quotaWindows: Schema.optional(Schema.Array(UsageSubscriptionWindow)),
   contractVersion: Schema.Number,
   readAt: Schema.String,

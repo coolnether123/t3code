@@ -11,13 +11,42 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { EnvironmentPresentation } from "../connection/presentation.ts";
-import { refreshUsage, refreshUsageLimits } from "./usage.ts";
+import {
+  refreshUsage,
+  refreshUsageLimits,
+  usageSourceRevision,
+  usageSummaryInput,
+} from "./usage.ts";
 
 const input = {
   sinceDay: UsageDay.make("2026-09-05"),
   untilDay: UsageDay.make("2026-09-05"),
   timeZone: "UTC",
 };
+it("partitions usage queries by provider home while keeping source paths out of keys", () => {
+  const revision = (homePath: string, env: string) =>
+    usageSourceRevision({
+      settings: {
+        providerInstances: {
+          codex: {
+            driver: "codex",
+            enabled: true,
+            usageAccess: "allowed",
+            config: { homePath },
+            environment: [{ name: "CODEX_HOME", value: env }],
+          },
+        },
+      },
+    } as unknown as EnvironmentPresentation["serverConfig"]);
+  const first = revision("home-a", "env-a");
+  expect(first).not.toBe(revision("home-b", "env-a"));
+  expect(first).not.toBe(revision("home-a", "env-b"));
+  const query = usageSummaryInput(input, undefined, first);
+  expect(JSON.stringify(query)).not.toContain("home-a");
+  expect(JSON.stringify(query)).not.toContain("env-a");
+  expect(query).not.toEqual(usageSummaryInput(input, undefined, revision("home-b", "env-b")));
+});
+
 const pricing = { status: "fresh" as const, source: "test", fetchedAt: null, knownModels: 1 };
 const summary: UsageSummary = {
   ...input,

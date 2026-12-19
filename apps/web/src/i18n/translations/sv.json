@@ -22082,6 +22082,7 @@
       }
     }
   ],
+  "1ae689d15cdb0e75": "┄ Kostnadstakt för API",
   "982fab1ffc4881b4": [["label"], " (", ["shortcut"], ")"],
   "8b0f4fd2fc72dc41": [["start"], " till ", ["end"]],
   "40093c0b46900f0d": "Sökväg i användning",
@@ -22089,6 +22090,7 @@
   "8751a5e7387b6e20": "Användningsmått",
   "5261e23d30fab800": "Uppdatera gränser",
   "956bbf714c7aa12a": "Uppdatera användning",
+  "816501922080ab49": "Promptar och ord",
   "d2da9b34a4ad54f6": "Anslut en miljö för att se gränser.",
   "7c77c69eb7aa0d05": "Anslut en miljö för att se användning.",
   "748868c96e771b99": "Välj en miljö för att se gränser.",
@@ -22136,6 +22138,7 @@
   "05df841368f3c7ec": "Vissa miljöer kunde inte rapportera användning",
   "d66fb5526257009b": "Genomsöker…",
   "9e0cde6ba449c59f": "Klar",
+  "c7f5b5951c634a57": ["Uppdaterad ", ["age"]],
   "cd31d4062208981f": "Alla leverantörer",
   "8a34e6f68c332c58": "Inga leverantörer",
   "ad11c55af6f82c01": [
@@ -22148,6 +22151,7 @@
       }
     ]
   ],
+  "8c12639b2d655c8e": "Visa inaktiva",
   "19ace67a44293eba": "Användning",
   "735721dc1728e03f": [
     "API-uppskattningen utesluter ",
@@ -22228,6 +22232,7 @@
   "d1d1a52cef61e4ec": "Standard",
   "713e62905a105d79": "Snabb",
   "b451c62a2d45932a": "Ultrasnabb",
+  "928944821b43199b": [["name"], " · Thibault · ", ["time"]],
   "f8bfe6b9e3a7d662": [
     ["target"],
     " mappar den här modellen. Ta bort den från ”Tillämpa på” eller rensa dess mappning först."
@@ -23753,6 +23758,7 @@
   "57176d695011997e": "Used since yesterday",
   "aeec7179a43abe8f": "Reading usage…",
   "afc393901f94bbe6": "No priced usage available.",
+  "763c1fca577ca52a": "Thibault",
   "dc2dba10a4ff852d": [["percent"], "% left"],
   "58745aad3bed1f1f": "of the week",
   "6a3cdae7292cad2d": ["Resets ", ["time"], " · in ", ["countdown"]],
@@ -23773,7 +23779,6 @@
   "31beb34e8b4594e8": "Banked resets",
   "52f8de09e70f1a69": ["first expires ", ["time"]],
   "8c1e9eab4726fd83": "Plans",
-  "7f6a051a4322762c": ["Read ", ["time"], " · refreshes every 5 min"],
   "a93d0fa5e8c950b4": [["plan"], " runs out about ", ["time"], ", ", ["gap"], " before its reset."],
   "625838703d9dada8": [
     ["to"],
@@ -23798,24 +23803,9 @@
   "4bd91f38f087c511": "Copied limit",
   "21d8ebf99a3ebfc5": "Could not copy the limit",
   "2471decd34c62ee0": "Subscription limits",
-  "408579d106c2d486": [["points"], " pts ", ["verdict"]],
+  "6b48e0ca3c98fe60": ["Thibault · ", ["time"]],
+  "50b2c3120185b284": "Ej registrerat",
   "e5e8ba5c8b18773d": ["Resets in ", ["duration"]],
-  "32a81494f62fb6a0": ["Stale since ", ["time"]],
-  "aca0cd873569d70d": "Waiting for the first reading.",
-  "3ff81a3f874ebb4b": "left",
-  "6f81012855daff47": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " pts",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "1bb41442855f458d": "Not recorded",
   "c0fffec00384a585": "Behind pace",
   "5d2cd9137b7cbfa9": [["points"], " points"],
   "2e9c99dc792c373c": [["rate"], "% left per hour"],
@@ -23838,12 +23828,10 @@
   "1d020c7ea679f4b1": "Tokens by account",
   "a38b969e28f58ca9": "Cost by account",
   "bde251dfc6333d7f": "Unlabeled",
-  "8c546aba5b424328": "Limits & resets",
   "70d91358ed51a1d8": "Codex Fast Mode",
   "c64bb46aeb118fd2": "ChatGPT archive",
   "f550d5c3d58b7e9a": "AI Studio archive",
-  "243e019a108d13de": "Reset history",
-  "d6d620a7fe7dcd92": "Cycles",
+  "da8fcf5476ae51fe": "Cykler och historik",
   "02a71092f364ea98": "Planner",
   "6a6e4c93fafaa7a0": "Public resets",
   "79500dce1bdd081b": "Saved readings are taking longer than expected. Check this computer's connection or reload the page.",
@@ -23873,7 +23861,6 @@
   "51b7a4502718bb66": "Unlimited",
   "262bf0546305562b": "No credit reading yet",
   "cc04d484fe11aa56": [["change"], " credits since ", ["date"], ". "],
-  "e64c57147abde281": "Change available after two balance readings. ",
   "e435f135816dd37a": [["window"], " limit"],
   "54a8a70d7dd7fda1": "Learning",
   "31416dae1e6f48bd": "Limit details",
@@ -23896,18 +23883,8 @@
     " once in a terminal; readings appear within a few minutes."
   ],
   "9f131c94567c4032": "Codex readings come from the Codex Limits tracker running on this computer.",
-  "25adc12314cdb81f": "Limits",
-  "57a7de0c46b5aeee": "Both",
   "2d4e263a245c06ab": "No saved limit readings yet. They appear once a connected computer records them.",
   "8830a32adf1d52f9": "Codex credits",
-  "9ebcf102fe0561d9": [
-    "Last reading ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "."
-  ],
   "9b27a5b32bc32fec": "API value",
   "fcb44924dde5e5fb": "API-equivalent value of the recorded transcript usage this cycle. An estimate, not a bill.",
   "767beab42c17b6eb": "Left at API prices",
@@ -23919,6 +23896,10 @@
       "v": "v"
     }
   ],
+  "380929feadd30477": "Tid utan åtkomst före återställning",
+  "214f6485ba9876bb": "Simulerad användningstakt",
+  "22272b4e91f5f494": [["amount"], "/timme"],
+  "7f0e9502d3d4c2f1": "Beräknat avbrott vid denna takt",
   "a84b32dd9d01820e": "120 days",
   "6ec4b1012d829a5a": "1 year",
   "f1fffd52911b91a2": ["Day ", ["day"]],

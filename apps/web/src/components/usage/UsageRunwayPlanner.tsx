@@ -8,6 +8,7 @@ import {
   type ManualResetSummary,
 } from "./usageApiPace";
 import { useState } from "react";
+import { useGT } from "gt-react";
 
 const date = (value: string) =>
   new Date(value).toLocaleString(undefined, {
@@ -18,6 +19,7 @@ const date = (value: string) =>
     timeZoneName: "short",
   });
 
+// oxlint-disable t3code/no-untranslated-copy -- Existing English runway explanations predate GT. Keep new messages in the locale catalogs.
 export function UsageRunwayPlanner({
   pace,
   scheduledResetAt,
@@ -25,7 +27,7 @@ export function UsageRunwayPlanner({
   now: suppliedNow,
 }: {
   readonly pace: ApiCostPace | null;
-  /** The account timer, kept separate from any public announcement. */
+  /** The same effective deadline used for the chart and projections. */
   readonly scheduledResetAt: string;
   readonly manualResets?: ManualResetSummary | null;
   readonly now?: number;
@@ -33,7 +35,24 @@ export function UsageRunwayPlanner({
   const [initialNow] = useState(Date.now);
   const now = suppliedNow ?? initialNow;
   const [toleranceHours, setToleranceHours] = useState(DEFAULT_NO_USAGE_TOLERANCE_HOURS);
-  const plan = (() => usageRunwayPlan(pace, scheduledResetAt, now, toleranceHours))();
+  const gt = useGT();
+  const [percent, setPercent] = useState(100);
+  const baseline = usageRunwayPlan(pace, scheduledResetAt, now, toleranceHours);
+  // Project from the balance *now*. A simulated rate must not reprice time
+  // that already elapsed since the last measurement.
+  const projected =
+    pace && baseline && percent !== 100
+      ? {
+          ...pace,
+          observedAt: new Date(now).toISOString(),
+          remainingValueUsd: baseline.remainingValueUsd,
+          usdPerHour: (pace.usdPerHour * percent) / 100,
+        }
+      : pace;
+  const plan =
+    projected === pace
+      ? baseline
+      : usageRunwayPlan(projected, scheduledResetAt, now, toleranceHours);
 
   return (
     <section
@@ -43,7 +62,7 @@ export function UsageRunwayPlanner({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-xs uppercase tracking-widest text-muted-foreground">Runway plan</p>
-          <h2 className="mt-1 text-base font-medium">Time without usage at this burn</h2>
+          <h2 className="mt-1 text-base font-medium">{gt`Time without access before reset`}</h2>
         </div>
         <label className="flex min-h-11 items-center gap-2 text-sm">
           <span className="text-muted-foreground">Maximum time without usage</span>
@@ -69,8 +88,24 @@ export function UsageRunwayPlanner({
         </p>
       ) : (
         <>
-          <div className="mt-4 rounded-md border border-border bg-background/50 p-3">
-            <p className="text-xs text-muted-foreground">No usage before reset at current burn</p>
+          <label className="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 text-sm">
+            <span>{gt`Simulated usage rate`}</span>
+            <input
+              type="range"
+              min={25}
+              max={200}
+              step={5}
+              value={percent}
+              aria-label={gt`Simulated usage rate`}
+              onChange={(event) => setPercent(event.currentTarget.valueAsNumber)}
+              className="h-11 min-w-24 flex-1 accent-primary"
+            />
+            <output className="tabular-nums">
+              {percent}% · {gt`${{ amount: formatUsd(plan.measuredUsdPerHour) }}/hour`}
+            </output>
+          </label>
+          <div className="mt-1 rounded-md border border-border bg-background/50 p-3">
+            <p className="text-xs text-muted-foreground">{gt`Estimated gap at this rate`}</p>
             <p className="mt-1 text-3xl font-medium tabular-nums">
               {plan.noUsageHours === null
                 ? "Unknown"
@@ -92,7 +127,7 @@ export function UsageRunwayPlanner({
             <div>
               <dt className="text-xs text-muted-foreground">Current API burn</dt>
               <dd className="mt-1 text-lg tabular-nums">
-                {formatUsd(plan.measuredUsdPerHour)} / hour
+                {formatUsd(baseline!.measuredUsdPerHour)} / hour
               </dd>
               <dd className="mt-1 text-xs text-muted-foreground">
                 Measured {pace ? pace.hours.toFixed(1) : "-"}h, including idle time
@@ -121,18 +156,12 @@ export function UsageRunwayPlanner({
               </dd>
             </div>
           </dl>
-          <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
-            The maximum burn spends the current estimated API value by the selected deadline. A
-            lower burn leaves usage available longer; a burst can move the actual empty time. The
-            baseline uses the account's scheduled timer even when a public reset announcement is
-            earlier.
-          </p>
         </>
       )}
 
       {manualResets ? (
         <ManualResetCard
-          pace={pace}
+          pace={projected}
           manualResets={manualResets}
           estimatedEmptyAt={plan?.exhaustionAt ?? null}
           scheduledResetAt={scheduledResetAt}
@@ -274,3 +303,4 @@ function ManualResetCard({
     </div>
   );
 }
+// oxlint-enable t3code/no-untranslated-copy

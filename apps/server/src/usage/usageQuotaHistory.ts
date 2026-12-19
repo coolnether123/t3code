@@ -6,6 +6,8 @@ import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -25,6 +27,7 @@ const MAX_HISTORY_BYTES = 2 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 256 * 1024;
 const MAX_ARCHIVE_FILES = 64;
 const MAX_ARCHIVE_ROWS = 1_000;
+const encodeFileIdentity = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const SOURCE = "Codex Limits saved history";
 const decodeHistoryJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Unknown as unknown as Schema.Codec<unknown>),
@@ -109,6 +112,67 @@ export function decodeQuotaHistory(document: unknown): UsageQuotaHistory {
   };
 }
 
+/** One decoded generation per file, owned by the usage service. */
+export function cachedQuotaFile<A, R>(
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+  file: string | null,
+  read: Effect.Effect<A, never, R>,
+  archives = false,
+) {
+  const lock = Semaphore.makeUnsafe(1);
+  let previous: { key: string; value: A } | undefined;
+  const identity = (name: string) =>
+    fileSystem
+      .stat(name)
+      .pipe(
+        Effect.map((info) => [
+          name,
+          String(info.dev),
+          String(Option.getOrNull(info.ino)),
+          Number(info.size),
+          Option.getOrNull(info.mtime)?.getTime(),
+          Option.getOrNull(info.birthtime)?.getTime(),
+        ]),
+      );
+  return lock.withPermits(1)(
+    Effect.gen(function* () {
+      if (file === null) return yield* read;
+      const key = yield* Effect.gen(function* () {
+        const main = yield* identity(file);
+        const dir = file + ".archive";
+        if (!archives || !(yield* fileSystem.exists(dir))) return encodeFileIdentity(main);
+        const names = yield* fileSystem.readDirectory(dir);
+        if (names.length > MAX_ARCHIVE_FILES) return undefined;
+        return encodeFileIdentity([
+          main,
+          yield* Effect.forEach(names.sort(), (name) => identity(path.join(dir, name))),
+        ]);
+      }).pipe(Effect.orElseSucceed(() => undefined));
+      if (key !== undefined && previous?.key === key) return previous.value;
+      const value = yield* read;
+      previous = key === undefined ? undefined : { key, value };
+      return value;
+    }),
+  );
+}
+
+export function quotaHistoryPath(
+  path: Path.Path,
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  home: string,
+) {
+  return (
+    environment.T3CODE_QUOTA_HISTORY_PATH ||
+    (environment.LOCALAPPDATA
+      ? path.join(environment.LOCALAPPDATA, "CodexLimits", "state.json")
+      : platform === "darwin"
+        ? path.join(home, "Library", "Application Support", "CodexLimits", "state.json")
+        : null)
+  );
+}
+
 export const readQuotaHistory = Effect.fn("UsageQuotaHistory.read")(
   function* (override: string | null | undefined) {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -117,14 +181,7 @@ export const readQuotaHistory = Effect.fn("UsageQuotaHistory.read")(
     const platform = yield* HostProcess.Platform;
     const home = yield* HostProcess.HomeDirectory;
     const filePath =
-      override === undefined
-        ? environment.T3CODE_QUOTA_HISTORY_PATH ||
-          (environment.LOCALAPPDATA
-            ? path.join(environment.LOCALAPPDATA, "CodexLimits", "state.json")
-            : platform === "darwin"
-              ? path.join(home, "Library", "Application Support", "CodexLimits", "state.json")
-              : null)
-        : override;
+      override === undefined ? quotaHistoryPath(path, environment, platform, home) : override;
     const missing: UsageQuotaHistory = {
       status: "missing",
       source: SOURCE,
@@ -225,13 +282,13 @@ export class QuotaCostAccumulator {
   readonly rows;
   readonly rates: RateTable;
   readonly overrides: RateTable | undefined;
-  readonly provider: "codex" | "claude";
+  readonly provider: "codex" | "claude" | "antigravity";
   readonly modelAliases: ReadonlyMap<string, string> | undefined;
   constructor(
     intervals: readonly UsageQuotaInterval[],
     rates: RateTable,
     overrides?: RateTable,
-    provider: "codex" | "claude" = "codex",
+    provider: "codex" | "claude" | "antigravity" = "codex",
     modelAliases?: ReadonlyMap<string, string>,
   ) {
     this.rates = rates;

@@ -1,4 +1,6 @@
-import { Link, useNavigate } from "@tanstack/react-router";
+import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { UsagePrompts } from "./UsagePrompts";
 import { UsageModelHourlyChart } from "./UsageModelHourlyChart";
 import { CodexUsageButton } from "./CodexUsageButton";
@@ -43,7 +45,7 @@ import { usePrimarySettings } from "../../hooks/useSettings";
 import { resolveHour12 } from "../../timestampFormat";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
-import { primaryServerKeybindingsAtom } from "../../state/server";
+import { serverEnvironment, primaryServerKeybindingsAtom } from "../../state/server";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { shortcutLabelForCommand } from "../../keybindings";
@@ -184,7 +186,13 @@ function UsageModelDialogHost({
 }
 
 export function UsagePage() {
-  const navigate = useNavigate();
+  const [showInactive, setShowInactive] = useState(false);
+  const [showPrompts, setShowPrompts] = useState(false);
+  const monitor = useRef<() => Promise<void>>(null);
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const [historyInput] = useState(() => ({ ...makeWindow(1), quotaHistoryOnly: true }));
   const [promptRefreshRevision, setPromptRefreshRevision] = useState(0);
   const [preferences, setPreferences] = useState(readUsagePagePreferences);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -220,9 +228,35 @@ export function UsagePage() {
   const [priceDialog, setPriceDialog] = useState<{ readonly model?: string } | null>(null);
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
-  const hiddenProviders = new Set(preferences.hiddenProviders);
+  const presentationsWithProviders = useAtomValue(
+    environmentPresentations.presentationsWithProvidersAtom,
+  );
+  const configured = [...presentationsWithProviders].flatMap(([id, p]) =>
+    selectedEnvironmentIds === null || selectedEnvironmentIds.has(id)
+      ? (p.serverConfig?.providers ?? [])
+      : [],
+  );
+  const activeDrivers = new Set(configured.filter((p) => p.enabled).map((p) => String(p.driver)));
+  const available = PROVIDER_ORDER.filter(
+    (provider) =>
+      showInactive ||
+      (provider !== "chatgpt" &&
+        provider !== "aistudio" &&
+        (configured.length === 0 || activeDrivers.has(PROVIDER_PRESENTATION[provider].driverKind))),
+  );
+  const hiddenProviders = new Set(
+    PROVIDER_ORDER.filter(
+      (provider) =>
+        !available.includes(provider) || preferences.hiddenProviders?.includes(provider),
+    ),
+  );
   const { days: windowDays, window } = windowSelection;
   const isPast24Hours = windowDays === 1;
+  const usage = useUsage(
+    showingLimits ? historyInput : window,
+    selectedEnvironmentIds,
+    hiddenProviders,
+  );
   const {
     merged: answeredUsage,
     environments,
@@ -230,16 +264,20 @@ export function UsagePage() {
     shown,
     isPartial,
     refresh,
-  } = useUsage(window, selectedEnvironmentIds, hiddenProviders);
+  } = usage;
   const merged = shown?.merged ?? answeredUsage;
   const shownWindow = shown?.window ?? window;
   const shownHourly = shownWindow.resolution === "hour";
   const refreshingUsage = isRefreshing && !showingLimits;
   const showingKept = shown !== null && shown.window !== window;
-  const presentationsWithProviders = useAtomValue(
-    environmentPresentations.presentationsWithProvidersAtom,
+  const busy =
+    isRefreshing || selectedEnvironments.some((e) => e.isPending || e.summary?.rebuilding);
+  const latest = Math.max(
+    ...selectedEnvironments.map((e) => Date.parse(e.summary?.readAt ?? "") || 0),
   );
-
+  const sourceKey = JSON.stringify(
+    selectedEnvironments.map((e) => [e.environmentId, e.sourceRevision]),
+  );
   const accessPrompts: UsageAccessPrompt[] = selectedEnvironments.flatMap((environment) =>
     environment.accessRequests.map((request) => ({
       environmentId: environment.environmentId,
@@ -306,11 +344,32 @@ export function UsagePage() {
   }, []);
 
   const refreshWindow = () => {
-    setPromptRefreshRevision((revision) => revision + 1);
     if (refreshingRef.current) return;
+    setPromptRefreshRevision((revision) => revision + 1);
 
     if (showingLimits) {
-      setLimitsNow(Date.now());
+      refreshingRef.current = true;
+      setIsRefreshing(true);
+      const refreshMonitor = monitor.current;
+      void Promise.allSettled(
+        selectedEnvironments
+          .filter((e) => e.canReadDiagnostics && e.connection?.phase === "connected")
+          .map(({ environmentId }) =>
+            refreshUsageLimits(
+              environmentId,
+              () => refreshProviders({ environmentId, input: { limitsOnly: true, fresh: true } }),
+              false,
+            ),
+          ),
+      )
+        .then(async () => {
+          setLimitsNow(Date.now());
+          if (refreshMonitor === monitor.current) await refreshMonitor?.();
+        })
+        .finally(() => {
+          refreshingRef.current = false;
+          setIsRefreshing(false);
+        });
       return;
     }
     const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
@@ -348,9 +407,10 @@ export function UsagePage() {
       : gt`${{ start: formatDayShort(shownWindow.sinceDay, locale) }} to ${{ end: formatDayShort(shownWindow.untilDay, locale) }}`;
   const windowOptionLabel = WINDOW_OPTIONS.find((option) => option.days === windowDays)?.label;
   const metricOptionLabel = METRIC_OPTIONS.find((option) => option.value === metric)?.label;
+  const updated = latest > 0 && <UpdatedTime time={latest} />;
   const topbarContent = (
-    <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-2 @4xl/usage-header:flex">
-      <WorkspaceBreadcrumb ariaLabel={gt`Usage breadcrumb`} className="min-w-0">
+    <div className="contents @4xl/usage-header:flex @4xl/usage-header:min-w-0 @4xl/usage-header:flex-1 @4xl/usage-header:items-center @4xl/usage-header:gap-3">
+      <WorkspaceBreadcrumb ariaLabel={gt`Usage breadcrumb`} className="min-w-0 flex-1">
         <WorkspaceBreadcrumbItem>
           <h1>
             <T>Usage</T>
@@ -374,6 +434,10 @@ export function UsagePage() {
         <WorkspaceBreadcrumbSeparator />
         <WorkspaceBreadcrumbItem current className="min-w-10">
           <UsageProviderFilter
+            available={available}
+            showInactive={showInactive}
+            onShowInactive={setShowInactive}
+            excluded={new Set(preferences.hiddenProviders)}
             hiddenProviders={hiddenProviders}
             onChange={(next) => updatePreferences({ hiddenProviders: next })}
           />
@@ -385,6 +449,7 @@ export function UsagePage() {
         </span>
       ) : null}
       <div className="ms-auto hidden shrink-0 items-center justify-end gap-2 @4xl/usage-header:flex">
+        {updated}
         {/* Limits are always current, so they have no period. The period sits before the metric
             tabs so dropping it never moves them. */}
         {showingLimits ? null : (
@@ -419,18 +484,8 @@ export function UsagePage() {
             </Toggle>
           ))}
         </ToggleGroup>
-        <Button
-          onClick={refreshWindow}
-          aria-label={showingLimits ? gt`Refresh limits` : gt`Refresh usage`}
-          aria-busy={isRefreshing}
-          disabled={isRefreshing || (!showingLimits && !canReadDiagnostics)}
-          size="icon-sm"
-          variant="ghost"
-        >
-          <RefreshIcon size="sm" refreshing={isRefreshing} />
-        </Button>
       </div>
-      <div className="ms-auto flex shrink-0 items-center justify-end gap-1 @4xl/usage-header:hidden">
+      <div className="order-last flex min-w-0 basis-full items-center gap-1 @4xl/usage-header:hidden">
         {showingLimits ? null : (
           <Select value={String(windowDays)} onValueChange={(value) => selectWindow(Number(value))}>
             <SelectTrigger
@@ -476,16 +531,7 @@ export function UsagePage() {
             ))}
           </SelectPopup>
         </Select>
-        <Button
-          onClick={refreshWindow}
-          aria-label={showingLimits ? gt`Refresh limits` : gt`Refresh usage`}
-          aria-busy={isRefreshing}
-          disabled={isRefreshing || (!showingLimits && !canReadDiagnostics)}
-          size="icon-sm"
-          variant="ghost"
-        >
-          <RefreshIcon size="sm" refreshing={isRefreshing} />
-        </Button>
+        <div className="ms-auto min-w-0 truncate">{updated}</div>
       </div>
     </div>
   );
@@ -493,25 +539,37 @@ export function UsagePage() {
   return (
     <AppRouteModal label={gt`Usage`} actionsRef={modalActionsRef}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="@container/usage-header flex min-h-12 shrink-0 items-center gap-1 border-b ps-5 pe-2">
+        <header className="@container/usage-header flex min-h-12 shrink-0 flex-wrap items-center gap-x-1 border-b py-1 ps-4 pe-2">
           {topbarContent}
+
+          <Button
+            onClick={refreshWindow}
+            aria-label={showingLimits ? gt`Refresh limits` : gt`Refresh usage`}
+            aria-busy={busy}
+            disabled={isRefreshing || !canReadDiagnostics}
+            size="icon-sm"
+            variant="ghost"
+          >
+            <RefreshIcon size="sm" refreshing={busy} />
+          </Button>
           <AppRouteModalClose />
         </header>
 
         <ScrollArea className="min-h-0 flex-1" observeContent>
           <WorkspacePageContainer width="wide">
-            <div className="mb-5 flex justify-end">
-              <Link to="/usage-resets" className="text-sm underline">
-                <T>Limits &amp; resets</T>
-              </Link>
-            </div>
             {!showingLimits ? (
-              <UsagePrompts
-                environments={environments}
-                selectedEnvironmentIds={selectedEnvironmentIds}
-                window={window}
-                refreshRevision={promptRefreshRevision}
-              />
+              <details className="mb-4" onToggle={(e) => setShowPrompts(e.currentTarget.open)}>
+                <summary className="cursor-pointer py-2 text-sm font-medium">{gt`Prompts & words`}</summary>
+                {showPrompts && (
+                  <UsagePrompts
+                    key={sourceKey}
+                    environments={environments}
+                    selectedEnvironmentIds={selectedEnvironmentIds}
+                    window={window}
+                    refreshRevision={promptRefreshRevision}
+                  />
+                )}
+              </details>
             ) : null}
             {!showingLimits && isPast24Hours ? (
               <UsageModelHourlyChart
@@ -527,7 +585,7 @@ export function UsagePage() {
               >
                 <CodexUsageButton
                   onOpen={() => {
-                    void navigate({ to: "/usage-resets" });
+                    selectMetric("limits");
                   }}
                 >
                   <T>Codex Fast Mode</T>
@@ -554,11 +612,24 @@ export function UsagePage() {
               </p>
             ) : showingLimits ? (
               <div className="space-y-6">
-                <UsageLimitsMonitor embedded />
+                <UsageLimitsMonitor
+                  key={sourceKey}
+                  history={{ ...usage, environments: selectedEnvironments }}
+                  historyInput={historyInput}
+                  refreshRef={monitor}
+                  hiddenProviders={hiddenProviders}
+                  onShowOnly={(provider) =>
+                    updatePreferences({
+                      hiddenProviders: PROVIDER_ORDER.filter((p) => p !== provider),
+                    })
+                  }
+                />
                 <UsageLimitsSection
                   selectedEnvironmentIds={selectedEnvironmentIds}
                   hiddenProviders={hiddenProviders}
                   now={limitsNow}
+                  environments={selectedEnvironments}
+                  onRedeemed={refreshWindow}
                 />
               </div>
             ) : shown === null ? (
@@ -1421,11 +1492,43 @@ function UsageEnvironmentFilter({
   );
 }
 
+function UpdatedTime({ time }: { readonly time: number }) {
+  const gt = useGT();
+  const locale = useLocale();
+  const now = Date.parse(useNowMinute() + ":00Z");
+  const minutes = Math.max(0, Math.floor((now - time) / 60000));
+  const age = new Intl.RelativeTimeFormat(locale, { style: "short" }).format(
+    minutes >= 1440
+      ? -Math.floor(minutes / 1440)
+      : minutes >= 60
+        ? -Math.floor(minutes / 60)
+        : -minutes,
+    minutes >= 1440 ? "day" : minutes >= 60 ? "hour" : "minute",
+  );
+  return (
+    <time
+      dateTime={new Date(time).toISOString()}
+      aria-description={new Date(time).toLocaleString(locale)}
+      className="max-w-24 shrink-0 text-2xs text-muted-foreground tabular-nums @4xl/usage-header:max-w-none"
+    >
+      {minutes === 0 ? gt`Updated just now` : gt`Updated ${{ age }}`}
+    </time>
+  );
+}
+
 function UsageProviderFilter({
+  available,
+  excluded,
+  showInactive,
+  onShowInactive,
   hiddenProviders,
   onChange,
 }: {
   readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
+  readonly available: readonly UsageProviderKind[];
+  readonly excluded: ReadonlySet<UsageProviderKind>;
+  readonly showInactive: boolean;
+  readonly onShowInactive: (show: boolean) => void;
   readonly onChange: (hiddenProviders: readonly UsageProviderKind[]) => void;
 }) {
   const gt = useGT();
@@ -1457,14 +1560,18 @@ function UsageProviderFilter({
       </MenuTrigger>
       <MenuPopup align="start">
         <MenuCheckboxItem
-          checked={hiddenProviders.size === 0}
+          checked={visible.length === available.length && visible.length > 0}
           closeOnClick={false}
-          onCheckedChange={(checked) => onChange(checked ? [] : PROVIDER_ORDER)}
+          onCheckedChange={(checked) =>
+            onChange(
+              PROVIDER_ORDER.filter((p) => (available.includes(p) ? !checked : excluded.has(p))),
+            )
+          }
         >
           <T>All providers</T>
         </MenuCheckboxItem>
         <MenuSeparator />
-        {PROVIDER_ORDER.map((provider) => (
+        {available.map((provider) => (
           <MenuCheckboxItem
             key={provider}
             checked={!hiddenProviders.has(provider)}
@@ -1472,7 +1579,7 @@ function UsageProviderFilter({
             onCheckedChange={(checked) =>
               onChange(
                 PROVIDER_ORDER.filter((entry) =>
-                  entry === provider ? !checked : hiddenProviders.has(entry),
+                  entry === provider ? !checked : excluded.has(entry),
                 ),
               )
             }
@@ -1483,6 +1590,12 @@ function UsageProviderFilter({
             </span>
           </MenuCheckboxItem>
         ))}
+        <MenuSeparator />
+        <MenuCheckboxItem
+          checked={showInactive}
+          closeOnClick={false}
+          onCheckedChange={onShowInactive}
+        >{gt`Show inactive`}</MenuCheckboxItem>
       </MenuPopup>
     </Menu>
   );

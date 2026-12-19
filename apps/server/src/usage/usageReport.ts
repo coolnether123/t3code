@@ -751,10 +751,15 @@ export function projectUsageReport(
         quotaMachine === undefined
           ? sample
           : { ...sample, ...attribution(sample), percentLeft: sample.remainingPercent };
+      // Snapshot inputs go straight to the local projection. Avoid copying and
+      // attributing each sample just to remove it at the wire boundary.
+      const recent = (items: readonly UsageQuotaSample[]) =>
+        input.quotaSnapshotOnly ? items.slice(-limit) : items.slice(-limit).map(sampleWithUsage);
       const samples = history.samples;
-      const costs = includeQuota
-        ? quotaCosts(summary, quotaAccount, limit, input.quotaIntervals ?? [])
-        : [];
+      const costs =
+        includeQuota && !input.quotaSnapshotOnly
+          ? quotaCosts(summary, quotaAccount, limit, input.quotaIntervals ?? [])
+          : [];
       return {
         ...envelope,
         mode: "quota",
@@ -765,13 +770,13 @@ export function projectUsageReport(
                 .map((window) => ({
                   ...window,
                   ...attribution(window),
-                  samples: window.samples.slice(-limit).map(sampleWithUsage),
+                  samples: recent(window.samples),
                 })),
             }
           : {}),
         quotaHistory: {
           ...history,
-          samples: samples.slice(-limit).map(sampleWithUsage),
+          samples: recent(samples),
         },
         ...(summary.antigravityQuota === undefined
           ? {}
@@ -781,7 +786,7 @@ export function projectUsageReport(
                 .map((window) => ({
                   ...window,
                   ...attribution(window),
-                  samples: window.samples.slice(-limit).map(sampleWithUsage),
+                  samples: recent(window.samples),
                 })),
             }),
         samplesTruncated: samples.length > limit,

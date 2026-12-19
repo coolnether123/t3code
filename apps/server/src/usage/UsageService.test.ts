@@ -12,7 +12,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as AntigravityUsage from "../provider/Drivers/AntigravityUsage.ts";
 import * as CursorUsageAccounts from "@t3tools/provider-cursor/server/CursorUsageAccounts";
 import { MuseUsageHome } from "@t3tools/provider-muse/server";
-// @effect-diagnostics nodeBuiltinImport:off - the suite seeds and grows real
+// oxlint-disable effecttsgo/node-builtin-import -- the suite seeds and grows real
 // transcript trees on disk, outside the service's Effect FileSystem.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -62,6 +62,7 @@ import { UsageScanStore } from "./usageScanStore.ts";
 import { initialCodexScanState } from "./usageTranscripts.ts";
 import { projectText } from "../../scripts/usage-export.mjs";
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Keep the existing fixture isolated from installed providers and host policy.
 vi.mock("../../../../packages/provider-muse/src/server/sdk.ts", async (importOriginal) => {
   const original = await importOriginal<typeof MuseSdk>();
   return {
@@ -202,7 +203,9 @@ const serviceLayers = (input: {
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     Layer.provideMerge(Layer.succeed(HostHomeDirectory, input.home)),
     Layer.provideMerge(Layer.succeed(HostHostname, input.hostname ?? "test-host")),
+    // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Keep the existing fixture isolated from installed providers and host policy.
     Layer.provideMerge(Layer.mock(AntigravityUsage.AntigravityUsage)({})),
+    // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Keep the existing fixture isolated from installed providers and host policy.
     Layer.provideMerge(Layer.mock(CursorUsageAccounts.CursorUsageAccounts)({})),
     Layer.provideMerge(
       Layer.succeed(MuseUsageHome.MuseUsageHome, { resolve: () => Effect.succeedNone }),
@@ -277,8 +280,10 @@ const layerService = (input: {
     Layer.provideMerge(MuseUsageHome.layer),
     Layer.provideMerge(ProviderHostLive.layer),
     Layer.provideMerge(CodexUsageHistory.layer.pipe(Layer.provideMerge(Sqlite.layerMemory))),
+    // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Keep the existing fixture isolated from installed providers and host policy.
     Layer.provideMerge(Layer.mock(BackgroundPolicy.BackgroundPolicy)({})),
     Layer.provideMerge(
+      // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Keep the existing fixture isolated from installed providers and host policy.
       Layer.mock(ServerSecretStore.ServerSecretStore)({
         get: () => Effect.succeedNone,
         ...input.secretStore,
@@ -331,6 +336,66 @@ function totalOutputTokens(summary: { buckets: readonly { totals: { outputTokens
 }
 
 describe("UsageService", () => {
+  it.live("invalidates saved Codex quota and joins the rebuild when the home changes", () =>
+    Effect.gen(function* () {
+      const { settings, home } = yield* setup;
+      yield* Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const service = yield* UsageService.make;
+        const store = yield* ServerSettings.ServerSettingsService;
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(config.stateDir, { recursive: true });
+          await NodeFSP.writeFile(
+            NodePath.join(config.stateDir, "usage-codex-quota-history.json"),
+            JSON.stringify({
+              Snapshot: { MainLimit: { LimitId: "codex", Window: { DurationMinutes: 10080 } } },
+              Samples: [
+                {
+                  ObservedAt: "2026-07-21T17:00:00Z",
+                  RemainingPercent: 12,
+                  ResetsAt: "2026-07-24T22:24:49Z",
+                },
+              ],
+            }),
+          );
+        });
+        yield* service.refreshHistory();
+        const input = { ...WINDOW, quotaHistoryOnly: true };
+        const before = yield* service.readSummary(input);
+        assert.strictEqual(before.quotaHistory?.samples.at(-1)?.remainingPercent, 12);
+        const { providerInstances } = yield* store.getSettings;
+        const id = ProviderInstanceId.make("codex");
+        yield* store.updateSettings({
+          providerInstances: {
+            ...providerInstances,
+            [id]: {
+              ...providerInstances[id]!,
+              config: { homePath: NodePath.join(home, "christine") },
+            },
+          },
+        });
+        const first = yield* service.readSummary({ ...input, provisional: true });
+        assert.isTrue(first.rebuilding);
+        assert.isTrue(
+          first.sources.some(
+            (source) => source.fingerprint.provider === "codex" && source.refreshing,
+          ),
+        );
+        assert.isEmpty(first.quotaHistory?.samples);
+        const completed = yield* service.readSummary({
+          ...input,
+          awaitRefresh: true,
+          maxStaleMs: 60000,
+        });
+        assert.isUndefined(completed.rebuilding);
+        assert.isEmpty(completed.quotaHistory?.samples);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(serviceLayers({ prefix: "usage-home-switch", home, settings })),
+      );
+    }),
+  );
+
   it.live("reads an enabled instance’s history only while access is allowed", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;
@@ -360,6 +425,29 @@ describe("UsageService", () => {
         yield* setClaude({ ...claude, enabled: true, usageAccess: "allowed" });
         const allowed = yield* service.scanSummary(WINDOW);
         assert.strictEqual(totalOutputTokens(allowed), 5);
+
+        yield* service.refreshHistory();
+        const indexed = yield* service.readSummary(WINDOW);
+        assert.strictEqual(totalOutputTokens(indexed), 5);
+        yield* setClaude({
+          ...claude,
+          enabled: true,
+          usageAccess: "allowed",
+          config: { homePath: NodePath.join(home, "other") },
+        });
+        const switched = yield* service.readSummary({ ...WINDOW, provisional: true });
+        assert.isTrue(switched.rebuilding);
+        assert.isTrue(
+          switched.sources.some((source) => source.refreshing && source.status === "partial"),
+        );
+        assert.isEmpty(switched.buckets);
+        const rebuilt = yield* service.readSummary({
+          ...WINDOW,
+          awaitRefresh: true,
+          maxStaleMs: 60000,
+        });
+        assert.isUndefined(rebuilt.rebuilding);
+        assert.strictEqual(totalOutputTokens(rebuilt), 0);
 
         // Denying stops counting history already scanned, and a denied agent is not asked again.
         yield* setClaude({ ...claude, enabled: true, usageAccess: "denied" });
@@ -1934,6 +2022,8 @@ describe("UsageService", () => {
         providers: ["codex"],
         groupBy: "turn",
         includeRepeatedInput: true,
+        // Assert the completed token analysis even on hosts with a slow tokenizer startup.
+        awaitRefresh: true,
       } as UsageSummaryInput);
       assert.deepStrictEqual(summary.buckets, ordinary.buckets);
       assert.deepStrictEqual(summary.sources, ordinary.sources);

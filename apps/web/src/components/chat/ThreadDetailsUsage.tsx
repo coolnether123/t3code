@@ -305,7 +305,7 @@ export function UsageRow({
       <TooltipTrigger
         render={
           opensUsage ? (
-            <Link to="/usage-resets" hash="plans" {...rowProps} />
+            <Link to="/usage" hash="plans" {...rowProps} />
           ) : (
             <div tabIndex={0} {...rowProps} />
           )

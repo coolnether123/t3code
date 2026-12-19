@@ -1,3 +1,7 @@
+import { activeScheduledCodexReset } from "@t3tools/client-runtime/publicResetHistory";
+import { useScheduledPublicReset } from "./useScheduledPublicReset";
+import { ResetCredits } from "./UsageLimits";
+import type { UsageProviderKind } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ServerProviderUsageLimits, UsageSummary } from "@t3tools/contracts";
 import { UsageDay } from "@t3tools/contracts";
@@ -16,7 +20,7 @@ import {
 } from "@t3tools/shared/usagePlanOutlook";
 import { QUOTA_STALE_MS, quotaDuration } from "@t3tools/shared/usageQuotaForecast";
 import { useGT, useMessages } from "gt-react";
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
 import { environmentPresentations } from "~/state/presentation";
 import { useUsage } from "~/state/usage";
@@ -29,6 +33,7 @@ export function usePlanReadings(
   environmentId: EnvironmentId | undefined,
   summary: UsageSummary | null,
   onScreen: boolean,
+  targetReset?: number,
 ) {
   const { visible } = useSyncExternalStore(
     subscribeDocumentActivity,
@@ -53,7 +58,19 @@ export function usePlanReadings(
     const saved = presentation?.serverConfig?.weeklyPlanReadings?.find(
       (reading) => reading.plan === plan.id,
     );
-    return { plan, tracked, live, saved, outlook: weeklyPlanOutlook(summary, plan, live, now) };
+    return {
+      plan,
+      tracked,
+      live,
+      saved,
+      outlook: weeklyPlanOutlook(
+        summary,
+        plan,
+        live,
+        now,
+        plan.id === "codex" ? targetReset : undefined,
+      ),
+    };
   });
   const nextReset = Math.min(
     ...plans.flatMap(({ outlook, saved }) =>
@@ -172,15 +189,13 @@ function Possibility({
 }
 
 function UsageSinceYesterday({
-  plan,
-  outlook: _outlook,
   environmentId,
   now,
+  plans,
 }: {
-  readonly plan: Plan;
-  readonly outlook: Outlook;
-  readonly environmentId: EnvironmentId;
-  readonly now: number;
+  environmentId: EnvironmentId;
+  now: number;
+  plans: readonly Plan[];
 }) {
   const gt = useGT();
   const { sinceDay, untilDay, timeZone } = planUsageDays(now);
@@ -191,15 +206,10 @@ function UsageSinceYesterday({
     resolution: "day" as const,
   };
   const usage = useUsage(input, new Set([environmentId]));
-  const refresh = useEffectEvent(() => void usage.refresh({ ...input, refresh: false }));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh the cost scan on a timer while this card is visible.
-  useEffect(() => {
-    if (plan.id !== "claude") return;
-    const timer = window.setInterval(refresh, 5 * 60_000);
-    return () => window.clearInterval(timer);
-  }, [plan.id]);
   const models = usage.merged.models.filter(
-    (model) => planForProvider(model.provider)?.id === plan.id && !isModelCostUnknown(model),
+    (model) =>
+      plans.some((plan) => planForProvider(model.provider)?.id === plan.id) &&
+      !isModelCostUnknown(model),
   );
   const total = models.reduce((sum, model) => sum + model.costUsd, 0);
   const currency = new Intl.NumberFormat(undefined, {
@@ -236,7 +246,11 @@ function PlanCard({
   live,
   now,
   environmentId,
+  onRedeemed,
+  scheduled,
 }: {
+  readonly onRedeemed?: (() => void) | undefined;
+  readonly scheduled: boolean;
   readonly plan: Plan;
   readonly outlook: Outlook;
   readonly summary: UsageSummary | null;
@@ -246,7 +260,10 @@ function PlanCard({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const [expanded, setExpanded] = useState(false);
+  const redeem =
+    plan.id === "codex"
+      ? summary?.quotaSubscriptions?.find((s) => s.driver === "codex" && s.resetCredit)?.resetCredit
+      : undefined;
   const credits = plan.id === "codex" ? live?.resetCredits : undefined;
   const hasCredits = !!credits?.availableCount;
   const otherWindows = limitWindows(summary, m).flatMap((window) => {
@@ -280,20 +297,21 @@ function PlanCard({
         ? outlook.remaining
         : 0;
   return (
-    <article className="space-y-2 rounded-lg border border-border bg-card p-4 text-sm">
+    <article className="min-w-0 space-y-1 rounded-lg border border-border bg-card px-3 py-2 text-sm">
       <h3 className="font-medium">
         {plan.short}
         <span className="font-normal text-muted-foreground"> · {plan.plan}</span>
+        {scheduled && <span className="ms-2 text-xs text-info-foreground">{gt`Thibault`}</span>}
       </h3>
       {remaining !== null && "reset" in outlook && (
         <>
-          <p>
-            <span className="text-2xl font-semibold tabular-nums">
+          <p className="inline">
+            <span className="text-xl font-semibold tabular-nums">
               {gt`${{ percent: plan.id === "gemini" ? Number(remaining.toFixed(1)) : Math.round(remaining) }}% left`}
             </span>{" "}
             <span className="text-xs text-muted-foreground">{gt`of the week`}</span>
           </p>
-          <p className="text-xs text-muted-foreground">
+          <p className="ms-2 inline text-xs text-muted-foreground">
             {outlook.reset > now
               ? gt`Resets ${{ time: planQuotaTime(outlook.reset, now) }} · in ${{ countdown: quotaDuration(outlook.reset - now) }}`
               : gt`Reset was due ${{ time: planQuotaTime(outlook.reset, now) }}`}
@@ -309,17 +327,26 @@ function PlanCard({
           tone={outlook.status === "runsOut" ? "warning" : null}
         />
       )}
-      <Possibility plan={plan} outlook={outlook} now={now} hasCredits={hasCredits} />
-      <button
-        type="button"
-        aria-expanded={expanded}
-        className="rounded px-1 py-1 text-xs underline @min-[620px]/plans:hidden"
-        onClick={() => setExpanded(!expanded)}
-      >
-        {gt`Details`}
-      </button>
-      <div className={expanded ? "block" : "hidden @min-[620px]/plans:block"}>
-        {(otherWindows.length > 0 || codexSession) && (
+      {remaining === null && (
+        <Possibility plan={plan} outlook={outlook} now={now} hasCredits={hasCredits} />
+      )}
+      {codexSession && (
+        <p className="text-xs tabular-nums">
+          {gt`${{ label: codexSession.label }}: ${{ remaining: Math.round(remainingPercent(codexSession)) }}% left`}
+          {codexSession.resetsAt &&
+            " · " +
+              gt`Resets in ${{ duration: quotaDuration(Date.parse(codexSession.resetsAt) - now) }}`}
+        </p>
+      )}
+      {redeem && environmentId && onRedeemed && (
+        <ResetCredits environmentId={environmentId} {...redeem} now={now} onRedeemed={onRedeemed} />
+      )}
+      <details className="text-xs">
+        <summary className="cursor-pointer py-1 text-muted-foreground">{gt`Details`}</summary>
+        {remaining !== null && (
+          <Possibility plan={plan} outlook={outlook} now={now} hasCredits={hasCredits} />
+        )}
+        {otherWindows.length > 0 && (
           <div className="mt-3 space-y-1 border-t pt-2 text-xs">
             <h4 className="font-medium">{gt`Other limits`}</h4>
             {otherWindows.map(
@@ -334,13 +361,6 @@ function PlanCard({
                   </p>
                 ),
             )}
-            {codexSession && (
-              <p>
-                {gt`${{ label: codexSession.label }}: ${{ remaining: Math.round(remainingPercent(codexSession)) }}% left`}
-                {codexSession.resetsAt &&
-                  ` · ${gt`resets ${{ time: planQuotaTime(Date.parse(codexSession.resetsAt), now) }}`}`}
-              </p>
-            )}
           </div>
         )}
         {credits && hasCredits && (
@@ -353,26 +373,26 @@ function PlanCard({
             </p>
           </div>
         )}
-        {environmentId && (
-          <UsageSinceYesterday
-            plan={plan}
-            outlook={outlook}
-            environmentId={environmentId}
-            now={now}
-          />
-        )}
-      </div>
+      </details>
     </article>
   );
 }
 
 export function PlanOutlook({
+  hiddenProviders,
+  controls,
+  onRedeemed,
   summary,
   environmentId,
 }: {
   readonly summary: UsageSummary | null;
   readonly environmentId: EnvironmentId | undefined;
+  readonly hiddenProviders?: ReadonlySet<UsageProviderKind>;
+  readonly controls?: ReactNode;
+  readonly onRedeemed?: () => void;
 }) {
+  const scheduledReset = useScheduledPublicReset();
+  const [showCosts, setShowCosts] = useState(false);
   const gt = useGT();
   const panel = useRef<HTMLElement>(null);
   const [onScreen, setOnScreen] = useState(false);
@@ -385,31 +405,50 @@ export function PlanOutlook({
     observer.observe(panel.current);
     return () => observer.disconnect();
   }, []);
-  const { active, now, plans } = usePlanReadings(environmentId, summary, onScreen);
-  const visiblePlans = plans.filter(({ tracked }) => tracked);
-  if (visiblePlans.length === 0) return null;
-  const lastReading = Math.max(
-    0,
-    ...visiblePlans.map(({ outlook }) => ("observed" in outlook ? outlook.observed : 0)),
+  const { active, now, plans } = usePlanReadings(
+    environmentId,
+    summary,
+    onScreen,
+    scheduledReset ? Date.parse(scheduledReset.scheduledFor) : undefined,
   );
+  const scheduled = activeScheduledCodexReset(scheduledReset, undefined, now);
+  const visiblePlans = plans.filter(
+    ({ tracked, plan }) =>
+      tracked &&
+      (plan.id === "gemini"
+        ? !(hiddenProviders?.has("gemini") && hiddenProviders.has("antigravity"))
+        : !hiddenProviders?.has(plan.id)),
+  );
+  if (visiblePlans.length === 0) return controls ?? null;
   const callout = moveWorkCallout(visiblePlans);
   return (
     <section
       id="plans"
       ref={panel}
-      className="@container/plans scroll-mt-3 space-y-3"
+      className="@container/plans scroll-mt-3 space-y-1.5"
       aria-labelledby="plans-title"
     >
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="plans-title" className="text-sm font-medium">
           {gt`Plans`}
         </h2>
-        {lastReading > 0 && (
-          <p className="text-xs text-muted-foreground">
-            {gt`Read ${{ time: planQuotaTime(lastReading, now) }} · refreshes every 5 min`}
-          </p>
-        )}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="min-h-9 text-xs text-muted-foreground hover:underline"
+            aria-expanded={showCosts}
+            onClick={() => setShowCosts(!showCosts)}
+          >{gt`Used since yesterday`}</button>
+          {controls}
+        </div>
       </header>
+      {showCosts && active && environmentId && (
+        <UsageSinceYesterday
+          environmentId={environmentId}
+          now={now}
+          plans={visiblePlans.map((p) => p.plan)}
+        />
+      )}
       {callout && (
         <p className="rounded-lg border border-border px-3 py-2 text-sm">
           {gt`${{ plan: callout.short.plan.short }} runs out about ${{ time: planRunOutTime(callout.short.outlook.runsOutAt, now) }}, ${{ gap: quotaDuration(callout.short.outlook.gap) }} before its reset.`}{" "}
@@ -427,7 +466,14 @@ export function PlanOutlook({
             summary={summary}
             live={live}
             now={now}
-            environmentId={active ? environmentId : undefined}
+            environmentId={environmentId}
+            onRedeemed={onRedeemed}
+            scheduled={
+              plan.id === "codex" &&
+              !!scheduled &&
+              "reset" in outlook &&
+              outlook.reset === scheduled.ms
+            }
           />
         ))}
       </div>

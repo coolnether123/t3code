@@ -4,6 +4,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Digest from "effect/crypto/Digest";
 import * as Schema from "effect/Schema";
 import {
+  cachedQuotaFile,
   decodeQuotaHistory,
   QuotaCostAccumulator,
   readQuotaHistory,
@@ -31,6 +32,41 @@ const intervals = [
 ];
 
 describe("saved quota history", () => {
+  it.effect("shares decoded quota files and invalidates on replacement and archive changes", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const file = path.join(dir, "quota.json");
+      yield* fs.writeFileString(file, encodeJson(document([sample])));
+      let reads = 0;
+      const read = cachedQuotaFile(
+        fs,
+        path,
+        file,
+        readQuotaHistory(file).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              reads++;
+            }),
+          ),
+        ),
+        true,
+      );
+      const [a, b] = yield* Effect.all([read, read], { concurrency: "unbounded" });
+      expect(a.status).toBe("ready");
+      expect(a).toBe(b);
+      expect(yield* read).toBe(a);
+      expect(reads).toBe(1);
+      yield* fs.writeFileString(file, encodeJson(document([])));
+      expect((yield* read).samples).toHaveLength(0);
+      yield* fs.makeDirectory(file + ".archive");
+      yield* fs.writeFileString(path.join(file + ".archive", "bad.json"), "{}");
+      expect((yield* read).status).toBe("invalid");
+      expect(reads).toBe(3);
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it("returns credit readings and keeps histories without credits compatible", () => {
     const credits = { hasCredits: true, unlimited: false, balance: "49537.6424375" };
     const result = decodeQuotaHistory(

@@ -15,6 +15,7 @@ import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { TodayQuotaStrip } from "../otis/TodayQuotaStrip";
 import { WeeklyLimits } from "./WeeklyLimits";
+import { UsagePaceChart } from "./UsagePaceChart";
 import { PlanOutlook } from "./PlanOutlook";
 
 function withPresentations(presentations: Map<EnvironmentId, unknown>) {
@@ -363,6 +364,38 @@ it("shows Thibault's scheduled Codex reset in WeeklyLimits and TodayQuotaStrip w
   await expect.poll(() => fetchMock.mock.calls.length).toBe(1);
   expect(String(fetchMock.mock.calls[0]![0])).toBe("https://codex-resets.com/api/v1/status");
 
+  const samples = [
+    {
+      observedAt: new Date(now - 60000).toISOString(),
+      remainingPercent: 30,
+      resetsAt: new Date(naturalReset).toISOString(),
+    },
+  ];
+  await using usage = await render(
+    <RegistryContext.Provider value={scope.registry}>
+      <PlanOutlook
+        environmentId={id}
+        summary={{
+          contractVersion: USAGE_CONTRACT_VERSION,
+          readAt: samples[0]!.observedAt,
+          timeZone: "UTC",
+          sinceDay: UsageDay.make("2026-12-19"),
+          untilDay: UsageDay.make("2026-12-19"),
+          buckets: [],
+          sources: [],
+          pricing: { status: "fresh", source: "test", fetchedAt: null, knownModels: 0 },
+          scanDurationMs: 0,
+          quotaHistory: { samples, status: "ready", message: null, source: "fixture" },
+        }}
+      />
+      <UsagePaceChart samples={samples} />
+    </RegistryContext.Provider>,
+  );
+  expect(usage.container.querySelector("#plans")?.textContent).toContain("Thibault");
+  expect(usage.container.querySelector("#plans")?.textContent).not.toContain("Claude");
+  expect(usage.container.querySelector('svg line[aria-label="Thibault"]')).not.toBeNull();
+  expect(usage.container.textContent).toContain("6h 0m");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
   const weeklyCodex = screen.container.querySelector("section button")!;
   await expect.poll(() => weeklyCodex.textContent).toContain("back Sat 6 PM (Thibault)");
   expect(weeklyCodex.textContent).not.toContain("Mon 4 PM");

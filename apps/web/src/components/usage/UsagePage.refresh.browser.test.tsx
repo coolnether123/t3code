@@ -18,9 +18,12 @@ type Presentations = ReadonlyMap<EnvironmentId, Record<string, unknown>>;
 const state = vi.hoisted(() => ({
   presentations: null as unknown as Atom.Writable<Presentations>,
   refreshProviders: vi.fn<(input: unknown) => Promise<undefined>>(),
+  usage: vi.fn(),
+  refreshMonitor: vi.fn(),
   readQuota: vi.fn<(input: unknown) => unknown>(),
 }));
 
+// oxlint-disable t3code/no-mock-soup-in-tests -- Drive the existing browser fixture with deterministic RPC responses and no external status requests.
 vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),
   Link: "a" as never,
@@ -84,7 +87,8 @@ vi.mock(import("../../state/usage"), async (original) => {
   };
   return {
     ...(await original()),
-    useUsage: (() => {
+    useUsage: ((input: unknown) => {
+      state.usage(input);
       const presentations = useAtomValue(state.presentations);
       const environments = [...presentations].map(([environmentId, presentation]) => ({
         ...environment,
@@ -98,12 +102,13 @@ vi.mock(import("../../state/usage"), async (original) => {
         isPending: false,
         shown: null,
         isPartial: false,
-        refresh: async () => undefined,
+        refresh: state.refreshMonitor,
       };
     }) as never,
   };
 });
 
+// oxlint-enable t3code/no-mock-soup-in-tests
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { UsagePage } from "./UsagePage";
 
@@ -114,6 +119,7 @@ function presentation(phase = "connected") {
     connection: { phase, error: null, traceId: null },
     serverConfig: {
       providers: [
+        { enabled: false, driver: "claudeAgent", auth: { status: "unknown" } },
         {
           instanceId: ProviderInstanceId.make("codex"),
           driver: "codex",
@@ -172,6 +178,8 @@ async function setup() {
   });
   localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ metric: "limits", windowDays: 30 }));
   state.refreshProviders.mockReset().mockResolvedValue(undefined);
+  state.usage.mockReset();
+  state.refreshMonitor.mockReset().mockResolvedValue([]);
   state.readQuota.mockReset();
   scope.defer(() => {
     state.refreshProviders.mockReset();
@@ -238,12 +246,12 @@ it.each([
     await using fixture = await setup();
     state.readQuota.mockReturnValue(snapshot());
     await page.viewport(width, 900);
-    await using screen = await renderUsagePage();
+    await using _screen = await renderUsagePage();
 
     await expect
-      .element(screen.getByText(/88% left · Resets Friday 9:00 AM CDT · Ahead of pace/))
+      .element(page.getByText(/88% left · Resets Friday 9:00 AM CDT · Ahead of pace/))
       .toBeVisible();
-    await expect.element(screen.getByText(/\+12% in 2h 0m/)).toBeVisible();
+    await expect.element(page.getByText(/\+12% in 2h 0m/)).toBeVisible();
     expect(state.readQuota).toHaveBeenCalledWith(
       expect.objectContaining({
         environmentId: fixture.environmentId,
@@ -254,7 +262,7 @@ it.each([
         }),
       }),
     );
-    await expect.element(screen.getByText(/60% left/)).not.toBeInTheDocument();
+    await expect.element(page.getByText(/60% left/)).not.toBeInTheDocument();
 
     state.readQuota.mockReturnValue(
       snapshot({
@@ -267,20 +275,61 @@ it.each([
     setNow("2026-09-11T12:30:00Z");
     await userEvent.click(refreshButton());
 
-    await expect.element(screen.getByText("stale since Friday 7:15 AM CDT")).toBeVisible();
-    await expect.element(screen.getByText(/88% left/)).not.toBeInTheDocument();
-    await expect.element(screen.getByText(/\+12% in/)).not.toBeInTheDocument();
-    expect(state.refreshProviders).not.toHaveBeenCalled();
+    await expect.element(page.getByText("stale since Friday 7:15 AM CDT")).toBeVisible();
+    await expect.element(page.getByText(/88% left/)).not.toBeInTheDocument();
+    await expect.element(page.getByText(/\+12% in/)).not.toBeInTheDocument();
+    expect(state.refreshProviders).toHaveBeenCalledExactlyOnceWith({
+      environmentId: fixture.environmentId,
+      input: { limitsOnly: true, fresh: true },
+    });
+    expect(state.refreshMonitor).toHaveBeenCalledTimes(1);
+    expect(state.usage.mock.calls.every(([input]) => input.quotaHistoryOnly)).toBe(true);
   },
 );
+
+it("keeps the verified balance during one manual refresh and lets a failed monitor retry", async () => {
+  await using _fixture = await setup();
+  state.readQuota.mockReturnValue(snapshot());
+  const pending = Promise.withResolvers<never>();
+  state.refreshMonitor.mockReturnValueOnce(pending.promise);
+  await using _screen = await renderUsagePage();
+  await userEvent.click(refreshButton());
+  await expect.element(refreshButton()).toBeDisabled();
+  await expect.element(page.getByText(/88% left/)).toBeVisible();
+  expect(state.refreshMonitor).toHaveBeenCalledTimes(1);
+  await act(async () => pending.reject(new Error("offline")));
+  await expect.element(page.getByText(/Refresh did not finish/)).toBeVisible();
+  await expect.element(refreshButton()).toBeEnabled();
+});
+
+it("shows inactive providers only on request and reads the active account", async () => {
+  await using fixture = await setup();
+  const current = presentation();
+  await setPresentations([
+    [
+      fixture.environmentId,
+      { ...current, serverConfig: { ...current.serverConfig, usageAccount: "christine" } },
+    ],
+  ]);
+  state.readQuota.mockReturnValue(snapshot());
+  await using _screen = await renderUsagePage();
+  await expect.element(page.getByText(/88% left/)).toBeVisible();
+  expect(state.readQuota).toHaveBeenCalledWith(
+    expect.objectContaining({ input: expect.objectContaining({ accounts: ["christine"] }) }),
+  );
+  await userEvent.click(page.getByRole("button", { name: "Codex", exact: true }));
+  await expect.element(page.getByText("Claude Code")).not.toBeInTheDocument();
+  await userEvent.click(page.getByText("Show inactive"));
+  await expect.element(page.getByText("Claude Code")).toBeVisible();
+});
 
 it("uses the same quota request when returning to Limits from Tokens", async () => {
   await using _fixture = await setup();
   state.readQuota.mockReturnValue(snapshot());
-  await using screen = await renderUsagePage();
+  await using _screen = await renderUsagePage();
   await selectMetric("Tokens");
   await selectMetric("Limits");
 
-  await expect.element(screen.getByText(/88% left/)).toBeVisible();
+  await expect.element(page.getByText(/88% left/)).toBeVisible();
   expect(state.refreshProviders).not.toHaveBeenCalled();
 });
