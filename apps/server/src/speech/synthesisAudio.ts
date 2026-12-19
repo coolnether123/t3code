@@ -21,11 +21,12 @@ const loadLamejs = () =>
 export const MAX_SYNTHESIS_BYTES = 32 * 1024 * 1024;
 
 /**
- * The lowest bitrate at which LAME keeps the input rate: lamejs's resampler turns speech into
- * near-silence. Self-contained so the synthesis worker can inline it with `toString()`.
+ * Bitrate high enough to preserve speech clarity (sibilants and vocal formants) while keeping
+ * LAME at the input sample rate (lamejs's resampler turns speech into near-silence).
+ * Self-contained so the synthesis worker can inline it with `toString()`.
  */
 export function mp3Kbps(sampleRate: number) {
-  return sampleRate > 32000 ? 64 : 48;
+  return sampleRate > 32000 ? 128 : 96;
 }
 /**
  * The sentences of `text`'s lines, and where each sits in `text`. Each is spoken and timed on its

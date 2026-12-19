@@ -477,3 +477,38 @@ it.effect("clamps near-boundary seeks and serves complete buffered audio via rea
     }).pipe(Effect.provide(withSource(Stream.fromQueue(source))));
   }),
 );
+
+it.effect(
+  "waits for a 500ms audio pre-buffer on Otis instead of resolving on 0-byte progress",
+  () =>
+    Effect.gen(function* () {
+      const source = yield* Queue.unbounded<
+        CloudSpeech.SpeechSynthesisPart,
+        SpeechSynthesisError | Cause.Done
+      >();
+      // One MPEG-1 Layer III frame at 64 kbps and 44.1 kHz (~26.1 ms each; 20 frames ~= 522 ms).
+      const frame = Uint8Array.from({ length: 208 }, (_, index) =>
+        index === 0 ? 0xff : index === 1 ? 0xfb : index === 2 ? 0x50 : 0,
+      );
+      yield* Effect.gen(function* () {
+        const streams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
+        const starting = yield* Effect.forkChild(streams.start("otis", request));
+        // Initial progress event before any PCM/MP3 must NOT resolve start().
+        yield* Queue.offer(source, { progress: { totalChunks: 3, completedChunks: 0 } });
+        yield* Effect.yieldNow;
+        expect(starting.pollUnsafe()).toBeUndefined();
+        // A single 26 ms frame is still below the 500 ms pre-buffer.
+        yield* Queue.offer(source, frame);
+        yield* Effect.yieldNow;
+        expect(starting.pollUnsafe()).toBeUndefined();
+        // Reaching >= 500 ms of buffered MP3 releases playback cleanly.
+        yield* Queue.offerAll(
+          source,
+          Array.from({ length: 21 }, () => frame),
+        );
+        const token = yield* Fiber.join(starting);
+        expect(typeof token).toBe("string");
+        yield* Queue.end(source);
+      }).pipe(Effect.provide(withSource(Stream.fromQueue(source))));
+    }),
+);

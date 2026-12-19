@@ -264,6 +264,7 @@ const make = Effect.gen(function* () {
             ),
           )
         : Effect.void;
+    const initialPrebufferSeconds = provider === "otis" ? 0.5 : 0;
     const publishChunk = (chunk: Uint8Array) =>
       Effect.sync(() => {
         job.chunks.push(chunk);
@@ -276,7 +277,11 @@ const make = Effect.gen(function* () {
             bufferedSeconds: round(job.duration.seconds),
           })),
         ),
-        Effect.andThen(Deferred.succeed(first, undefined)),
+        Effect.andThen(
+          job.duration.seconds >= initialPrebufferSeconds
+            ? Deferred.succeed(first, undefined)
+            : Effect.void,
+        ),
       );
     // Speech that starts at a word is made from its sentence's start for context. Its audio is
     // held until that word is timed, then released from the frame it starts in, with the
@@ -302,7 +307,7 @@ const make = Effect.gen(function* () {
         ...current,
         totalChunks: progress.totalChunks,
         completedChunks: progress.completedChunks,
-      })).pipe(Effect.andThen(!lead ? Deferred.succeed(first, undefined) : Effect.void));
+      }));
     const shifted = (words: ReadonlyArray<SpeechSynthesisWord>, cut: number) =>
       words
         .filter((word) => word.end > from)
@@ -416,7 +421,7 @@ const make = Effect.gen(function* () {
                 Exit.isFailure(exit)
                   ? Deferred.failCause(first, exit.cause)
                   : job.chunks.length
-                    ? Effect.void
+                    ? Deferred.succeed(first, undefined)
                     : Effect.logWarning("Speech synthesis produced no audio.", { provider }).pipe(
                         Effect.andThen(
                           Deferred.fail(
