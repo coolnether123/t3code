@@ -16,7 +16,10 @@ export async function copyDatabase(source, destination) {
   }
   const db = new NodeSqlite.DatabaseSync(source, { readOnly: true });
   try {
-    await NodeSqlite.backup(db, destination);
+    // Copy the entire WAL snapshot in one sqlite3_backup_step call (INT32_MAX pages).
+    // Smaller multi-step rates restart from page 1 whenever live writes land between steps,
+    // livelocking online rehearsal backups of multi-GB active databases.
+    await NodeSqlite.backup(db, destination, { rate: 0x7fffffff });
   } finally {
     db.close();
   }
