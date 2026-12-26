@@ -1,5 +1,6 @@
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
+import * as NodeOS from "node:os";
 import * as NodeURL from "node:url";
 import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
 import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
@@ -98,6 +99,11 @@ const taskCacheConfig = {
   ...(cacheUrl ? { remote: { url: cacheUrl } } : {}),
 };
 
+const defaultMaxWorkers = Math.min(4, Math.max(2, Math.floor(NodeOS.availableParallelism() / 4)));
+const envMaxWorkers = Number(process.env.VITEST_MAX_WORKERS);
+const maxWorkers =
+  Number.isInteger(envMaxWorkers) && envMaxWorkers > 0 ? envMaxWorkers : defaultMaxWorkers;
+
 export default defineConfig({
   run: {
     cache: taskCacheConfig,
@@ -125,6 +131,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    maxWorkers,
     // Web test peers create another Vite+ instance under pnpm. Transform the
     // Effect wrapper so its test API uses this runner's module context.
     server: { deps: { inline: ["@effect/vitest"] } },

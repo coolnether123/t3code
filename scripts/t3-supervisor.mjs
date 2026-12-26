@@ -32,6 +32,58 @@ export async function supervisorCommand(config, mode, command, release) {
 export const shouldRestartChild = (paused, child) =>
   !paused && (!child || child.exitCode !== null || child.signalCode !== null);
 
+export function resolveWebLaunch({
+  releaseRoot,
+  env = process.env,
+  config = {},
+  scriptDir = import.meta.dirname,
+  fsExists = NodeFS.existsSync,
+}) {
+  const root = NodePath.resolve(releaseRoot);
+  const staticDir = NodePath.join(root, "apps/web/dist");
+  const staticIndex = NodePath.join(staticDir, "index.html");
+  const forceDev = env.T3_WEB_DEV === "1" || config.webDev === true;
+  if (!forceDev && fsExists(staticIndex)) {
+    return {
+      mode: "static",
+      args: [
+        NodePath.join(scriptDir, "t3-web-static.mjs"),
+        "--root",
+        staticDir,
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "6803",
+        "--proxy-target",
+        "http://127.0.0.1:3774",
+      ],
+      cwd: root,
+      env: {
+        T3CODE_PORT: "3774",
+        PORT: "6803",
+      },
+    };
+  }
+  return {
+    mode: "dev",
+    args: [
+      NodePath.join(root, "node_modules/vite-plus/bin/vp"),
+      "dev",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "6803",
+    ],
+    cwd: NodePath.join(root, "apps/web"),
+    env: {
+      T3CODE_PORT_OFFSET: "1070",
+      T3CODE_PORT: "3774",
+      PORT: "6803",
+      T3CODE_SINGLE_ORIGIN_DEV: "1",
+    },
+  };
+}
+
 export async function recoverStartup(config, recover, start, waitForLock = true) {
   try {
     await recover();
@@ -112,6 +164,7 @@ async function supervise(configFile, mode) {
     await stop();
     release = selected;
     const root = NodePath.resolve(release);
+    const webLaunch = mode === "web" && !config.fixtureLaunch ? resolveWebLaunch({ releaseRoot: root, config }) : null;
     const args =
       config.fixtureLaunch?.[mode]?.args ??
       (mode === "server"
@@ -126,38 +179,20 @@ async function supervise(configFile, mode) {
             config.baseDir,
             "--no-browser",
           ]
-        : [
-            NodePath.join(root, "node_modules/vite-plus/bin/vp"),
-            "dev",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "6803",
-          ]);
+        : webLaunch.args);
     const logs = NodePath.join(config.releaseRoot, "supervisor-logs");
     NodeFS.mkdirSync(logs, { recursive: true });
     const log = NodeFS.openSync(NodePath.join(logs, `${mode}.log`), "a");
     try {
       child = NodeChildProcess.spawn(config.node, args, {
-        cwd: config.fixtureLaunch
-          ? root
-          : mode === "server"
-            ? root
-            : NodePath.join(root, "apps/web"),
+        cwd: config.fixtureLaunch ? root : mode === "server" ? root : webLaunch.cwd,
         windowsHide: true,
         stdio: ["ignore", log, log],
         env: {
           ...process.env,
           PATH: `${NodePath.dirname(config.node)};${process.env.PATH}`,
           T3CODE_HOME: config.baseDir,
-          ...(mode === "web"
-            ? {
-                T3CODE_PORT_OFFSET: "1070",
-                T3CODE_PORT: "3774",
-                PORT: "6803",
-                T3CODE_SINGLE_ORIGIN_DEV: "1",
-              }
-            : {}),
+          ...(webLaunch ? webLaunch.env : {}),
         },
       });
     } finally {

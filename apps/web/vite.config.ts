@@ -1,5 +1,6 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Vite config runs before any Effect runtime.
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodeZlib from "node:zlib";
 import * as NodeURL from "node:url";
 
@@ -306,6 +307,11 @@ const configuredAllowedHosts = (process.env.T3CODE_DEV_ALLOWED_HOSTS ?? "")
   .filter((entry) => entry.length > 0);
 const allowedHosts = [".ts.net", ...configuredAllowedHosts];
 
+const defaultMaxWorkers = Math.min(4, Math.max(2, Math.floor(NodeOS.availableParallelism() / 4)));
+const envMaxWorkers = Number(process.env.VITEST_MAX_WORKERS);
+const maxWorkers =
+  Number.isInteger(envMaxWorkers) && envMaxWorkers > 0 ? envMaxWorkers : defaultMaxWorkers;
+
 export default defineConfig(({ command, mode }) => {
   // `vp dev` and `--built` dev pair this client with a server run from source, which reports the
   // manifest version. Only a production build is paired with a packed server.
@@ -453,6 +459,7 @@ export default defineConfig(({ command, mode }) => {
     },
     worker: { format: "es" },
     test: {
+      maxWorkers,
       projects: [
         defineProject(unitTestProject),
         defineProject(browserTestProject),
