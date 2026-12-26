@@ -1285,21 +1285,18 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  const watchFileChanges = (filePath: string) => {
-    const directory = pathService.dirname(filePath);
-    const fileName = pathService.basename(filePath);
-    const resolvedFilePath = pathService.resolve(filePath);
-    return fs
-      .watch(directory)
-      .pipe(
-        Stream.filter(
-          (event) =>
-            event.path === fileName ||
-            event.path === filePath ||
-            pathService.resolve(directory, event.path) === resolvedFilePath,
+  const fileStatSignature = (filePath: string) =>
+    fs.stat(filePath).pipe(
+      Effect.map((info) =>
+        Option.some(
+          `${info.type}:${String(info.size)}:${Option.match(info.mtime, {
+            onNone: () => "none",
+            onSome: (date) => String(date.getTime()),
+          })}`,
         ),
-      );
-  };
+      ),
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
 
   const startWatcher = Effect.gen(function* () {
     const settingsDir = pathService.dirname(settingsPath);
@@ -1317,7 +1314,8 @@ const make = Effect.gen(function* () {
 
     const revalidateAndEmitSafely = revalidateAndEmit.pipe(Effect.ignoreCause({ log: true }));
 
-    // Watch symlink targets' directories for rewrites; re-resolve link changes to follow repointing.
+    // Resolve symlink targets so both symlink repointing and target edits trigger reload
+    // without attaching OS directory watchers to the hot userdata directory.
     const watchLinkTarget = Effect.gen(function* () {
       const linkTargetPath = yield* resolveSymlinkTarget(settingsPath).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
@@ -1326,51 +1324,37 @@ const make = Effect.gen(function* () {
       if (linkTargetPath === pathService.resolve(settingsPath)) {
         return Option.none<string>();
       }
-      yield* fs
-        .makeDirectory(pathService.dirname(linkTargetPath), { recursive: true })
-        .pipe(Effect.ignore({ log: true }));
       return Option.some(linkTargetPath);
     }).pipe(Effect.orElseSucceed(() => Option.none<string>()));
 
-    const initialLinkTarget = yield* watchLinkTarget;
-    const settingsEvents = yield* Stream.toPull(watchFileChanges(settingsPath)).pipe(
-      Effect.provideService(Scope.Scope, watcherScope),
-    );
-    const linkChanges = yield* Stream.toPull(watchFileChanges(settingsPath)).pipe(
-      Effect.provideService(Scope.Scope, watcherScope),
-    );
-    const initialTargetReady = yield* Deferred.make<void>();
-    const linkTargetEvents = Stream.make(initialLinkTarget).pipe(
-      Stream.concat(
-        Stream.fromPull(Effect.succeed(linkChanges)).pipe(Stream.mapEffect(() => watchLinkTarget)),
-      ),
-      Stream.changes,
-      Stream.switchMap((target) =>
-        Stream.unwrap(
-          Effect.gen(function* () {
-            const events = Option.isSome(target)
-              ? watchFileChanges(target.value).pipe(Stream.ignore({ log: true }))
-              : Stream.empty;
-            const pull = yield* Stream.toPull(events);
-            yield* Deferred.succeed(initialTargetReady, undefined);
-            return Stream.fromPull(Effect.succeed(pull));
-          }),
-        ),
-      ),
-    );
+    const readSettingsSignature = Effect.gen(function* () {
+      const settingsSig = yield* fileStatSignature(settingsPath);
+      const linkTarget = yield* watchLinkTarget;
+      const targetSig = Option.isSome(linkTarget)
+        ? yield* fileStatSignature(linkTarget.value)
+        : Option.none<string>();
+      return [
+        Option.getOrElse(settingsSig, () => "missing"),
+        Option.getOrElse(linkTarget, () => "none"),
+        Option.getOrElse(targetSig, () => "missing"),
+      ].join("\0");
+    });
 
-    // Saves emit multiple events; fs.watch may fire before content is flushed.
-    const debouncedSettingsEvents = Stream.merge(
-      Stream.fromPull(Effect.succeed(settingsEvents)),
-      linkTargetEvents,
-    ).pipe(Stream.debounce(Duration.millis(100)));
-
-    yield* Stream.runForEach(debouncedSettingsEvents, () => revalidateAndEmitSafely).pipe(
-      Effect.ignoreCause({ log: true }),
-      Effect.forkIn(watcherScope),
-      Effect.asVoid,
-    );
-    yield* Deferred.await(initialTargetReady);
+    // Poll only settings.json (and its resolved symlink target) instead of watching
+    // config.stateDir, where nonstop SQLite WAL writes cause Windows watch buffer overflows.
+    let lastSignature = yield* readSettingsSignature;
+    yield* Effect.forever(
+      Effect.sleep(Duration.seconds(2)).pipe(
+        Effect.andThen(readSettingsSignature),
+        Effect.flatMap((nextSignature) => {
+          if (nextSignature === lastSignature) {
+            return Effect.void;
+          }
+          lastSignature = nextSignature;
+          return revalidateAndEmitSafely;
+        }),
+      ),
+    ).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(watcherScope), Effect.asVoid);
   });
 
   const start = Effect.gen(function* () {

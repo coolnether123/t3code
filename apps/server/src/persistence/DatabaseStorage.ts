@@ -21,6 +21,8 @@ import { forkParked } from "../serverActivation.ts";
 
 // Bound each reclaim pass to one minute of churn.
 const RECLAIM_PAGES_PER_PASS = 1024;
+const RECLAIM_ACTIVE_INTERVAL = Duration.minutes(1);
+const RECLAIM_IDLE_INTERVAL = Duration.minutes(15);
 const COMPACTION_INTERVAL = Duration.hours(6);
 
 export class DatabaseStorage extends Context.Service<
@@ -117,10 +119,10 @@ const make = Effect.gen(function* () {
     Effect.catch((cause) => Effect.logWarning("Database storage inspection failed", { cause })),
   );
 
-  const reclaim = Effect.suspend(() => {
+  const runReclaimPass = Effect.suspend(() => {
     let page = 0;
     return Effect.gen(function* () {
-      if (!(yield* readLayout).incrementalVacuum) return;
+      if (!(yield* readLayout).incrementalVacuum) return 0;
       // The driver steps once per statement; incremental_vacuum frees one page per step. Yield between pages.
       for (; page < RECLAIM_PAGES_PER_PASS; page++) {
         const free = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
@@ -128,14 +130,19 @@ const make = Effect.gen(function* () {
         yield* sql`PRAGMA incremental_vacuum(1)`;
         yield* Effect.yieldNow;
       }
+      return page;
     }).pipe(
       Effect.ensuring(Effect.suspend(() => Effect.annotateCurrentSpan("db.reclaimed_pages", page))),
-      Effect.catch((cause) => Effect.logWarning("Database space reclamation failed", { cause })),
+      Effect.catch((cause) =>
+        Effect.logWarning("Database space reclamation failed", { cause }).pipe(Effect.as(0)),
+      ),
       // The pass owns the span; tracing each page's two PRAGMAs floods the server trace.
       Effect.withTracerEnabled(false),
       Effect.withSpan("DatabaseStorage.reclaim"),
     );
   });
+
+  const reclaim = Effect.asVoid(runReclaimPass);
 
   // Even a pass that deletes nothing scans the event store. Persist completion
   // so restarting does not trigger another scan before the six-hour interval.
@@ -184,9 +191,17 @@ const make = Effect.gen(function* () {
   );
   yield* forkParked(
     publishStatus.pipe(
-      Effect.andThen(Effect.sleep("1 minute")),
+      Effect.andThen(Effect.sleep(RECLAIM_ACTIVE_INTERVAL)),
       Effect.andThen(
-        reclaim.pipe(Effect.andThen(publishStatus), Effect.repeat(Schedule.spaced("1 minute"))),
+        Effect.forever(
+          Effect.gen(function* () {
+            const reclaimedPages = yield* runReclaimPass;
+            yield* publishStatus;
+            yield* Effect.sleep(
+              reclaimedPages > 0 ? RECLAIM_ACTIVE_INTERVAL : RECLAIM_IDLE_INTERVAL,
+            );
+          }),
+        ),
       ),
     ),
   );

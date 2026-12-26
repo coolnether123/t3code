@@ -624,15 +624,18 @@ export class UsageScanStore {
   }
 
   /**
-   * Closes the database connection but keeps the index and decoded entries;
-   * the next call reopens it. Holding no handle between scans lets the
-   * database file be moved or removed while the server is idle.
+   * Closes the database connection and drops decoded entries while keeping the
+   * lightweight metadata index; the next call reopens the database and loads
+   * records on demand. Holding no handle or decoded cache between scans lets
+   * the database file be moved or removed and frees V8 heap while idle.
    */
   release(): void {
     // A process-local store has nothing to reopen; releasing it would lose it.
     if (this.#backend === undefined || !this.#backend.persistent) return;
     const backend = this.#backend;
     this.#backend = undefined;
+    this.#decoded.clear();
+    this.#decodedChars = 0;
     backend.close();
   }
 

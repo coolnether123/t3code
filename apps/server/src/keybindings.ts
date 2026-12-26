@@ -20,6 +20,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Result from "effect/Result";
@@ -591,8 +592,6 @@ const make = Effect.gen(function* () {
 
   const startWatcher = Effect.gen(function* () {
     const keybindingsConfigDir = path.dirname(keybindingsConfigPath);
-    const keybindingsConfigFile = path.basename(keybindingsConfigPath);
-    const keybindingsConfigPathResolved = path.resolve(keybindingsConfigPath);
 
     yield* fs.makeDirectory(keybindingsConfigDir, { recursive: true }).pipe(
       Effect.mapError(
@@ -607,23 +606,32 @@ const make = Effect.gen(function* () {
 
     const revalidateAndEmitSafely = revalidateAndEmit.pipe(Effect.ignoreCause({ log: true }));
 
-    // Saves emit multiple events; fs.watch may fire before content is flushed.
-    const debouncedKeybindingsEvents = fs.watch(keybindingsConfigDir).pipe(
-      Stream.filter((event) => {
-        return (
-          event.path === keybindingsConfigFile ||
-          event.path === keybindingsConfigPath ||
-          path.resolve(keybindingsConfigDir, event.path) === keybindingsConfigPathResolved
-        );
-      }),
-      Stream.debounce(Duration.millis(100)),
+    const readKeybindingsSignature = fs.stat(keybindingsConfigPath).pipe(
+      Effect.map(
+        (info) =>
+          `${info.type}:${String(info.size)}:${Option.match(info.mtime, {
+            onNone: () => "none",
+            onSome: (date) => String(date.getTime()),
+          })}`,
+      ),
+      Effect.orElseSucceed(() => "missing"),
     );
 
-    yield* Stream.runForEach(debouncedKeybindingsEvents, () => revalidateAndEmitSafely).pipe(
-      Effect.ignoreCause({ log: true }),
-      Effect.forkIn(watcherScope),
-      Effect.asVoid,
-    );
+    // Poll only keybindings.json instead of watching config.stateDir, where nonstop
+    // SQLite WAL writes cause Windows directory-watch buffer overflows.
+    let lastSignature = yield* readKeybindingsSignature;
+    yield* Effect.forever(
+      Effect.sleep(Duration.seconds(2)).pipe(
+        Effect.andThen(readKeybindingsSignature),
+        Effect.flatMap((nextSignature) => {
+          if (nextSignature === lastSignature) {
+            return Effect.void;
+          }
+          lastSignature = nextSignature;
+          return revalidateAndEmitSafely;
+        }),
+      ),
+    ).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(watcherScope), Effect.asVoid);
   });
 
   const start = Effect.gen(function* () {

@@ -262,6 +262,28 @@ describe("UsageScanStore", () => {
     reopened.close();
   });
 
+  it("drops decoded cache entries on release and reloads them from SQLite", () => {
+    const file = tempDatabase();
+    const store = UsageScanStore.open(file);
+    const saved = entry([record(1)]);
+    store.set("/a.jsonl", saved);
+    expect(store.load("/a.jsonl")).toEqual(saved);
+
+    store.release();
+    expect(store.size).toBe(1);
+    expect(store.meta("/a.jsonl")).toBeDefined();
+
+    // Mutate the backing row while the handle is closed: a retained decoded entry
+    // would hide the change, while a cleared cache must reopen and read SQLite.
+    const db = new NodeSqlite.DatabaseSync(file);
+    db.prepare("UPDATE chunks SET records = '{not json' WHERE path = '/a.jsonl'").run();
+    db.close();
+
+    expect(store.load("/a.jsonl")).toBeUndefined();
+    expect(store.meta("/a.jsonl")).toBeUndefined();
+    store.close();
+  });
+
   it("degrades to a process-local store when the database cannot open", () => {
     const directory = NodePath.dirname(tempDatabase());
     const store = UsageScanStore.open(directory);

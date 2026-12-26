@@ -71,6 +71,49 @@ it.effect("a new database returns freed pages online without losing data", () =>
   }).pipe(Effect.provide(storageLayer(testConfig))),
 );
 
+it.effect(
+  "backs off background reclaim to 15 minutes when idle and resumes 1 minute cadence when reclaiming",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE discarded (value BLOB)`;
+      yield* sql`INSERT INTO discarded VALUES (zeroblob(6291456))`;
+      yield* sql`DROP TABLE discarded`;
+      const initialFree = yield* freePages;
+      assert.isAbove(initialFree, 1024);
+
+      // Pass 1 (at 1m): reclaims first 1024 pages and stays on 1m cadence.
+      yield* TestClock.adjust(minute);
+      const afterPass1 = yield* freePages;
+      assert.equal(initialFree - afterPass1, 1024);
+
+      // Pass 2 (at 2m): reclaims remaining pages and stays on 1m cadence for one confirmation pass.
+      yield* TestClock.adjust(minute);
+      assert.equal(yield* freePages, 0);
+
+      // Pass 3 (at 3m): sees 0 free pages and backs off to 15m.
+      yield* TestClock.adjust(minute);
+      assert.equal(yield* freePages, 0);
+
+      // Introduce new free pages; loop should stay asleep for 14m before waking at 15m.
+      yield* sql`CREATE TABLE discarded2 (value BLOB)`;
+      yield* sql`INSERT INTO discarded2 VALUES (zeroblob(6291456))`;
+      yield* sql`DROP TABLE discarded2`;
+      const secondBatchFree = yield* freePages;
+      assert.isAbove(secondBatchFree, 1024);
+
+      yield* TestClock.adjust(14 * minute);
+      assert.equal(yield* freePages, secondBatchFree);
+
+      // At 15m: wakes, reclaims 1024 pages, and resets to 1m cadence.
+      yield* TestClock.adjust(minute);
+      assert.equal(secondBatchFree - (yield* freePages), 1024);
+
+      yield* TestClock.adjust(minute);
+      assert.equal(yield* freePages, 0);
+    }).pipe(Effect.provide(storageLayer(testConfig))),
+);
+
 const compactionLayer = (
   pruneEventStore: ProjectionMaintenance.ProjectionMaintenanceV2["Service"]["pruneEventStore"],
 ) =>
